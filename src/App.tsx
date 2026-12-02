@@ -22,12 +22,12 @@ import {
   ChevronRight,
   ChevronDown,
   Calendar,
+  Home,
   Download,
   FileText,
   Menu,
   X,
   Edit,
-  Truck,
   ShieldCheck,
   ShieldAlert,
   Clock,
@@ -54,23 +54,25 @@ import {
   RotateCcw,
   Upload,
   Database,
-  Ruler,
   Heart,
   Briefcase,
   ExternalLink,
-  SlidersHorizontal,
   MessageSquare,
   BarChart3,
   FileSpreadsheet,
   GraduationCap,
-  Save
+  Save,
+  Cloud,
+  LogOut
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { Student, ExamHall, SeatingResult, HallAllocation, SeatingSeat, OfficialBoardTimetable } from "./types";
+import { Student, ExamHall, SeatingResult, HallAllocation, SeatingSeat, OfficialBoardTimetable, DEFAULT_FEE_RULES, TarbiyahCycle, normalizeTarbiyahMadrasaId } from "./types";
 import { runSeatingAllocation, compareRollNumbers, evaluateBenchSameClass, BenchSameClassAnalysis, evaluateBenchGender, BenchGenderAnalysis, evaluateBenchDensity, BenchDensityAnalysis, isMaleGender, isFemaleGender } from "./seatingAlgorithm";
 import { playSelectSound, playSwapSuccessSound, playSameClassWarningSound, playCancelSound } from "./soundEffects";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { PWAInstallButton } from "./components/PWAInstallButton";
+import { MeeladFestProvider } from "./context/MeeladFestContext";
+import { MeeladFestSuite } from "./components/meelad/MeeladFestSuite";
 
 
 // Helper function providing vibrant, consistent color identities for each Madrasa class
@@ -214,15 +216,86 @@ import { postgresSchema, pythonScript, nodeScript } from "./saasDeliverables";
 import PublicPortal from "./components/PublicPortal";
 import SuperAdminPortal from "./components/SuperAdminPortal";
 import LandingPage from "./components/LandingPage";
-import ResultManager, { getLocalMadrasaResults } from "./components/ResultManager";
+import PublicInfoPages, { PublicPageSlug } from "./components/PublicInfoPages";
+import ResultManager, { getLocalMadrasaResults, saveLocalMadrasaResults } from "./components/ResultManager";
 import StudentResultPortal from "./components/StudentResultPortal";
 import PrintableMarklistSheet from "./components/PrintableMarklistSheet";
 import PrintableQpDistributionSheet from "./components/PrintableQpDistributionSheet";
 import TarbiyahManager from "./components/TarbiyahManager";
-import TarbiyahPortal from "./components/TarbiyahPortal";
+import MadrasaCentralHub, { HubTab, MadrasaSectionKey } from "./components/MadrasaCentralHub";
+import FeeHadiyaManager from "./components/FeeHadiyaManager";
+import UsthadPortal from "./components/UsthadPortal";
+import ParentPortal from "./components/ParentPortal";
+import {
+  DEMO_MADRASA_PROFILE,
+  getDemoStudents,
+  getDemoExamHalls,
+  getDemoUsthads,
+  getDemoClassDivisionsMap,
+  getDemoClassTimetables,
+  getDemoOptedOut,
+  setDemoOptedOut,
+  isDemoSandboxActive,
+  setDemoSandboxActive,
+  seedDemoRelatedStores,
+  clearDemoRelatedStores,
+  setDemoOnboardingDismissed,
+} from "./utils/demoMadrasaSandbox";
 import SamasthaCsvImporterModal from "./components/SamasthaCsvImporterModal";
-import { MadrasaExamResult, ExamResultSettings } from "./types";
+import SettingsTab from "./components/SettingsTab";
+import Step1ProfileTab from "./components/Step1ProfileTab";
+import Step2StudentsTab from "./components/Step2StudentsTab";
+import Step3HallsTab from "./components/Step3HallsTab";
+import Step4SeatingTab from "./components/Step4SeatingTab";
+import Step5PrintControls from "./components/Step5PrintControls";
+import { MadrasaExamResult, ExamResultSettings, CentralUsthad, TombstoneEntry, sanitizeAadhaarLast6, PublicAccessSecurity, SiblingSecurityMode, ExamTermType } from "./types";
 import { DEFAULT_EXAM_SETTINGS } from "./utils/resultUtils";
+import {
+  analyzeTimetableHealth,
+  isSuperAdminSyllabus,
+  groupSuperAdminBoards,
+  findBoardGroupBySelection,
+  findDefaultSkimvbGeneralBoardGroup,
+} from "./utils/timetableHealth";
+import {
+  HUB_KEYS,
+  ClassDivisionEntry,
+  mergeMasterStudents,
+  cleanDuplicateAndPlaceholderStudents,
+  runZeroGhostStartupMigration,
+  loadCentralUsthads,
+  saveCentralUsthads,
+  getDeletedTombstones,
+  saveDeletedTombstones,
+  appendTombstones,
+  removeTombstoneForStudent,
+  getAutoMeeladCategorySetting,
+  setAutoMeeladCategorySetting,
+  downloadMasterStudentExcel,
+  sanitizeStudentRecord,
+  dispatchHubSyncEvent,
+  pushSadarSnapshotToServer,
+  pullSadarPendingPatches,
+  ackSadarPatches,
+  normalizeHubClass,
+  buildSeatingSummaryMap,
+  buildDailySeatingSummaryMap,
+  collectStoredMeeladSnapshot,
+} from "./utils/centralHubSync";
+import {
+  loadTarbiyahV2Store,
+  saveTarbiyahV2StoreLocally,
+  purgeLegacyTarbiyahStorageAndCloud,
+  syncTarbiyahCycleToFirestore,
+} from "./utils/tarbiyahStore";
+import {
+  getStoredMeeladRuleConfig,
+  saveStoredMeeladRuleConfig,
+  getStoredMadrasaTeams,
+  saveStoredMadrasaTeams,
+  getStoredTeamSpiritConfig,
+  saveStoredTeamSpiritConfig,
+} from "./utils/meeladTeamEngine";
 import { MadrasaLicense } from "./types";
 import { SystemConfig, defaultSystemConfig, getLocalSystemConfig, fetchRemoteSystemConfig, isAccountsEmail } from "./systemConfig";
 import { LicenseActivationModal } from "./components/LicenseActivationModal";
@@ -234,16 +307,14 @@ import SaveWorkPromptModal from "./components/SaveWorkPromptModal";
 import FactoryResetModal from "./components/FactoryResetModal";
 import ConfirmModal, { ConfirmDialogOptions } from "./components/ConfirmModal";
 import CommunityMissionModal from "./components/CommunityMissionModal";
-import PartnerProgramModal from "./components/PartnerProgramModal";
 import InstallAppModal from "./components/InstallAppModal";
-import { LabelMeasurementGuide } from "./components/LabelMeasurementGuide";
-import { ClassDivisionMatrix } from "./components/ClassDivisionMatrix";
 import { MASTER_SUBJECTS_DIRECTORY, getSubjectsForClass, getSeparatedSubjectsForClass, SubjectItem, normalizeClassKey, formatDateWithDay, toDateInputValue, compute7DayExamSlots, ExamDaySlot, saveMasterSubjectsDirectory, getMasterSubjectsDirectory, fetchRemoteSubjectDirectory } from "./data/subjectDirectory";
 import { DEFAULT_OFFICIAL_TIMETABLES } from "./data/defaultTimetables";
-import { AppUserSession, getSavedLocalSession, isSuperAdminEmail, processGoogleRedirectResult } from "./authService";
+import { AppUserSession, getSavedLocalSession, isSuperAdminEmail, processGoogleRedirectResult, logoutUser } from "./authService";
+import PortalLoadingSkeleton from "./components/PortalLoadingSkeleton";
 import { auth, db } from "./firebase";
 import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
-import { doc, getDoc, setDoc, onSnapshot, serverTimestamp } from "firebase/firestore";
+import { doc, getDoc, setDoc, onSnapshot, serverTimestamp, collection, getDocs } from "firebase/firestore";
 import { convertToArabicName, parseBatchStudentLine } from "./arabicConverter";
 import {
   Language,
@@ -257,12 +328,87 @@ import {
 
 import AdminCleanupModal from "./components/AdminCleanupModal";
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === "object" && !(value instanceof Date)) {
+    const out: Record<string, any> = {};
+    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    });
+    return out as T;
+  }
+  return value;
+}
+
+function ensureDemoSandboxBootstrapped(): boolean {
+  try {
+    const isExplicitDemo = typeof window !== "undefined" && (window.location.search.includes("demo=true") || window.location.hash.includes("demo"));
+    if (!isExplicitDemo) return false;
+    if (getDemoOptedOut()) return false;
+    const savedSession = getSavedLocalSession();
+    if (savedSession.session && !savedSession.session.uid?.startsWith("demo_")) {
+      return false;
+    }
+
+    const savedName = (localStorage.getItem("madrasa_name") || "").trim();
+    const rawStudents = localStorage.getItem("madrasa_students");
+    let parsedStudents: any[] = [];
+    try {
+      parsedStudents = rawStudents ? JSON.parse(rawStudents) : [];
+    } catch {
+      parsedStudents = [];
+    }
+    const hasRealStudents = Array.isArray(parsedStudents) && parsedStudents.length > 0;
+    const isAlreadyDemo = isDemoSandboxActive();
+
+    if (!hasRealStudents && !savedName) {
+      const demoStudents = getDemoStudents();
+      const demoHalls = getDemoExamHalls();
+      const demoDivs = getDemoClassDivisionsMap();
+      const demoTts = getDemoClassTimetables();
+      const demoUsthads = getDemoUsthads();
+
+      localStorage.setItem("madrasa_name", DEMO_MADRASA_PROFILE.madrasaName);
+      localStorage.setItem("madrasa_reg_no", DEMO_MADRASA_PROFILE.madrasaRegNo);
+      localStorage.setItem("madrasa_place", DEMO_MADRASA_PROFILE.madrasaPlace);
+      localStorage.setItem("madrasa_whatsapp", DEMO_MADRASA_PROFILE.madrasaWhatsapp);
+      localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, DEMO_MADRASA_PROFILE.academicYear);
+      localStorage.setItem("madrasa_students", JSON.stringify(demoStudents));
+      localStorage.setItem("madrasa_halls", JSON.stringify(demoHalls));
+      localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(demoDivs));
+      localStorage.setItem("madrasa_exam_timetable", JSON.stringify(demoTts));
+      localStorage.setItem(
+        "madrasa_named_timetables",
+        JSON.stringify([{ id: "default", name: "വാർഷിക പരീക്ഷ ടൈംടേബിൾ (ഡെമോ)", timetable: demoTts }])
+      );
+      localStorage.removeItem("madrasas_list");
+      saveCentralUsthads(demoUsthads, DEMO_MADRASA_PROFILE.madrasaRegNo);
+      seedDemoRelatedStores();
+      setDemoSandboxActive(true);
+      return true;
+    }
+
+    if (isAlreadyDemo) {
+      seedDemoRelatedStores();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => ensureDemoSandboxBootstrapped());
   const [isAdminCleanupModalOpen, setIsAdminCleanupModalOpen] = useState(false);
   // --- LANGUAGE STATE & TRANSLATIONS ENGINE (STRICT ISOLATION) ---
   const [lang, setLang] = useState<Language>(() => {
     const saved = localStorage.getItem("madrasa_app_lang");
-    return (saved as Language) || "en";
+    return (saved as Language) || "ml";
   });
 
   useEffect(() => {
@@ -380,6 +526,46 @@ export default function App() {
   const activeMadrasaObj = (Array.isArray(madrasas) ? madrasas.find(m => m && m.id === activeMadrasaId) : null) || madrasas?.[0] || fallbackMadrasa;
 
   const [students, setStudents] = useState<Student[]>(() => activeMadrasaObj?.students || []);
+  const [deletedStudentIds, setDeletedStudentIds] = useState<TombstoneEntry[]>(() => getDeletedTombstones());
+  const [usthads, setUsthads] = useState<CentralUsthad[]>(() =>
+    loadCentralUsthads(localStorage.getItem("madrasa_reg_no") || localStorage.getItem("madrasa_name") || "demo_madrasa")
+  );
+  const latestUsthadsRef = useRef<CentralUsthad[]>(usthads);
+  useEffect(() => {
+    latestUsthadsRef.current = usthads;
+  }, [usthads]);
+  const [activeUsthadSession, setActiveUsthadSession] = useState<CentralUsthad | null>(() => {
+    try {
+      const raw = localStorage.getItem("madrasa_active_usthad_session_v2") || sessionStorage.getItem(HUB_KEYS.ACTIVE_USTHAD_SESSION);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [academicYear, setAcademicYear] = useState<string>(() => localStorage.getItem(HUB_KEYS.ACADEMIC_YEAR) || "2025-2026");
+  const [activeExamTerm, setActiveExamTerm] = useState<ExamTermType>(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_active_exam_term");
+      if (saved === "quarterly" || saved === "half_yearly" || saved === "annual" || saved === "model") return saved;
+    } catch {}
+    return "quarterly";
+  });
+  const [selectedSyllabusId, setSelectedSyllabusId] = useState<string>(() => {
+    try {
+      return localStorage.getItem("madrasa_selected_syllabus_id") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [selectedSyllabusName, setSelectedSyllabusName] = useState<string>(() => {
+    try {
+      return localStorage.getItem("madrasa_selected_syllabus_name") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [autoCalculateMeeladCategory, setAutoCalculateMeeladCategoryState] = useState<boolean>(() => getAutoMeeladCategorySetting());
+  const isApplyingRemoteSnapshotRef = useRef(false);
   const [halls, setHalls] = useState<ExamHall[]>(() => {
     const rawHalls = activeMadrasaObj?.halls || [];
     const seen = new Set<string>();
@@ -448,6 +634,15 @@ export default function App() {
     } catch (e) {}
     return {};
   });
+  const [siblingSecurityMode, setSiblingSecurityMode] = useState<SiblingSecurityMode>(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_sibling_security_mode");
+      if (saved === "strict_family_phone" || saved === "admin_linked_only" || saved === "dual_factor") {
+        return saved;
+      }
+    } catch {}
+    return "strict_family_phone";
+  });
   const [activeTab, setActiveTab] = useState<"students" | "halls" | "seating" | "printing" | "portal" | "deliverables">("portal");
   const [showHallPlannerModal, setShowHallPlannerModal] = useState(false);
   const [hallDayMapping, setHallDayMapping] = useState<Record<number, string[]>>(() => {
@@ -492,22 +687,18 @@ export default function App() {
   const [isAuthInitialized, setIsAuthInitialized] = useState(false);
 
   const isVerifiedSuperAdmin = useMemo(() => {
-    // Strict authentication check: requires non-anonymous, non-null Firebase session
+    // Secure authentication check: requires whitelist email + (emailVerified OR Google provider auth)
     const active = firebaseUser || auth.currentUser;
-    const email = active?.email || currentUser?.email;
-    return !!(active && !active.isAnonymous && email && isSuperAdminEmail(email));
-  }, [firebaseUser, currentUser]);
+    const email = active?.email;
+    if (!active || active.isAnonymous || !email) return false;
+    const isWhitelisted = isSuperAdminEmail(email);
+    const isGoogleOrVerified = active.emailVerified || active.providerData?.some((p: any) => p.providerId === "google.com");
+    return isWhitelisted && isGoogleOrVerified;
+  }, [firebaseUser]);
 
   // ROLE ARCHITECTURE & COURIER ORDER MODAL
-  const [roleMode, setRoleMode] = useState<"user" | "admin">(() => {
-    const saved = getSavedLocalSession();
-    if (saved.session?.email && isSuperAdminEmail(saved.session.email)) {
-      return "admin";
-    }
-    return "user";
-  });
-  const [superAdminTab, setSuperAdminTab] = useState<"madrasas" | "timetables" | "orders" | "commercial" | "system_settings">("madrasas");
-  const [isCourierModalOpen, setIsCourierModalOpen] = useState(false);
+  const [roleMode, setRoleMode] = useState<"user" | "admin">("user");
+  const [superAdminTab, setSuperAdminTab] = useState<"madrasas" | "timetables" | "system_settings">("madrasas");
   const [marklistShowAdmNo, setMarklistShowAdmNo] = useState(true);
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -518,25 +709,25 @@ export default function App() {
   const [authSaveDataPrompt, setAuthSaveDataPrompt] = useState(false);
   const [isSaveWorkPromptOpen, setIsSaveWorkPromptOpen] = useState(false);
 
-  // Strict Security Enforcement: Require active authenticated SuperAdmin Firebase session
+  // Strict Security Enforcement: SuperAdmin view only activates silently for verified SuperAdmin Google sign-ins
   useEffect(() => {
     if (typeof window === "undefined" || !isAuthInitialized) return;
+    if (!isVerifiedSuperAdmin) {
+      if (roleMode === "admin") setRoleMode("user");
+      return;
+    }
     const search = window.location.search;
     const hash = window.location.hash;
-    const isSuperAdminRequested = search.includes("view=admin") || search.includes("view=superadmin") || search.includes("admin=true") || hash === "#admin" || hash === "#superadmin";
-
-    if ((isSuperAdminRequested || roleMode === "admin") && !isVerifiedSuperAdmin) {
-      setRoleMode("user");
-      setIsAuthModalOpen(true);
-      showToast(
-        lang === "ml"
-          ? "🔒 സൂപ്പർ അഡ്മിൻ പാനലിൽ പ്രവേശിക്കാൻ അഡ്മിൻ ഇമെയിൽ ഉപയോഗിച്ച് പ്രവേശിക്കുക."
-          : "🔒 SuperAdmin access requires Google sign-in with an authorized superadmin email.",
-        "warning",
-        lang === "ml" ? "ലോഗിൻ ആവശ്യമാണ്" : "SuperAdmin Authentication Required"
-      );
+    const isSuperAdminRequested =
+      search.includes("view=admin") ||
+      search.includes("view=superadmin") ||
+      search.includes("admin=true") ||
+      hash === "#admin" ||
+      hash === "#superadmin";
+    if (isSuperAdminRequested && roleMode !== "admin") {
+      setRoleMode("admin");
     }
-  }, [roleMode, isVerifiedSuperAdmin, lang, isAuthInitialized]);
+  }, [roleMode, isVerifiedSuperAdmin, isAuthInitialized]);
 
   const triggerSaveWorkPromptIfNeeded = () => {
     if (currentUser) return;
@@ -577,23 +768,50 @@ export default function App() {
   const [isLicenseActivationModalOpen, setIsLicenseActivationModalOpen] = useState(false);
   const [adminQuickActivateData, setAdminQuickActivateData] = useState<{ key: string; name: string; regNo: string } | null>(null);
 
-  // Sync licenses from Server on mount and check URL for 1-click activation link
+  // Sync licenses from Server + Firestore fallback on mount and check URL for 1-click activation link
   useEffect(() => {
     const fetchLicenses = async () => {
+      const mergedRemote: Record<string, MadrasaLicense> = {};
       try {
         const res = await fetch("/api/licenses");
         if (res.ok) {
           const data = await res.json();
-          if (data.success && data.licenses) {
-            setLicensesMap(prev => {
-              const merged = { ...prev, ...data.licenses };
-              try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(merged)); } catch (e) {}
-              return merged;
-            });
+          if (data.success && data.licenses && typeof data.licenses === "object") {
+            Object.assign(mergedRemote, data.licenses);
           }
         }
       } catch (e) {
         console.warn("Could not fetch remote licenses:", e);
+      }
+      try {
+        if (db) {
+          const licSnap = await getDocs(collection(db, "madrasa_licenses"));
+          licSnap.forEach(docSnap => {
+            const lic = docSnap.data() as MadrasaLicense;
+            if (!lic) return;
+            if (lic.madrasaId) mergedRemote[lic.madrasaId] = lic;
+            if (lic.regNo) mergedRemote[lic.regNo] = lic;
+            if (lic.madrasaName) mergedRemote[lic.madrasaName] = lic;
+            if (lic.email) mergedRemote[String(lic.email).trim().toLowerCase()] = lic;
+            if (lic.phone) {
+              const cp = String(lic.phone).replace(/\D/g, "");
+              const p10 = cp.slice(-10);
+              if (cp) mergedRemote[cp] = lic;
+              if (p10.length === 10) {
+                mergedRemote[p10] = lic;
+                mergedRemote[`91${p10}`] = lic;
+              }
+            }
+          });
+        }
+      } catch (e) {}
+
+      if (Object.keys(mergedRemote).length > 0) {
+        setLicensesMap(prev => {
+          const merged = { ...prev, ...mergedRemote };
+          try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(merged)); } catch (e) {}
+          return merged;
+        });
       }
     };
     fetchLicenses();
@@ -622,7 +840,7 @@ export default function App() {
             status: "paid",
             plan: "bundle",
             durationMonths: 12,
-            amountPaid: 149,
+            amountPaid: 399,
             activatedAt: nowIso,
             expiresAt: expiresAt,
             activatedBy: "1-Click WhatsApp Link",
@@ -680,6 +898,7 @@ export default function App() {
       return true;
     }
 
+    const cleanEmail = (userEmail || "").trim().toLowerCase();
     const cleanPhone = (madrasaWhatsapp || "").replace(/\D/g, "");
     const p10 = cleanPhone.slice(-10);
     const p91 = p10.length === 10 ? `91${p10}` : "";
@@ -688,6 +907,7 @@ export default function App() {
       madrasaRegNo?.trim(),
       madrasaName?.trim(),
       madrasaWhatsapp?.trim(),
+      cleanEmail,
       cleanPhone,
       p10,
       p91
@@ -708,6 +928,7 @@ export default function App() {
       if (!lic || lic.status !== "paid") continue;
       if (lic.expiresAt && new Date(lic.expiresAt).getTime() <= Date.now()) continue;
 
+      if (cleanEmail && lic.email && lic.email.trim().toLowerCase() === cleanEmail) return true;
       if (madrasaRegNo && lic.regNo && lic.regNo.trim().toLowerCase() === madrasaRegNo.trim().toLowerCase()) return true;
       if (madrasaName && lic.madrasaName && lic.madrasaName.trim().toLowerCase() === madrasaName.trim().toLowerCase()) return true;
       if (lic.phone && p10 && p10.length === 10) {
@@ -795,6 +1016,15 @@ export default function App() {
 
   // Robust Print Handler ensuring ZERO blank pages and 100% full A4 scaling in all devices
   const handlePrintDocument = async () => {
+    if (activeUsthadSession && activeUsthadSession.permissions?.canPrintClassReports === false) {
+      showToast(
+        lang === "ml"
+          ? "പ്രിന്റ് / PDF എടുക്കുന്നതിനുള്ള അനുമതി സദർ ഉസ്താദ് നിയന്ത്രിച്ചിരിക്കുന്നു."
+          : "Print / PDF permission has been restricted by Sadar Admin.",
+        "error"
+      );
+      return;
+    }
     const userEmail = currentUser?.email;
     const isPrivileged = userEmail && (isSuperAdminEmail(userEmail) || isAccountsEmail(userEmail));
     
@@ -851,6 +1081,15 @@ export default function App() {
 
   // Dedicated Direct A4 Print Tab (Specially designed for Mobile Android Chrome & clean standalone printing)
   const handleOpenDirectPrintTab = () => {
+    if (activeUsthadSession && activeUsthadSession.permissions?.canPrintClassReports === false) {
+      showToast(
+        lang === "ml"
+          ? "പ്രിന്റ് / PDF എടുക്കുന്നതിനുള്ള അനുമതി സദർ ഉസ്താദ് നിയന്ത്രിച്ചിരിക്കുന്നു."
+          : "Print / PDF permission has been restricted by Sadar Admin.",
+        "error"
+      );
+      return;
+    }
     const printElem = document.getElementById("real-print-content");
     if (!printElem) return;
 
@@ -977,16 +1216,20 @@ export default function App() {
 
     const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    window.open(url, "_blank");
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
   const [isMissionModalOpen, setIsMissionModalOpen] = useState(false);
   const [showAddSubjectDropdown, setShowAddSubjectDropdown] = useState(false);
   const [selectedNewSubjectName, setSelectedNewSubjectName] = useState("");
   const [customNewSubjectName, setCustomNewSubjectName] = useState("");
-  const [isCourierOrderModalOpen, setIsCourierOrderModalOpen] = useState(false);
   const [isWhatsAppShareModalOpen, setIsWhatsAppShareModalOpen] = useState(false);
   const [isLabelPresetsMinimized, setIsLabelPresetsMinimized] = useState(true);
-  const [isPartnerModalOpen, setIsPartnerModalOpen] = useState(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [isAppInstalled, setIsAppInstalled] = useState(false);
@@ -1014,6 +1257,19 @@ export default function App() {
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
+
+  // Auto trigger Install Modal on app launch if not installed and not dismissed in session
+  useEffect(() => {
+    try {
+      const dismissed = sessionStorage.getItem("madrasa_install_dismissed");
+      if (!isAppInstalled && !dismissed) {
+        const timer = setTimeout(() => {
+          setIsInstallModalOpen(true);
+        }, 1600);
+        return () => clearTimeout(timer);
+      }
+    } catch {}
+  }, [isAppInstalled]);
   const [isFirstTimeMissionConsent, setIsFirstTimeMissionConsent] = useState(false);
 
   useEffect(() => {
@@ -1066,6 +1322,42 @@ export default function App() {
   const [isSyncPending, setIsSyncPending] = useState(false);
   const [isCloudLoading, setIsCloudLoading] = useState(false);
   const [isCloudInitialLoaded, setIsCloudInitialLoaded] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [offlineSyncQueued, setOfflineSyncQueued] = useState(false);
+  const isSyncPendingRef = useRef(false);
+
+  const handleSadarLogout = useCallback(() => {
+    setConfirmDialog({
+      title: "സദർ അക്കൗണ്ടിൽ നിന്ന് ലോഗൗട്ട് ചെയ്യണോ?",
+      titleEn: "Sign out of Sadar account?",
+      message: "ലോഗൗട്ട് ചെയ്യുന്നതിന് മുമ്പ് നിങ്ങളുടെ മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് സേവ് ചെയ്തിട്ടുണ്ടെന്ന് ഉറപ്പുവരുത്തുക. വീണ്ടും ഗൂഗിൾ വഴി ലോഗിൻ ചെയ്യാം.",
+      messageEn: "Please ensure changes are synced before signing out. You can sign back in with Google anytime.",
+      type: "warning",
+      confirmText: "ലോഗൗട്ട് ചെയ്യുക",
+      confirmTextEn: "Sign Out",
+      cancelText: "റദ്ദാക്കുക",
+      cancelTextEn: "Cancel",
+      onConfirm: async () => {
+        try {
+          await logoutUser();
+        } catch {}
+        try {
+          sessionStorage.removeItem("madrasa_active_view");
+          localStorage.removeItem("melad_saas_user_session");
+          localStorage.removeItem("melad_saas_institution_profile");
+        } catch {}
+        setCurrentUser(null);
+        setCurrentInstitution(null);
+        window.location.href = window.location.pathname;
+      },
+    });
+  }, []);
+  const offlineSyncQueuedRef = useRef(false);
+  const syncToCloudRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
+  useEffect(() => { isSyncPendingRef.current = isSyncPending; }, [isSyncPending]);
+  useEffect(() => { offlineSyncQueuedRef.current = offlineSyncQueued; }, [offlineSyncQueued]);
 
   // Restore & listen to Auth state
   useEffect(() => {
@@ -1102,12 +1394,25 @@ export default function App() {
       setFirebaseUser(user);
       setIsAuthInitialized(true);
       if (user) {
+        const wasDemoActiveBeforeAuth = isDemoSandboxActive();
+        setIsDemoMode(false);
+        setDemoSandboxActive(false);
+
         const uSession: AppUserSession = {
           uid: user.uid,
           email: user.email,
           displayName: user.displayName
         };
         setCurrentUser(uSession);
+        // Google Sign-In ALWAYS guarantees full Sadar Admin power (never trapped by old Usthad preview sessions)
+        if (
+          typeof window !== "undefined" &&
+          !window.location.search.includes("view=usthad") &&
+          !window.location.search.includes("portal=usthad")
+        ) {
+          setActiveUsthadSession(null);
+          try { sessionStorage.removeItem(HUB_KEYS.ACTIVE_USTHAD_SESSION); } catch {}
+        }
         setIsCloudLoading(true);
 
         try {
@@ -1119,11 +1424,12 @@ export default function App() {
             getDoc(dataDocRef)
           ]);
 
-          const localSavedName = localStorage.getItem("madrasa_name") || "";
+          const rawLocalName = localStorage.getItem("madrasa_name") || "";
+          const localSavedName = wasDemoActiveBeforeAuth ? "" : rawLocalName;
           const isLocalCustomName = localSavedName.trim() !== "" && localSavedName !== "My Madrasa" && localSavedName !== "Default Madrasa";
-          const localSavedReg = localStorage.getItem("madrasa_reg_no") || "";
-          const localSavedPlace = localStorage.getItem("madrasa_place") || "";
-          const localSavedPhone = localStorage.getItem("madrasa_whatsapp") || "";
+          const localSavedReg = wasDemoActiveBeforeAuth ? "" : (localStorage.getItem("madrasa_reg_no") || "");
+          const localSavedPlace = wasDemoActiveBeforeAuth ? "" : (localStorage.getItem("madrasa_place") || "");
+          const localSavedPhone = wasDemoActiveBeforeAuth ? "" : (localStorage.getItem("madrasa_whatsapp") || "");
 
           let resolvedMadrasaName = "";
           let resolvedMadrasaReg = "";
@@ -1180,24 +1486,75 @@ export default function App() {
               resolvedMadrasaPhone = cloudData.madrasaPhone;
             }
 
-            // 2. Students: restore from cloud into workspace and localStorage
+            // 2. Students & tombstones: merge cloud + local cleanly with zero ghosts
+            const cloudTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
+              ? cloudData.deletedStudentIds
+              : [];
+            const mergedTombstones = Array.from(
+              new Map(
+                [...getDeletedTombstones(), ...cloudTombstones].map((t: TombstoneEntry) => [t.studentId, t])
+              ).values()
+            );
+            if (mergedTombstones.length > 0) {
+              setDeletedStudentIds(mergedTombstones);
+              saveDeletedTombstones(mergedTombstones);
+            }
+
+            if (Array.isArray(cloudData.usthads) && cloudData.usthads.length > 0) {
+              const savedU = saveCentralUsthads(cloudData.usthads, resolvedMadrasaReg || resolvedMadrasaName || "demo_madrasa");
+              setUsthads(savedU);
+            }
+            if (cloudData.academicYear) {
+              setAcademicYear(cloudData.academicYear);
+              try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch {}
+            }
+            if (cloudData.activeExamTerm === "quarterly" || cloudData.activeExamTerm === "half_yearly" || cloudData.activeExamTerm === "annual" || cloudData.activeExamTerm === "model") {
+              setActiveExamTerm(cloudData.activeExamTerm);
+              try { localStorage.setItem("madrasa_active_exam_term", cloudData.activeExamTerm); } catch {}
+            }
+            if (typeof cloudData.autoCalculateMeeladCategory === "boolean") {
+              setAutoCalculateMeeladCategoryState(cloudData.autoCalculateMeeladCategory);
+              setAutoMeeladCategorySetting(cloudData.autoCalculateMeeladCategory);
+            }
+            if (cloudData.meeladRuleConfig && typeof cloudData.meeladRuleConfig === "object") {
+              saveStoredMeeladRuleConfig(cloudData.meeladRuleConfig);
+            }
+            if (Array.isArray(cloudData.madrasaTeams) && cloudData.madrasaTeams.length > 0) {
+              saveStoredMadrasaTeams(cloudData.madrasaTeams);
+            }
+            if (cloudData.teamSpiritConfig && typeof cloudData.teamSpiritConfig === "object") {
+              saveStoredTeamSpiritConfig(cloudData.teamSpiritConfig);
+            }
+
             if (cloudData.students && Array.isArray(cloudData.students) && cloudData.students.length > 0) {
-              setStudents(cloudData.students);
-              try { localStorage.setItem("madrasa_students", JSON.stringify(cloudData.students)); } catch (e) {}
-            } else {
-              // Cloud has no students yet; if user entered local students prior to login, backup to cloud
+              const sanitizedCloud = mergeMasterStudents([], cloudData.students, mergedTombstones, {
+                autoCalculateMeeladCategory: typeof cloudData.autoCalculateMeeladCategory === "boolean"
+                  ? cloudData.autoCalculateMeeladCategory
+                  : autoCalculateMeeladCategory,
+              });
+              setStudents(sanitizedCloud);
+              try { localStorage.setItem("madrasa_students", JSON.stringify(sanitizedCloud)); } catch (e) {}
+            } else if (!wasDemoActiveBeforeAuth) {
+              // Cloud has no students yet; if user entered local non-demo students prior to login, backup to cloud
               const localStudentsStr = localStorage.getItem("madrasa_students");
               if (localStudentsStr) {
                 try {
                   const parsed = JSON.parse(localStudentsStr);
                   if (Array.isArray(parsed) && parsed.length > 0) {
                     await setDoc(dataDocRef, {
-                      students: parsed,
+                      students: stripUndefinedDeep(parsed),
                       updatedAt: serverTimestamp()
                     }, { merge: true });
                   }
                 } catch (e) {}
               }
+            } else {
+              setStudents([]);
+              setHalls([]);
+              setMadrasaName("");
+              setMadrasaRegNo("");
+              setMadrasaPlace("");
+              setMadrasaWhatsapp("");
             }
 
             // 3. Halls: restore from cloud
@@ -1246,12 +1603,21 @@ export default function App() {
               saveMasterSubjectsDirectory(cloudData.customSubjectsDirectory, false);
             }
 
+            if (cloudData.selectedSyllabusId) {
+              setSelectedSyllabusId(cloudData.selectedSyllabusId);
+              try { localStorage.setItem("madrasa_selected_syllabus_id", cloudData.selectedSyllabusId); } catch (e) {}
+            }
+            if (cloudData.selectedSyllabusName) {
+              setSelectedSyllabusName(cloudData.selectedSyllabusName);
+              try { localStorage.setItem("madrasa_selected_syllabus_name", cloudData.selectedSyllabusName); } catch (e) {}
+            }
+
           } else {
             // Document does not exist in examMaster yet: First time cloud user
-            const localStudentsStr = localStorage.getItem("madrasa_students");
-            const localHallsStr = localStorage.getItem("madrasa_halls");
-            let toSyncStudents = students;
-            let toSyncHalls = halls;
+            const localStudentsStr = wasDemoActiveBeforeAuth ? null : localStorage.getItem("madrasa_students");
+            const localHallsStr = wasDemoActiveBeforeAuth ? null : localStorage.getItem("madrasa_halls");
+            let toSyncStudents = wasDemoActiveBeforeAuth ? [] : students;
+            let toSyncHalls = wasDemoActiveBeforeAuth ? [] : halls;
             try {
               if (localStudentsStr) {
                 const parsedS = JSON.parse(localStudentsStr);
@@ -1263,13 +1629,24 @@ export default function App() {
               }
             } catch (e) {}
 
+            if (wasDemoActiveBeforeAuth) {
+              setStudents([]);
+              setHalls([]);
+              setUsthads([]);
+              setMadrasaName("");
+              setMadrasaRegNo("");
+              setMadrasaPlace("");
+              setMadrasaWhatsapp("");
+              clearDemoRelatedStores();
+            }
+
             await setDoc(dataDocRef, {
               students: toSyncStudents,
               halls: toSyncHalls,
-              madrasaName: localSavedName || madrasaName,
-              madrasaRegNo: localSavedReg || madrasaRegNo,
-              madrasaPlace: localSavedPlace || madrasaPlace,
-              madrasaPhone: localSavedPhone || madrasaWhatsapp,
+              madrasaName: localSavedName || (wasDemoActiveBeforeAuth ? "" : madrasaName),
+              madrasaRegNo: localSavedReg || (wasDemoActiveBeforeAuth ? "" : madrasaRegNo),
+              madrasaPlace: localSavedPlace || (wasDemoActiveBeforeAuth ? "" : madrasaPlace),
+              madrasaPhone: localSavedPhone || (wasDemoActiveBeforeAuth ? "" : madrasaWhatsapp),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp()
             }, { merge: true });
@@ -1304,6 +1681,14 @@ export default function App() {
             setMadrasaWhatsapp(localSavedPhone);
           }
 
+          if (!user.uid.startsWith("demo_") && !user.uid.startsWith("superadmin_")) {
+            void purgeLegacyTarbiyahStorageAndCloud({
+              ownerUid: user.uid,
+              madrasaId: resolvedMadrasaReg || resolvedMadrasaName || localSavedReg || localSavedName || "default",
+              academicYear,
+            });
+          }
+
           setIsCloudInitialLoaded(true);
         } catch (err) {
           console.warn("Cloud fetch notice:", err);
@@ -1318,6 +1703,86 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // Real-time Firestore listener so edits from another device/suite sync automatically
+  useEffect(() => {
+    if (!currentUser?.uid || !db) return;
+    if (currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
+    const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
+    const unsubSnap = onSnapshot(dataDocRef, (snap) => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+      const cloudData = snap.data();
+      isApplyingRemoteSnapshotRef.current = true;
+      try {
+        const remoteTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
+          ? cloudData.deletedStudentIds
+          : [];
+        if (remoteTombstones.length > 0) {
+          setDeletedStudentIds(remoteTombstones);
+          saveDeletedTombstones(remoteTombstones);
+        }
+        if (Array.isArray(cloudData.students)) {
+          const clean = mergeMasterStudents([], cloudData.students, remoteTombstones);
+          setStudents(clean);
+          try { localStorage.setItem("madrasa_students", JSON.stringify(clean)); } catch {}
+        }
+        if (Array.isArray(cloudData.usthads)) {
+          const savedU = saveCentralUsthads(cloudData.usthads, cloudData.madrasaRegNo || cloudData.madrasaName || "demo_madrasa");
+          setUsthads(savedU);
+        }
+        if (cloudData.madrasaName && cloudData.madrasaName.trim()) {
+          setMadrasaName(cloudData.madrasaName);
+          try { localStorage.setItem("madrasa_name", cloudData.madrasaName); } catch {}
+        }
+        if (cloudData.madrasaRegNo !== undefined) {
+          setMadrasaRegNo(cloudData.madrasaRegNo);
+          try { localStorage.setItem("madrasa_reg_no", cloudData.madrasaRegNo); } catch {}
+        }
+        if (cloudData.madrasaPlace !== undefined) {
+          setMadrasaPlace(cloudData.madrasaPlace);
+          try { localStorage.setItem("madrasa_place", cloudData.madrasaPlace); } catch {}
+        }
+        if (cloudData.madrasaPhone !== undefined) {
+          setMadrasaWhatsapp(cloudData.madrasaPhone);
+          try { localStorage.setItem("madrasa_whatsapp", cloudData.madrasaPhone); } catch {}
+        }
+        if (cloudData.academicYear) {
+          setAcademicYear(cloudData.academicYear);
+          try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch {}
+        }
+        if (cloudData.activeExamTerm === "quarterly" || cloudData.activeExamTerm === "half_yearly" || cloudData.activeExamTerm === "annual" || cloudData.activeExamTerm === "model") {
+          setActiveExamTerm(cloudData.activeExamTerm);
+          try { localStorage.setItem("madrasa_active_exam_term", cloudData.activeExamTerm); } catch {}
+        }
+        if (typeof cloudData.autoCalculateMeeladCategory === "boolean") {
+          setAutoCalculateMeeladCategoryState(cloudData.autoCalculateMeeladCategory);
+          setAutoMeeladCategorySetting(cloudData.autoCalculateMeeladCategory);
+        }
+        if (cloudData.meeladRuleConfig && typeof cloudData.meeladRuleConfig === "object") {
+          saveStoredMeeladRuleConfig(cloudData.meeladRuleConfig);
+        }
+        if (Array.isArray(cloudData.madrasaTeams) && cloudData.madrasaTeams.length > 0) {
+          saveStoredMadrasaTeams(cloudData.madrasaTeams);
+        }
+        if (cloudData.teamSpiritConfig && typeof cloudData.teamSpiritConfig === "object") {
+          saveStoredTeamSpiritConfig(cloudData.teamSpiritConfig);
+        }
+        if (cloudData.classDivisionsMap) {
+          setClassDivisionsMap(cloudData.classDivisionsMap);
+          try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(cloudData.classDivisionsMap)); } catch {}
+        }
+      } catch (e) {
+        console.warn("Realtime snapshot apply notice:", e);
+      } finally {
+        setTimeout(() => {
+          isApplyingRemoteSnapshotRef.current = false;
+        }, 400);
+      }
+    }, (error) => {
+      console.warn("Real-time Firestore listener operating in offline/cached mode:", error.message);
+    });
+    return () => unsubSnap();
+  }, [currentUser?.uid]);
+
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<string | null>(null);
 
   // Save to Cloud Firestore on explicit sync when logged in (deduplicated to save Free-Tier writes)
@@ -1327,25 +1792,51 @@ export default function App() {
     const currentMasterDir = getMasterSubjectsDirectory();
     const fpVal = JSON.stringify({
       students,
+      usthads,
+      deletedStudentIds,
       halls,
       madrasaName,
       madrasaRegNo,
       madrasaPlace,
       madrasaPhone: madrasaWhatsapp,
+      academicYear,
+      activeExamTerm,
+      autoCalculateMeeladCategory,
+      meeladRuleConfig: getStoredMeeladRuleConfig(),
+      madrasaTeams: getStoredMadrasaTeams(),
+      teamSpiritConfig: getStoredTeamSpiritConfig(),
       classDivisionsMap,
       classShiftMap,
       attendanceDays,
       examTimetable: classTimetableMap,
       namedTimetables,
       activeTimetableId,
+      selectedSyllabusId,
+      selectedSyllabusName,
       hallTicketInstructions,
       customSubjectsDirectory: currentMasterDir
     });
     try {
       if (!isManual && sessionStorage.getItem(fpKey) === fpVal) {
+        setIsSyncPending(false);
+        setOfflineSyncQueued(false);
         return;
       }
     } catch (e) {}
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsOnline(false);
+      setOfflineSyncQueued(true);
+      if (isManual) {
+        showToast(
+          lang === "ml"
+            ? "ഓഫ്‌ലൈൻ ആണ് — ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ്. നെറ്റ് വരുമ്പോൾ തനിയെ ക്ലൗഡിലേക്ക് സിങ്ക് ആകും."
+            : "Offline — saved locally on this device. Will sync automatically when back online.",
+          "info"
+        );
+      }
+      return;
+    }
 
     setIsCloudSyncing(true);
     try {
@@ -1353,33 +1844,43 @@ export default function App() {
       const instDocRef = doc(db, "institutions", currentUser.uid);
 
       await Promise.all([
-        setDoc(dataDocRef, {
+        setDoc(dataDocRef, stripUndefinedDeep({
           students,
+          usthads,
+          deletedStudentIds,
           halls,
           madrasaName,
           madrasaRegNo,
           madrasaPlace,
           madrasaPhone: madrasaWhatsapp,
+          academicYear,
+          activeExamTerm,
+          autoCalculateMeeladCategory,
+          meeladRuleConfig: getStoredMeeladRuleConfig(),
+          madrasaTeams: getStoredMadrasaTeams(),
+          teamSpiritConfig: getStoredTeamSpiritConfig(),
           classDivisionsMap,
           classShiftMap,
           attendanceDays,
           examTimetable: classTimetableMap,
           namedTimetables,
           activeTimetableId,
+          selectedSyllabusId,
+          selectedSyllabusName,
           hallTicketInstructions,
           customSubjectsDirectory: currentMasterDir,
           shiftAllocations: JSON.stringify(shiftAllocations),
           isSeatingLocked: Boolean(localStorage.getItem("madrasa_seating_locked") === "true"),
           updatedAt: serverTimestamp(),
           lastDevice: typeof navigator !== "undefined" && navigator.userAgent.includes("Mobile") ? "Mobile" : "Desktop"
-        }, { merge: true }),
-        setDoc(instDocRef, {
+        }), { merge: true }),
+        setDoc(instDocRef, stripUndefinedDeep({
           name: madrasaName,
           regNo: madrasaRegNo,
           place: madrasaPlace,
           phone: madrasaWhatsapp,
           updatedAt: serverTimestamp()
-        }, { merge: true })
+        }), { merge: true })
       ]);
 
       // Dual-sync to server subject directory and system_settings in background
@@ -1390,31 +1891,38 @@ export default function App() {
       try { sessionStorage.setItem(fpKey, fpVal); } catch (e) {}
       setLastCloudSyncTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       setIsSyncPending(false);
+      setOfflineSyncQueued(false);
       if (isManual) {
         showToast(
           lang === "ml"
-            ? `☁️ ${students.length} കുട്ടികളുടെ വിവരങ്ങളും മദ്റസ പേരും ക്ലൗഡിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു!`
-            : `☁️ Synced ${students.length} students and madrasa data to cloud successfully!`,
+            ? `${students.length} കുട്ടികളുടെ വിവരങ്ങളും മദ്റസ ഡാറ്റയും ക്ലൗഡിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.`
+            : `Synced ${students.length} students and madrasa data to cloud successfully.`,
           "success",
           lang === "ml" ? "ക്ലൗഡ് സിങ്ക് പൂർത്തിയായി" : "Cloud Synced"
         );
       }
     } catch (e) {
-      console.error("Failed to sync to Firestore:", e);
+      console.warn("Cloud sync deferred (will retry when online):", e);
+      setOfflineSyncQueued(true);
       if (isManual) {
         showToast(
-          lang === "ml" ? "❌ ക്ലൗഡിൽ സേവ് ചെയ്യുന്നതിൽ തടസ്സം നേരിട്ടു." : "❌ Cloud sync failed. Check your internet connection.",
-          "error"
+          lang === "ml"
+            ? "ക്ലൗഡ് സിങ്ക് താൽക്കാലികമായി തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ തനിയെ സിങ്ക് ആകും."
+            : "Cloud sync deferred. Your data is safe locally and will retry when online.",
+          "warning"
         );
       }
     } finally {
       setIsCloudSyncing(false);
     }
   };
+  syncToCloudRef.current = syncToCloud;
 
   // Explicitly pull latest workspace data from Cloud Firestore (e.g. on Mobile to restore Laptop work)
   const pullFromCloud = async () => {
     if (!currentUser) return;
+    setIsDemoMode(false);
+    setDemoSandboxActive(false);
     setIsCloudLoading(true);
     try {
       const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
@@ -1424,10 +1932,44 @@ export default function App() {
         let sCount = 0;
         let hCount = 0;
 
+        const cloudTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
+          ? cloudData.deletedStudentIds
+          : [];
+        setDeletedStudentIds(cloudTombstones);
+        saveDeletedTombstones(cloudTombstones);
+
         if (cloudData.students && Array.isArray(cloudData.students)) {
-          setStudents(cloudData.students);
-          sCount = cloudData.students.length;
-          try { localStorage.setItem("madrasa_students", JSON.stringify(cloudData.students)); } catch (e) {}
+          const cleanStudents = mergeMasterStudents([], cloudData.students, cloudTombstones, {
+            autoCalculateMeeladCategory:
+              typeof cloudData.autoCalculateMeeladCategory === "boolean"
+                ? cloudData.autoCalculateMeeladCategory
+                : autoCalculateMeeladCategory,
+          });
+          setStudents(cleanStudents);
+          sCount = cleanStudents.length;
+          try {
+            localStorage.setItem("madrasa_students", JSON.stringify(cleanStudents));
+            dispatchHubSyncEvent("hub", "students_updated");
+          } catch (e) {}
+        }
+        if (Array.isArray(cloudData.usthads)) {
+          const savedU = saveCentralUsthads(
+            cloudData.usthads,
+            cloudData.madrasaRegNo || cloudData.madrasaName || madrasaRegNo || madrasaName || "demo_madrasa"
+          );
+          setUsthads(savedU);
+        }
+        if (cloudData.academicYear) {
+          setAcademicYear(cloudData.academicYear);
+          try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch (e) {}
+        }
+        if (cloudData.activeExamTerm === "quarterly" || cloudData.activeExamTerm === "half_yearly" || cloudData.activeExamTerm === "annual" || cloudData.activeExamTerm === "model") {
+          setActiveExamTerm(cloudData.activeExamTerm);
+          try { localStorage.setItem("madrasa_active_exam_term", cloudData.activeExamTerm); } catch (e) {}
+        }
+        if (typeof cloudData.autoCalculateMeeladCategory === "boolean") {
+          setAutoCalculateMeeladCategoryState(cloudData.autoCalculateMeeladCategory);
+          setAutoMeeladCategorySetting(cloudData.autoCalculateMeeladCategory);
         }
         if (cloudData.halls && Array.isArray(cloudData.halls)) {
           setHalls(cloudData.halls);
@@ -1533,35 +2075,228 @@ export default function App() {
 
   const handleImportFromSamastha = useCallback((imported: Student[]) => {
     if (!imported || imported.length === 0) return;
+    imported.forEach((s) => {
+      if (s.id) removeTombstoneForStudent(s.id);
+    });
+    const nextTombstones = getDeletedTombstones();
+    setDeletedStudentIds(nextTombstones);
+
     setStudents((prev) => {
-      const map = new Map<string, Student>();
-      prev.forEach((s) => {
-        const key = (s.admissionNumber ? String(s.admissionNumber).trim() : "") || s.id;
-        map.set(key, s);
+      const updated = mergeMasterStudents(prev, imported, nextTombstones, {
+        autoCalculateMeeladCategory,
+        allowTombstoneRevive: true,
       });
-      imported.forEach((s) => {
-        const key = (s.admissionNumber ? String(s.admissionNumber).trim() : "") || s.id;
-        if (map.has(key)) {
-          const existing = map.get(key)!;
-          map.set(key, { ...existing, ...s });
-        } else {
-          map.set(key, s);
-        }
-      });
-      const updated = Array.from(map.values());
       try {
         localStorage.setItem("madrasa_students", JSON.stringify(updated));
+        dispatchHubSyncEvent("hub", "students_updated");
       } catch (err) {}
       return updated;
     });
 
     setCountGenSuccessMsg(
       lang === "ml"
-        ? `✅ ${imported.length} കുട്ടികളുടെ വിവരങ്ങൾ സമസ്ത CSV-യിൽ നിന്നും കേന്ദ്രീകൃത ഡാറ്റാബേസിലേക്ക് (Centralized Database) വിജയകരമായി ചേർത്തു!`
-        : `✅ Successfully imported ${imported.length} students from Samastha CSV into the centralized database!`
+        ? `✅ ${imported.length} കുട്ടികളുടെ വിവരങ്ങൾ കേന്ദ്രീകൃത ഹബ്ബിലേക്ക് (Central Hub) വിജയകരമായി ചേർത്ത് സിങ്ക് ചെയ്തു!`
+        : `✅ Successfully imported & synced ${imported.length} students into Central Hub!`
     );
     setTimeout(() => setCountGenSuccessMsg(null), 5000);
-  }, [lang]);
+  }, [lang, autoCalculateMeeladCategory]);
+
+  const handleUpsertHubStudents = useCallback((upserted: Student[]) => {
+    handleImportFromSamastha(upserted);
+  }, [handleImportFromSamastha]);
+
+  const handleUpdateStudentWithheldStatus = useCallback((studentId: string, withheld: boolean, reason?: string) => {
+    setResultsData(prev => {
+      let changed = false;
+      const nextClasses = { ...prev.classes };
+      Object.keys(nextClasses).forEach(cls => {
+        const list = nextClasses[cls];
+        if (!list) return;
+        nextClasses[cls] = list.map(st => {
+          if (st.studentId === studentId) {
+            changed = true;
+            return {
+              ...st,
+              status: (withheld ? "withheld" : "published") as any,
+              withheldReason: withheld ? (reason || "ഫീസ് കുടിശ്ശിക") : undefined,
+              updatedAt: new Date().toISOString()
+            };
+          }
+          return st;
+        });
+      });
+      if (!changed) return prev;
+      const updated = { ...prev, classes: nextClasses, updatedAt: new Date().toISOString() };
+      try {
+        localStorage.setItem("madrasa_exam_results_v2", JSON.stringify(updated));
+        localStorage.setItem("madrasa_exam_results_store", JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  }, []);
+
+  const handleDeleteHubStudent = useCallback((studentId: string, permanent: boolean = true) => {
+    if (!permanent) {
+      setStudents((prev) => {
+        const next = prev.map((s) =>
+          s.id === studentId ? { ...s, isActive: false, updatedAt: new Date().toISOString() } : s
+        );
+        try {
+          localStorage.setItem("madrasa_students", JSON.stringify(next));
+          dispatchHubSyncEvent("hub", "students_updated");
+        } catch {}
+        return next;
+      });
+      return;
+    }
+    const target = students.find((s) => s.id === studentId);
+    const updatedTombstones = appendTombstones([
+      {
+        studentId,
+        deletedAt: new Date().toISOString(),
+        deletedBy: activeUsthadSession?.name || "Sadar Admin",
+        name: target?.name,
+        classLevel: target?.classLevel,
+      },
+    ]);
+    setDeletedStudentIds(updatedTombstones);
+    setStudents((prev) => {
+      const next = prev.filter((s) => s.id !== studentId);
+      try {
+        localStorage.setItem("madrasa_students", JSON.stringify(next));
+        dispatchHubSyncEvent("hub", "students_updated");
+      } catch {}
+      return next;
+    });
+  }, [students, activeUsthadSession]);
+
+  const handleRestoreHubStudent = useCallback((studentId: string) => {
+    removeTombstoneForStudent(studentId);
+    setDeletedStudentIds(getDeletedTombstones());
+    setStudents((prev) => {
+      const next = prev.map((s) =>
+        s.id === studentId ? { ...s, isActive: true, updatedAt: new Date().toISOString() } : s
+      );
+      try {
+        localStorage.setItem("madrasa_students", JSON.stringify(next));
+        dispatchHubSyncEvent("hub", "students_updated");
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleCleanDuplicatesAndPlaceholders = useCallback(() => {
+    let statsRes = { removedPlaceholders: 0, mergedDuplicates: 0 };
+    setStudents((prev) => {
+      const res = cleanDuplicateAndPlaceholderStudents(prev, true);
+      statsRes = {
+        removedPlaceholders: res.removedPlaceholders,
+        mergedDuplicates: res.mergedDuplicates,
+      };
+      try {
+        localStorage.setItem("madrasa_students", JSON.stringify(res.cleaned));
+        dispatchHubSyncEvent("hub", "students_updated");
+      } catch {}
+      return res.cleaned;
+    });
+    return statsRes;
+  }, []);
+
+  const handleSaveCentralUsthads = useCallback((nextUsthads: CentralUsthad[]) => {
+    const clean = saveCentralUsthads(nextUsthads, madrasaRegNo || madrasaName || "demo_madrasa");
+    latestUsthadsRef.current = clean;
+    setUsthads(clean);
+    setActiveUsthadSession((prev) => {
+      if (!prev) return null;
+      const found = clean.find((u) => u.id === prev.id);
+      if (!found || found.isActive === false || found.isPinLocked === true || found.pin.trim() !== prev.pin.trim()) {
+        try {
+          localStorage.removeItem("madrasa_active_usthad_session_v2");
+          sessionStorage.removeItem(HUB_KEYS.ACTIVE_USTHAD_SESSION);
+        } catch {}
+        showToast("സദർ അഡ്മിൻ നിങ്ങളുടെ PIN മാറ്റിയതിനാലോ ഉസ്താദ് സ്റ്റാറ്റസ് മാറ്റിയതിനാലോ ലോഗ് ഔട്ട് ചെയ്തു.", "error");
+        return null;
+      }
+      return found;
+    });
+  }, [madrasaRegNo, madrasaName]);
+
+  const handleUsthadSessionChange = useCallback((usthad: CentralUsthad | null) => {
+    setActiveUsthadSession(usthad);
+    try {
+      if (usthad) {
+        localStorage.setItem("madrasa_active_usthad_session_v2", JSON.stringify(usthad));
+      } else {
+        localStorage.removeItem("madrasa_active_usthad_session_v2");
+        sessionStorage.removeItem(HUB_KEYS.ACTIVE_USTHAD_SESSION);
+      }
+    } catch {}
+  }, []);
+
+  const handleUpdateMadrasaProfile = useCallback((patch: {
+    madrasaName?: string;
+    madrasaRegNo?: string;
+    madrasaPlace?: string;
+    madrasaWhatsapp?: string;
+    academicYear?: string;
+    activeExamTerm?: ExamTermType;
+    autoCalculateMeeladCategory?: boolean;
+    selectedSyllabusId?: string;
+    selectedSyllabusName?: string;
+  }) => {
+    if (patch.madrasaName !== undefined) {
+      setMadrasaName(patch.madrasaName);
+      try { localStorage.setItem("madrasa_name", patch.madrasaName); } catch {}
+    }
+    if (patch.madrasaRegNo !== undefined) {
+      setMadrasaRegNo(patch.madrasaRegNo);
+      try { localStorage.setItem("madrasa_reg_no", patch.madrasaRegNo); } catch {}
+    }
+    if (patch.madrasaPlace !== undefined) {
+      setMadrasaPlace(patch.madrasaPlace);
+      try { localStorage.setItem("madrasa_place", patch.madrasaPlace); } catch {}
+    }
+    if (patch.madrasaWhatsapp !== undefined) {
+      setMadrasaWhatsapp(patch.madrasaWhatsapp);
+      try { localStorage.setItem("madrasa_whatsapp", patch.madrasaWhatsapp); } catch {}
+    }
+    if (patch.academicYear !== undefined) {
+      setAcademicYear(patch.academicYear);
+      try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, patch.academicYear); } catch {}
+    }
+    if (patch.activeExamTerm !== undefined) {
+      setActiveExamTerm(patch.activeExamTerm);
+      try {
+        localStorage.setItem("madrasa_active_exam_term", patch.activeExamTerm);
+        const effReg = patch.madrasaRegNo !== undefined ? patch.madrasaRegNo : madrasaRegNo;
+        const effName = patch.madrasaName !== undefined ? patch.madrasaName : madrasaName;
+        const rmKey = effReg?.trim() || effName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+        const effTimetableId = (() => {
+          try {
+            return localStorage.getItem("madrasa_active_timetable_id") || "default";
+          } catch {
+            return "default";
+          }
+        })();
+        const switchedRes = getLocalMadrasaResults(rmKey, effTimetableId, patch.activeExamTerm);
+        saveLocalMadrasaResults(switchedRes);
+        dispatchHubSyncEvent("hub", "results_updated");
+      } catch {}
+    }
+    if (patch.autoCalculateMeeladCategory !== undefined) {
+      setAutoCalculateMeeladCategoryState(patch.autoCalculateMeeladCategory);
+      setAutoMeeladCategorySetting(patch.autoCalculateMeeladCategory);
+    }
+    if (patch.selectedSyllabusId !== undefined) {
+      setSelectedSyllabusId(patch.selectedSyllabusId);
+      try { localStorage.setItem("madrasa_selected_syllabus_id", patch.selectedSyllabusId); } catch {}
+    }
+    if (patch.selectedSyllabusName !== undefined) {
+      setSelectedSyllabusName(patch.selectedSyllabusName);
+      try { localStorage.setItem("madrasa_selected_syllabus_name", patch.selectedSyllabusName); } catch {}
+    }
+    dispatchHubSyncEvent("hub", "profile_updated");
+  }, [madrasaRegNo, madrasaName]);
 
   // Helper to detect if a student is an auto-generated count/roll placeholder
   const isPlaceholderStudent = useCallback((s: Student): boolean => {
@@ -1838,7 +2573,7 @@ export default function App() {
   const handleCreateNewMadrasa = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMadrasaForm.name.trim()) {
-      alert("Madrasa name is required.");
+      showToast(lang === "ml" ? "ദയവായി മദ്റസയുടെ പേര് നൽകുക." : "Madrasa name is required.", "error");
       return;
     }
     const newId = "m-" + Date.now();
@@ -2110,6 +2845,93 @@ export default function App() {
   });
   const [showTimetableModal, setShowTimetableModal] = useState<boolean>(false);
   const [selectedTimetableClass, setSelectedTimetableClass] = useState<string>("Class 5");
+  const [centralHubInitialTab, setCentralHubInitialTab] = useState<HubTab>("hub");
+  const [centralHubFocusSection, setCentralHubFocusSection] = useState<MadrasaSectionKey | undefined>(undefined);
+  const [centralHubFocusNonce, setCentralHubFocusNonce] = useState<number>(0);
+
+  const openCentralHub = useCallback((target?: { tab?: HubTab; section?: MadrasaSectionKey }) => {
+    const nextTab: HubTab = target?.tab || (target?.section ? "madrasa" : "hub");
+    setCentralHubInitialTab(nextTab);
+    setCentralHubFocusSection(target?.section);
+    setCentralHubFocusNonce((n) => n + 1);
+    sessionStorage.setItem("madrasa_active_view", "central_hub");
+    setActiveAppView("central_hub");
+    window.history.pushState({}, "", "?view=hub");
+  }, []);
+
+  const handleStartFreshMadrasa = useCallback(() => {
+    isSwitchingRef.current = true;
+    setDemoOptedOut(true);
+    setDemoSandboxActive(false);
+    setDemoOnboardingDismissed(false);
+    setIsDemoMode(false);
+    clearDemoRelatedStores();
+
+    const blankDivMap: Record<string, Array<{ id: string; division: string; boys: number; girls: number }>> = {};
+    for (let i = 1; i <= 12; i++) {
+      blankDivMap[`Class ${i}`] = [{ id: `c${i}-A`, division: "A", boys: 0, girls: 0 }];
+    }
+
+    setStudents([]);
+    setHalls([]);
+    setSeatingResult(null);
+    setShiftAllocations({});
+    setBatchResults({});
+    setMadrasaName("");
+    setMadrasaRegNo("");
+    setMadrasaPlace("");
+    setMadrasaWhatsapp("");
+    setActiveExamTerm("quarterly");
+    setClassDivisionsMap(blankDivMap);
+    const clearedU = saveCentralUsthads([], "default");
+    setUsthads(clearedU);
+    setNamedTimetables([{ id: "default", name: "Original Timetable", timetable: {} }]);
+    setActiveTimetableId("default");
+    setActiveMadrasaId("m-default");
+    setMadrasas([
+      {
+        id: "m-default",
+        name: "",
+        regNo: "",
+        place: "",
+        whatsapp: "",
+        students: [],
+        halls: [],
+        classShiftMap,
+      },
+    ]);
+
+    try {
+      localStorage.removeItem("madrasa_students");
+      localStorage.removeItem("madrasa_halls");
+      localStorage.removeItem("madrasa_name");
+      localStorage.removeItem("madrasa_reg_no");
+      localStorage.removeItem("madrasa_place");
+      localStorage.removeItem("madrasa_whatsapp");
+      localStorage.removeItem("madrasa_active_exam_term");
+      localStorage.removeItem("madrasas_list");
+      localStorage.removeItem("madrasa_saved_shift_allocations");
+      localStorage.removeItem("madrasa_exam_timetable");
+      localStorage.removeItem("madrasa_named_timetables");
+      localStorage.removeItem("madrasa_exam_results_v2");
+      localStorage.removeItem("madrasa_exam_results_store");
+      localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(blankDivMap));
+    } catch {}
+
+    setTimeout(() => {
+      isSwitchingRef.current = false;
+    }, 80);
+
+    openCentralHub({ tab: "madrasa", section: "profile" });
+    showToast(
+      "✨ ഡെമോ മാറ്റി! ഇപ്പോൾ 01-ൽ നിങ്ങളുടെ മദ്റസയുടെ പേരും വിവരങ്ങളും നൽകി തുടങ്ങാം.",
+      "success",
+      "സ്വന്തം മദ്റസ സെറ്റപ്പ്"
+    );
+  }, [classShiftMap, openCentralHub]);
+  const [isCreatingNewTimetable, setIsCreatingNewTimetable] = useState<boolean>(false);
+  const [newTimetableNameInput, setNewTimetableNameInput] = useState<string>("");
+  const [newTimetableStartMode, setNewTimetableStartMode] = useState<"blank" | "copy_current">("blank");
 
   // --- SEATING MATRIX LOCK & RE-SHUFFLE SAFETY SHIELD ---
   const [isSeatingLocked, setIsSeatingLocked] = useState<boolean>(() => {
@@ -2131,7 +2953,59 @@ export default function App() {
   // --- BATCH 7-DAY EXAM SEATING GENERATOR STATE ---
   const [showBatchModal, setShowBatchModal] = useState<boolean>(false);
   const [batchStrategy, setBatchStrategy] = useState<"dispersion" | "standard">("dispersion");
-  const [batchResults, setBatchResults] = useState<Record<number, SeatingResult>>({});
+  const [batchResults, setBatchResults] = useState<Record<number, SeatingResult>>(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_batch_seating_results");
+      if (saved) return JSON.parse(saved) || {};
+    } catch {}
+    return {};
+  });
+  const [seatingMode, setSeatingMode] = useState<"fixed" | "daily_shuffle">(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_seating_mode");
+      if (saved === "daily_shuffle" || saved === "fixed") return saved;
+    } catch {}
+    return "fixed";
+  });
+  const [seatingPublished, setSeatingPublished] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_seating_published");
+      if (saved !== null) return saved === "true";
+    } catch {}
+    return false;
+  });
+  const [timetablePublished, setTimetablePublished] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("madrasa_timetable_published");
+      if (saved !== null) return saved === "true";
+    } catch {}
+    return false;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("madrasa_batch_seating_results", JSON.stringify(batchResults || {}));
+    } catch {}
+  }, [batchResults]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("madrasa_seating_mode", seatingMode);
+    } catch {}
+  }, [seatingMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("madrasa_seating_published", String(seatingPublished));
+    } catch {}
+  }, [seatingPublished]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("madrasa_timetable_published", String(timetablePublished));
+    } catch {}
+  }, [timetablePublished]);
+
   const [showRecalculateDropdown, setShowRecalculateDropdown] = useState<boolean>(false);
   const [selectedBatchDay, setSelectedBatchDay] = useState<number>(1);
 
@@ -2151,7 +3025,8 @@ export default function App() {
           const dayHalls = mappedHalls.length > 0 
             ? allDayHalls.filter(h => mappedHalls.includes(h.id))
             : allDayHalls;
-          const res = runSeatingAllocation(filteredStus, dayHalls, activeShift, variationSeed + d, lang, seatingStrategy);
+          const strategyMode = batchStrategy === "standard" ? "standard_paired" : "full_dispersion";
+          const res = runSeatingAllocation(filteredStus, dayHalls, activeShift, variationSeed + d, lang, strategyMode);
           results[d] = res;
           totalGenerated++;
         } catch (e) {
@@ -2160,24 +3035,27 @@ export default function App() {
       }
     }
     setBatchResults(results);
+    setSeatingMode("daily_shuffle");
     setShowBatchModal(false);
     setShowRecalculateDropdown(false);
-    setSelectedBatchDay(1);
-    if (results[1]) {
-      setSeatingResult(results[1]);
+    const firstGeneratedDay = Object.keys(results).map(Number).sort((a, b) => a - b)[0];
+    if (firstGeneratedDay) {
+      const firstStudents = getFilteredStudentsForDay(firstGeneratedDay);
+      setSelectedBatchDay(firstGeneratedDay);
+      setSeatingResult(results[firstGeneratedDay]);
       setDailyShufflingResult({
-        dayNum: 1,
-        result: results[1],
-        activeClasses: Array.from(new Set(getFilteredStudentsForDay(1).map(s => s.classLevel))),
-        studentCount: getFilteredStudentsForDay(1).length
+        dayNum: firstGeneratedDay,
+        result: results[firstGeneratedDay],
+        activeClasses: Array.from(new Set(firstStudents.map(s => s.classLevel))),
+        studentCount: firstStudents.length
       });
     }
     showToast(
       lang === "ml"
-        ? `✨ ഒറ്റ ക്ലിക്കിൽ എല്ലാ 7 ദിവസത്തെയും പരീക്ഷാ സീറ്റിംഗുകൾ (${totalGenerated} ദിവസങ്ങൾ) വിജയകരമായി ജനറേറ്റ് ചെയ്തു!`
-        : `✨ Successfully batch generated seating for all ${totalGenerated} exam days at once!`,
+        ? `✨ ഇനി ദിവസവും ക്രമീകരിക്കേണ്ടതില്ല! ടൈംടേബിൾ പ്രകാരം ${totalGenerated} ദിവസത്തെയും സീറ്റിംഗ് ഒറ്റയടിക്ക് തയ്യാറാക്കിയിരിക്കുന്നു.`
+        : `✨ Done! Scheduled daily changing seating for all ${totalGenerated} exam days at once.`,
       "success",
-      lang === "ml" ? "ബാച്ച് ജനറേഷൻ വിജയം" : "Batch Seating Generated"
+      lang === "ml" ? "എല്ലാ ദിവസത്തെയും സീറ്റിംഗ് തയ്യാറായി" : "All Exam Days Scheduled"
     );
   };
 
@@ -2210,7 +3088,7 @@ export default function App() {
       nextLocked ? (lang === "ml" ? "സീറ്റിംഗ് ലോക്കായി" : "Seating Locked") : (lang === "ml" ? "സീറ്റിംഗ് അൺലോക്കായി" : "Seating Unlocked")
     );
   };
-  const [namedTimetables, setNamedTimetables] = useState<Array<{ id: string; name: string; timetable: Record<string, { dayNum: number; dateStr: string; subject: string; timeStr?: string }[]> }>>(() => {
+  const [namedTimetables, setNamedTimetables] = useState<Array<{ id: string; name: string; isBlank?: boolean; syncedFromBoardId?: string; syncedFromBoardName?: string; syncedFromBoardUpdatedAt?: string; timetable: Record<string, { dayNum: number; dateStr: string; subject: string; timeStr?: string }[]> }>>(() => {
     try {
       const saved = localStorage.getItem("madrasa_named_timetables");
       if (saved) return JSON.parse(saved);
@@ -2323,7 +3201,7 @@ export default function App() {
     mode: "single" | "all";
   } | null>(null);
 
-  // Helper to apply a list of official boards and sync the active board's dates & subjects into the user's workspace
+  // Helper to update official boards catalog WITHOUT silently overwriting user's existing timetable work
   const applyOfficialBoardsList = React.useCallback((boards: OfficialBoardTimetable[], activeBoardIdOverride?: string) => {
     if (!Array.isArray(boards) || boards.length === 0) return;
     setOfficialBoards(boards);
@@ -2353,69 +3231,148 @@ export default function App() {
       try {
         localStorage.setItem("madrasa_active_board_metadata", JSON.stringify(metaToSave));
       } catch (e) {}
-
-      if (activeBoard.classes && typeof activeBoard.classes === "object") {
-        setClassTimetableMap(prevMap => {
-          const updated = { ...(prevMap || {}) };
-          Object.entries(activeBoard.classes).forEach(([clKey, subjs]) => {
-            if (Array.isArray(subjs) && subjs.length > 0) {
-              const mapped = subjs.filter(Boolean).map((s: any, idx: number) => ({
-                dayNum: (s && typeof s === "object" && s.dayNum) || idx + 1,
-                dateStr: (s && typeof s === "object" && s.dateStr) ? formatDateWithDay(s.dateStr) : `Day ${idx + 1}`,
-                subject: (s && typeof s === "object" && s.subject) || "",
-                timeStr: (s && typeof s === "object" && s.timeStr) || "06:30 AM - 08:30 AM"
-              }));
-              updated[clKey] = mapped;
-              const norm = normalizeClassKey(clKey);
-              if (norm) updated[norm] = mapped;
-              const numMatch = clKey.match(/\d+/);
-              if (numMatch) {
-                const num = numMatch[0];
-                updated[num] = mapped;
-                updated[`Class ${num}`] = mapped;
-                updated[`ക്ലാസ് ${num}`] = mapped;
-                updated[`std ${num}`] = mapped;
-              }
-            }
-          });
-          for (let i = 1; i <= 12; i++) {
-            const cName = `Class ${i}`;
-            const nStr = String(i);
-            const subjs = activeBoard.classes[cName] || activeBoard.classes[nStr];
-            if (subjs && Array.isArray(subjs) && subjs.length > 0) {
-              const mapped = subjs.filter(Boolean).map((s: any, idx: number) => ({
-                dayNum: (s && typeof s === "object" && s.dayNum) || idx + 1,
-                dateStr: (s && typeof s === "object" && s.dateStr) ? formatDateWithDay(s.dateStr) : `Day ${idx + 1}`,
-                subject: (s && typeof s === "object" && s.subject) || "",
-                timeStr: (s && typeof s === "object" && s.timeStr) || "06:30 AM - 08:30 AM"
-              }));
-              updated[cName] = mapped;
-              updated[nStr] = mapped;
-            }
-          }
-          try {
-            localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-          } catch (e) {}
-          return updated;
-        });
-      }
     }
   }, []);
+
+  // Strictly SuperAdmin-created syllabuses grouped into 2-level Parent Boards -> Child Exam Terms
+  const superAdminSyllabuses = React.useMemo(
+    () => (officialBoards || []).filter((b) => isSuperAdminSyllabus(b)),
+    [officialBoards]
+  );
+
+  const superAdminBoardGroups = React.useMemo(
+    () => groupSuperAdminBoards(superAdminSyllabuses),
+    [superAdminSyllabuses]
+  );
+
+  const selectedBoardGroup = React.useMemo(
+    () => findBoardGroupBySelection(superAdminBoardGroups, selectedSyllabusId),
+    [superAdminBoardGroups, selectedSyllabusId]
+  );
+
+  // Auto-select SKIMVB General Madrasa as the default syllabus board when none is chosen
+  React.useEffect(() => {
+    if (superAdminBoardGroups.length === 0) return;
+    if (selectedSyllabusId && findBoardGroupBySelection(superAdminBoardGroups, selectedSyllabusId)) {
+      return;
+    }
+    const defaultGroup = findDefaultSkimvbGeneralBoardGroup(superAdminBoardGroups);
+    if (!defaultGroup) return;
+    const label = defaultGroup.boardNameMl || defaultGroup.boardName;
+    setSelectedSyllabusId(defaultGroup.groupId);
+    setSelectedSyllabusName(label);
+    try {
+      localStorage.setItem("madrasa_selected_syllabus_id", defaultGroup.groupId);
+      localStorage.setItem("madrasa_selected_syllabus_name", label);
+    } catch {}
+  }, [superAdminBoardGroups, selectedSyllabusId]);
+
+  const selectedSyllabusBoard = React.useMemo(
+    () => selectedBoardGroup?.latestTerm || null,
+    [selectedBoardGroup]
+  );
+
+  const effectiveSelectedSyllabusName =
+    selectedBoardGroup?.boardNameMl ||
+    selectedBoardGroup?.boardName ||
+    selectedSyllabusName ||
+    "";
+
+  // Smart Timetable Health Analysis across ALL Exam Terms of the selected SuperAdmin Board
+  const activeTimetableHealth = React.useMemo(
+    () => analyzeTimetableHealth(classTimetableMap, activeTimetable, selectedBoardGroup?.terms || null),
+    [classTimetableMap, activeTimetable, selectedBoardGroup]
+  );
+
+  // Explicit Permission-First SuperAdmin Syllabus -> Timetable Applier
+  const handleApplySuperAdminSyllabusToTimetable = React.useCallback(
+    (boardId: string, mode: "new_timetable" | "overwrite_current") => {
+      const board = superAdminSyllabuses.find((b) => b.id === boardId);
+      if (!board || !board.classes || typeof board.classes !== "object") return;
+
+      const builtMap: Record<string, { dayNum: number; dateStr: string; subject: string; timeStr?: string }[]> = {};
+      Object.entries(board.classes).forEach(([clKey, subjs]) => {
+        if (Array.isArray(subjs) && subjs.length > 0) {
+          const mapped = subjs.filter(Boolean).map((s: any, idx: number) => ({
+            dayNum: (s && typeof s === "object" && s.dayNum) || idx + 1,
+            dateStr: (s && typeof s === "object" && s.dateStr) ? formatDateWithDay(s.dateStr) : `Day ${idx + 1}`,
+            subject: (s && typeof s === "object" && s.subject) || "",
+            timeStr: (s && typeof s === "object" && s.timeStr) || "06:30 AM - 08:30 AM",
+          }));
+          builtMap[clKey] = mapped;
+          const norm = normalizeClassKey(clKey);
+          if (norm) builtMap[norm] = mapped;
+          const numMatch = clKey.match(/\d+/);
+          if (numMatch) {
+            const num = numMatch[0];
+            builtMap[num] = mapped;
+            builtMap[`Class ${num}`] = mapped;
+            builtMap[`ക്ലാസ് ${num}`] = mapped;
+            builtMap[`std ${num}`] = mapped;
+          }
+        }
+      });
+
+      const boardLabel = board.boardNameMl || board.boardName;
+      const boardUpdatedAt = board.lastUpdated || board.publishedAt || new Date().toISOString();
+
+      if (mode === "new_timetable") {
+        const newId = `tt_${Date.now()}`;
+        const newEntry = {
+          id: newId,
+          name: board.termMl ? `${boardLabel} (${board.termMl})` : boardLabel,
+          isBlank: false,
+          syncedFromBoardId: board.id,
+          syncedFromBoardName: boardLabel,
+          syncedFromBoardUpdatedAt: boardUpdatedAt,
+          timetable: builtMap,
+        };
+        setNamedTimetables((prev) => [...prev, newEntry]);
+        setActiveTimetableId(newId);
+      } else {
+        const targetId = activeTimetable ? activeTimetable.id : activeTimetableId;
+        setNamedTimetables((prev) =>
+          prev.map((t) =>
+            t.id === targetId
+              ? {
+                  ...t,
+                  isBlank: false,
+                  syncedFromBoardId: board.id,
+                  syncedFromBoardName: boardLabel,
+                  syncedFromBoardUpdatedAt: boardUpdatedAt,
+                  timetable: builtMap,
+                }
+              : t
+          )
+        );
+      }
+
+      try {
+        localStorage.setItem("madrasa_exam_timetable", JSON.stringify(builtMap));
+      } catch (e) {}
+    },
+    [superAdminSyllabuses, activeTimetable, activeTimetableId]
+  );
 
   // Function to fetch official board timetables: prioritizes Zero-Cost Server API & LocalStorage before falling back to Firestore
   const fetchOfficialTimetables = async (forceFirestoreFallback: boolean = false) => {
     setIsLoadingOfficialBoards(true);
     try {
       let serverBoards: OfficialBoardTimetable[] = [];
+      let serverResponded = false;
       let cloudBoards: OfficialBoardTimetable[] = [];
       let cloudActiveId: string | undefined;
+      let cloudUpdatedAt = 0;
 
       // 1. Try Zero-Cost Server API first (0 Firestore reads)
       try {
         const res = await fetch("/api/official-timetables");
-        const data = await res.json();
-        if (data && Array.isArray(data.timetables) && data.timetables.length > 0) {
-          serverBoards = data.timetables;
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.timetables)) {
+            serverResponded = true;
+            serverBoards = data.timetables;
+          }
         }
       } catch (err) {
         console.warn("Server API fetch for official timetables failed", err);
@@ -2431,18 +3388,30 @@ export default function App() {
         }
       } catch (e) {}
 
-      // 3. Fallback to Firestore ONLY if Server API and LocalCache are both empty (or explicitly forced)
-      if ((serverBoards.length === 0 && localBoards.length === 0) || forceFirestoreFallback) {
+      // 3. Check Firestore if Server API is empty, LocalCache is empty, or explicitly forced
+      if (serverBoards.length === 0 || forceFirestoreFallback) {
         try {
           const docRef = doc(db, "system_settings", "official_timetables");
           const snap = await getDoc(docRef);
           if (snap.exists() && Array.isArray(snap.data()?.timetables)) {
             cloudBoards = snap.data().timetables;
             cloudActiveId = snap.data().activeBoardId;
+            cloudUpdatedAt = new Date(snap.data().updatedAt || 0).getTime() || 0;
           }
         } catch (fsErr) {
           console.warn("Firestore official timetables fetch failed", fsErr);
         }
+      }
+
+      // If Server cleanly returned [] AND Cloud is also [] (or has an empty state), do NOT resurrect stale localStorage cache
+      if (serverResponded && serverBoards.length === 0 && cloudBoards.length === 0) {
+        setOfficialBoards([]);
+        try {
+          localStorage.setItem("madrasa_official_boards_cache", "[]");
+          localStorage.removeItem("madrasa_active_board_metadata");
+        } catch (e) {}
+        setActiveBoardMetadata(null);
+        return;
       }
 
       const getMaxTime = (list: OfficialBoardTimetable[]) => {
@@ -2452,8 +3421,8 @@ export default function App() {
 
       const candidates = [
         { list: serverBoards, time: getMaxTime(serverBoards), activeId: undefined },
-        { list: cloudBoards, time: getMaxTime(cloudBoards), activeId: cloudActiveId },
-        { list: localBoards, time: getMaxTime(localBoards), activeId: undefined }
+        { list: cloudBoards, time: Math.max(getMaxTime(cloudBoards), cloudUpdatedAt), activeId: cloudActiveId },
+        ...(serverResponded ? [] : [{ list: localBoards, time: getMaxTime(localBoards), activeId: undefined }])
       ].filter(c => c.list.length > 0);
 
       if (candidates.length > 0) {
@@ -2462,7 +3431,7 @@ export default function App() {
         applyOfficialBoardsList(winner.list, winner.activeId);
       }
     } catch (err) {
-      console.error("Failed to load official timetables from server or cloud", err);
+      console.warn("Failed to load official timetables from server or cloud:", err);
     } finally {
       setIsLoadingOfficialBoards(false);
     }
@@ -2476,7 +3445,7 @@ export default function App() {
     try {
       const board = officialBoards.find(b => b.id === boardId) || officialBoards.find(b => b.isDefault) || officialBoards[0];
       if (!board || !board.classes || typeof board.classes !== "object") {
-        alert("Selected board timetable is empty or invalid.");
+        showToast(lang === "ml" ? "തിരഞ്ഞെടുത്ത ബോർഡ് ടൈംടേബിൾ ശൂന്യമാണ്." : "Selected board timetable is empty or invalid.", "error");
         return;
       }
 
@@ -2533,7 +3502,7 @@ export default function App() {
         || (plainNum ? board.classes[plainNum] : undefined)
         || board.classes[norm];
       if (!classSubjects || !Array.isArray(classSubjects) || classSubjects.length === 0) {
-        alert(`No official subjects found for ${selectedTimetableClass} in ${board.boardName}.`);
+        showToast(`No official subjects found for ${selectedTimetableClass} in ${board.boardName}.`, "error");
         return;
       }
       const mapped = classSubjects.filter(Boolean).map((s: any, idx: number) => ({
@@ -2875,9 +3844,10 @@ export default function App() {
     return (saved as any) || "classPageBreak";
   });
 
-  // STUDENT INPUT MODES: "count" (Quick Strength & Roll Numbers) vs "name" (Detailed Student Profiles) vs "csv" (Samastha CSV Smart Import)
-  const [studentEntryMode, setStudentEntryMode] = useState<"count" | "name" | "csv">(() => {
-    return (localStorage.getItem("madrasa_student_entry_mode") as "count" | "name" | "csv") || "count";
+  // STUDENT INPUT MODES: "name" (Line-by-Line Names) vs "csv" (Samastha CSV & 17-Field Excel Smart Import)
+  const [studentEntryMode, setStudentEntryMode] = useState<"name" | "csv">(() => {
+    const saved = localStorage.getItem("madrasa_student_entry_mode");
+    return saved === "csv" ? "csv" : "name";
   });
   const [rollPatternMode, setRollPatternMode] = useState<"numeric" | "classPrefixed" | "admOnly">(() => {
     const saved = localStorage.getItem("madrasa_roll_pattern_mode");
@@ -2911,29 +3881,1020 @@ export default function App() {
   const [countGenSuccessMsg, setCountGenSuccessMsg] = useState<string | null>(null);
   const [isStrengthPanelExpanded, setIsStrengthPanelExpanded] = useState<boolean>(true);
 
-  // Automated Debounced Cloud Sync: Ensures mobile updates immediately sync to Firestore so laptop sees them!
+  // Smart Hybrid Auto-Sync: Instant Local + 2s Debounced Cloud Sync (full state coverage)
   useEffect(() => {
-    if (!currentUser || !isCloudInitialLoaded) return;
+    if (!currentUser || !isCloudInitialLoaded || isApplyingRemoteSnapshotRef.current) return;
+    setIsSyncPending(true);
     const timer = setTimeout(() => {
-      // syncToCloud();
-      setIsSyncPending(true);
-    }, 2500);
+      syncToCloudRef.current(false);
+    }, 2000);
     return () => clearTimeout(timer);
   }, [
     currentUser?.uid,
     isCloudInitialLoaded,
     students,
+    usthads,
+    deletedStudentIds,
     halls,
     madrasaName,
     madrasaRegNo,
     madrasaPlace,
     madrasaWhatsapp,
+    academicYear,
+    activeExamTerm,
+    autoCalculateMeeladCategory,
     classDivisionsMap,
     classShiftMap,
+    shiftsCount,
+    shiftAllocations,
+    isSeatingLocked,
     attendanceDays,
     classTimetableMap,
+    namedTimetables,
+    activeTimetableId,
+    selectedSyllabusId,
+    selectedSyllabusName,
     hallTicketInstructions
   ]);
+
+  // Tab-Close / App-Switch Immediate Flush + Offline Auto-Retry Queue
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (isSyncPendingRef.current || offlineSyncQueuedRef.current) {
+        syncToCloudRef.current(false);
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    const handleFlushIfPending = () => {
+      if (isSyncPendingRef.current || offlineSyncQueuedRef.current) {
+        syncToCloudRef.current(false);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        handleFlushIfPending();
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("pagehide", handleFlushIfPending);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("pagehide", handleFlushIfPending);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
+
+  // Two-Way Real-Time Bridge: Push Sadar Snapshot & Merge External Usthad / Parent Patches Automatically
+  const pushSadarUsthadPortalSnapshot = useCallback(async () => {
+    if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
+    if (
+      typeof window !== "undefined" &&
+      (window.location.search.includes("view=usthad") ||
+        window.location.search.includes("portal=usthad") ||
+        window.location.search.includes("view=parent-portal") ||
+        window.location.search.includes("portal=parent"))
+    ) return;
+
+    const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+    const localRes = getLocalMadrasaResults(rmKey, activeTimetableId);
+    const activeTermRes = getLocalMadrasaResults(rmKey, activeTimetableId, activeExamTerm);
+    const snapshotResultsByTerm: Record<string, any> = {
+      ...(localRes?.resultsByTerm || {}),
+      ...(activeTermRes?.resultsByTerm || {}),
+    };
+    const localTermKey = localRes?.term || "quarterly";
+    const existingTermSnap = snapshotResultsByTerm[localTermKey] || {};
+    const termPublished =
+      existingTermSnap.isPublishedToParents ??
+      localRes?.settings?.publishedTerms?.[localTermKey as ExamTermType] ??
+      localRes?.isPubliclyPublished ??
+      false;
+    snapshotResultsByTerm[localTermKey] = {
+      examTitle: localRes?.examTitle,
+      classes: localRes?.classes || {},
+      classSubmissions: localRes?.classSubmissions || {},
+      isPublishedToParents: Boolean(termPublished),
+      publishedAt: existingTermSnap.publishedAt || localRes?.publishedAt,
+      updatedAt: localRes?.updatedAt || new Date().toISOString(),
+    };
+    const tarMadrasaKey = madrasaRegNo || madrasaName || "default";
+    let tarStore = loadTarbiyahV2Store(tarMadrasaKey);
+    if (tarStore.cycles.length === 0 && db && auth?.currentUser?.uid) {
+      const hydrateFlag = `tarbiyah_fs_hydrated_${currentUser.uid}`;
+      let alreadyTried = false;
+      try {
+        alreadyTried = sessionStorage.getItem(hydrateFlag) === "1";
+      } catch {}
+      if (!alreadyTried) {
+        try {
+          sessionStorage.setItem(hydrateFlag, "1");
+        } catch {}
+        try {
+          const snapDoc = await getDoc(doc(db, "portal_snapshots", currentUser.uid));
+          if (snapDoc.exists()) {
+            const snapData = snapDoc.data() as Record<string, any>;
+            const rawList = Array.isArray(snapData?.tarbiyahCyclesList) ? snapData.tarbiyahCyclesList : [];
+            const deletedSet = new Set(tarStore.deletedIds || []);
+            const v2Cycles: TarbiyahCycle[] = rawList.filter(
+              (c: any): c is TarbiyahCycle =>
+                Boolean(c && c.id && c.schemaVersion === 2 && !deletedSet.has(c.id))
+            );
+            if (v2Cycles.length === 0 && snapData?.tarbiyahCycle?.id && snapData.tarbiyahCycle.schemaVersion === 2 && !deletedSet.has(snapData.tarbiyahCycle.id)) {
+              v2Cycles.push(snapData.tarbiyahCycle as TarbiyahCycle);
+            }
+            if (v2Cycles.length > 0) {
+              tarStore = saveTarbiyahV2StoreLocally(tarMadrasaKey, {
+                schemaVersion: 2,
+                activeCycleId: v2Cycles[0].id,
+                cycles: v2Cycles,
+                deletedIds: tarStore.deletedIds,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+        } catch {}
+      }
+    }
+    const tarbiyahCyclesList = tarStore.cycles;
+    const localTarbiyah =
+      tarbiyahCyclesList.find((c) => c.id === tarStore.activeCycleId) ||
+      tarbiyahCyclesList[0] ||
+      null;
+
+    const seatingSummary = buildSeatingSummaryMap(
+      Object.keys(shiftAllocations || {}).length > 0
+        ? shiftAllocations
+        : seatingResult
+        ? [seatingResult]
+        : null
+    );
+    const dailySeatingSummary = buildDailySeatingSummaryMap(batchResults);
+    const meeladData = collectStoredMeeladSnapshot();
+    const resolvedSiblingMode =
+      siblingSecurityMode || localRes?.settings?.siblingSecurityMode || "strict_family_phone";
+    const feeKeySuffix = madrasaRegNo?.trim() || "default";
+    let localFeeRules: any[] = [];
+    let localFeePayments: any[] = [];
+    let localFeeRefunds: any[] = [];
+    try {
+      const rRules = localStorage.getItem(`madrasa_fee_rules_${feeKeySuffix}`);
+      if (rRules) localFeeRules = JSON.parse(rRules);
+      const rPays = localStorage.getItem(`madrasa_fee_payments_${feeKeySuffix}`);
+      if (rPays) localFeePayments = JSON.parse(rPays);
+      const rRefs = localStorage.getItem(`madrasa_fee_refunds_${feeKeySuffix}`);
+      if (rRefs) localFeeRefunds = JSON.parse(rRefs);
+    } catch {}
+
+    await pushSadarSnapshotToServer(currentUser.uid, {
+      madrasaProfile: {
+        madrasaName,
+        madrasaRegNo,
+        madrasaPlace,
+        madrasaWhatsapp,
+        academicYear,
+        autoCalculateMeeladCategory,
+        siblingSecurityMode: resolvedSiblingMode,
+        studentPinSource: localRes?.settings?.studentPinSource || "dob",
+        activeExamTerm,
+        seatingPublished,
+        timetablePublished,
+        seatingMode,
+      },
+      usthads: latestUsthadsRef.current,
+      students,
+      deletedStudentIds,
+      classDivisionsMap,
+      classTimetables: classTimetableMap,
+      examTitle: activeTermRes?.examTitle || localRes?.examTitle,
+      examTerm: activeExamTerm,
+      examSettings: localRes?.settings
+        ? { ...localRes.settings, siblingSecurityMode: resolvedSiblingMode }
+        : { ...DEFAULT_EXAM_SETTINGS, siblingSecurityMode: resolvedSiblingMode },
+      resultsClasses: activeTermRes?.classes || {},
+      classSubmissions: activeTermRes?.classSubmissions || {},
+      resultsByTerm: snapshotResultsByTerm,
+      tarbiyahCycle: localTarbiyah,
+      tarbiyahCyclesList,
+      seatingSummary,
+      dailySeatingSummary,
+      meeladData,
+      feeRules: localFeeRules,
+      feePayments: localFeePayments,
+      feeRefunds: localFeeRefunds,
+    });
+  }, [
+    currentUser?.uid,
+    madrasaName,
+    madrasaRegNo,
+    madrasaPlace,
+    madrasaWhatsapp,
+    academicYear,
+    activeExamTerm,
+    autoCalculateMeeladCategory,
+    siblingSecurityMode,
+    usthads,
+    students,
+    deletedStudentIds,
+    classDivisionsMap,
+    classTimetableMap,
+    activeTimetableId,
+    shiftAllocations,
+    seatingResult,
+    batchResults,
+    seatingPublished,
+    timetablePublished,
+    seatingMode,
+  ]);
+
+  useEffect(() => {
+    if (!currentUser?.uid || !isCloudInitialLoaded) return;
+    const t = setTimeout(() => {
+      pushSadarUsthadPortalSnapshot();
+    }, 800);
+    return () => clearTimeout(t);
+  }, [currentUser?.uid, isCloudInitialLoaded, pushSadarUsthadPortalSnapshot]);
+
+  useEffect(() => {
+    const onLocalMgrChange = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === "result_manager" || detail?.source === "tarbiyah" || detail?.source === "fee_manager") {
+        pushSadarUsthadPortalSnapshot();
+      }
+    };
+    const onTarbiyahHubChange = () => {
+      pushSadarUsthadPortalSnapshot();
+    };
+    window.addEventListener("madrasa_hub_sync", onLocalMgrChange);
+    window.addEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
+    return () => {
+      window.removeEventListener("madrasa_hub_sync", onLocalMgrChange);
+      window.removeEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
+    };
+  }, [pushSadarUsthadPortalSnapshot]);
+
+  const pushSadarUsthadPortalSnapshotRef = useRef(pushSadarUsthadPortalSnapshot);
+  useEffect(() => {
+    pushSadarUsthadPortalSnapshotRef.current = pushSadarUsthadPortalSnapshot;
+  }, [pushSadarUsthadPortalSnapshot]);
+
+  useEffect(() => {
+    if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
+    if (
+      typeof window !== "undefined" &&
+      (window.location.search.includes("view=usthad") ||
+        window.location.search.includes("portal=usthad") ||
+        window.location.search.includes("view=parent-portal") ||
+        window.location.search.includes("portal=parent"))
+    ) return;
+
+    let isRunning = false;
+    const syncRemotePatches = async () => {
+      if (isRunning) return;
+      isRunning = true;
+      try {
+        const patches = await pullSadarPendingPatches(currentUser.uid);
+        if (!patches || patches.length === 0) return;
+
+        const appliedIds: string[] = [];
+        let mergedStudentCount = 0;
+        let mergedMarksCount = 0;
+        let mergedTarbiyahCount = 0;
+
+        const incomingStudents: Student[] = [];
+        const pinResetMap: Record<string, string> = {};
+        const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+        let currentRes = getLocalMadrasaResults(rmKey, activeTimetableId);
+        let resChanged = false;
+
+        const canonicalTarId = normalizeTarbiyahMadrasaId(madrasaRegNo, madrasaName, "default");
+        const tarStore = loadTarbiyahV2Store(canonicalTarId);
+        const deletedTarSet = new Set(tarStore.deletedIds || []);
+        const cycleMap = new Map<string, TarbiyahCycle>(tarStore.cycles.map((c) => [c.id, { ...c }]));
+        let tarChanged = false;
+        const touchedTarbiyahCycles = new Map<string, { cycle: TarbiyahCycle; patchIds: string[] }>();
+        const markTarbiyahCycleTouched = (cycleObj: TarbiyahCycle, patchId?: string) => {
+          if (!cycleObj?.id) return;
+          const prevEntry = touchedTarbiyahCycles.get(cycleObj.id);
+          const nextPatchIds = prevEntry ? [...prevEntry.patchIds] : [];
+          if (patchId && !nextPatchIds.includes(patchId)) nextPatchIds.push(patchId);
+          touchedTarbiyahCycles.set(cycleObj.id, { cycle: cycleObj, patchIds: nextPatchIds });
+        };
+
+        // Hydrate any missing v2 cycle targets from Firestore before merging incoming patches
+        const hasTarbiyahPatches = patches.some(
+          (p) => p.kind === "tarbiyah_class_save" || p.kind === "parent_window_override" || p.kind === "parent_pin_reset"
+        );
+        if (hasTarbiyahPatches && db && auth?.currentUser?.uid) {
+          const patchCycleIds = Array.from(
+            new Set(
+              patches
+                .filter((p) => p.kind === "tarbiyah_class_save" || p.kind === "parent_window_override" || p.kind === "parent_pin_reset")
+                .map((p) => p.payload?.cycleId)
+                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+            )
+          );
+          for (const cid of patchCycleIds) {
+            if (cycleMap.has(cid) || deletedTarSet.has(cid)) continue;
+            try {
+              const extraSnap = await getDoc(doc(db, "tarbiyah_cycles", cid));
+              if (extraSnap.exists()) {
+                const fsCycle = extraSnap.data() as TarbiyahCycle;
+                if (fsCycle?.schemaVersion === 2 && fsCycle.id) {
+                  cycleMap.set(fsCycle.id, fsCycle);
+                  tarChanged = true;
+                }
+              }
+            } catch {}
+          }
+          if (cycleMap.size === 0) {
+            try {
+              const snapDoc = await getDoc(doc(db, "portal_snapshots", currentUser.uid));
+              if (snapDoc.exists()) {
+                const snapData = snapDoc.data() as Record<string, any>;
+                const rawList = Array.isArray(snapData?.tarbiyahCyclesList) ? snapData.tarbiyahCyclesList : [];
+                rawList.forEach((c: any) => {
+                  if (c && c.id && c.schemaVersion === 2 && !deletedTarSet.has(c.id)) {
+                    cycleMap.set(c.id, c as TarbiyahCycle);
+                    tarChanged = true;
+                  }
+                });
+              }
+            } catch {}
+          }
+        }
+
+        const incomingFeePayments: any[] = [];
+        const updatedFeePayments: any[] = [];
+        const deletedFeePaymentIds = new Set<string>();
+        const incomingFeeRefunds: any[] = [];
+        const incomingRefundReturns: Array<{ refundId: string; event: any }> = [];
+        const incomingFeeRules: any[] = [];
+        const deletedFeeRules: Array<{ ruleId: string; cascadePayments: boolean; classLevel?: string }> = [];
+        let mergedFeeCount = 0;
+        const lockedUsthadAlerts: Array<{
+          usthadId: string;
+          usthadName?: string;
+          lockedAt: string;
+          attempts: number;
+        }> = [];
+
+        patches.forEach((p) => {
+          appliedIds.push(p.id);
+          if (p.kind === "pin_lock_alert" && p.payload?.usthadId) {
+            lockedUsthadAlerts.push({
+              usthadId: String(p.payload.usthadId),
+              usthadName: p.payload.usthadName || p.usthadName,
+              lockedAt: p.payload.lockedAt || p.createdAt || new Date().toISOString(),
+              attempts: Number(p.payload.attempts || 5),
+            });
+          } else if (p.kind === "students_upsert" && Array.isArray(p.payload?.students)) {
+            incomingStudents.push(...p.payload.students);
+            mergedStudentCount += p.payload.students.length;
+          } else if (p.kind === "parent_pin_reset" && p.payload?.studentId && p.payload?.newCustomPin) {
+            const sid = String(p.payload.studentId);
+            const newPin = String(p.payload.newCustomPin).trim();
+            if (newPin) {
+              pinResetMap[sid] = newPin;
+              mergedStudentCount += 1;
+            }
+          } else if (p.kind === "result_class_save" && Array.isArray(p.payload?.entries)) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const patchTerm = (p.payload?.term || currentRes.term || activeExamTerm) as ExamTermType;
+            const currentActiveTerm = (currentRes.term || "quarterly") as ExamTermType;
+            const curByTerm = { ...(currentRes.resultsByTerm || {}) };
+            const bucket = curByTerm[patchTerm] || {
+              examTitle: currentRes.examTitle,
+              classes: patchTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+              classSubmissions: patchTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+            };
+            const existingCls = Array.isArray(bucket.classes?.[clsKey]) ? [...bucket.classes[clsKey]] : [];
+            p.payload.entries.forEach((inc: any) => {
+              const idx = existingCls.findIndex((x) => x.studentId === inc.studentId);
+              if (idx !== -1) existingCls[idx] = { ...existingCls[idx], ...inc };
+              else existingCls.push(inc);
+            });
+            const updatedClassesForTerm = { ...(bucket.classes || {}), [clsKey]: existingCls };
+            curByTerm[patchTerm] = {
+              ...bucket,
+              classes: updatedClassesForTerm,
+              updatedAt: new Date().toISOString(),
+            };
+            currentRes = {
+              ...currentRes,
+              classes: patchTerm === currentActiveTerm ? updatedClassesForTerm : currentRes.classes,
+              resultsByTerm: curByTerm,
+              updatedAt: new Date().toISOString(),
+            };
+            resChanged = true;
+            mergedMarksCount += p.payload.entries.length;
+          } else if (p.kind === "result_withhold_update" && Array.isArray(p.payload?.updates)) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const patchTerm = (p.payload?.term || currentRes.term || activeExamTerm) as ExamTermType;
+            const currentActiveTerm = (currentRes.term || "quarterly") as ExamTermType;
+            const curByTerm = { ...(currentRes.resultsByTerm || {}) };
+            const bucket = curByTerm[patchTerm] || {
+              examTitle: currentRes.examTitle,
+              classes: patchTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+              classSubmissions: patchTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+            };
+            const existingCls = Array.isArray(bucket.classes?.[clsKey]) ? [...bucket.classes[clsKey]] : [];
+            let bucketChanged = false;
+            p.payload.updates.forEach((u: any) => {
+              const nextStatus = u.status === "withheld" ? "withheld" : "published";
+              const nextReason = nextStatus === "withheld" ? (u.withheldReason || "ഫീസ് കുടിശ്ശിക") : undefined;
+              const idx = existingCls.findIndex((x) => x.studentId === u.studentId);
+              if (idx !== -1) {
+                existingCls[idx] = {
+                  ...existingCls[idx],
+                  status: nextStatus,
+                  withheldReason: nextReason,
+                  updatedAt: new Date().toISOString(),
+                };
+                bucketChanged = true;
+                resChanged = true;
+                mergedMarksCount += 1;
+              }
+            });
+            if (bucketChanged) {
+              const updatedClassesForTerm = { ...(bucket.classes || {}), [clsKey]: existingCls };
+              curByTerm[patchTerm] = {
+                ...bucket,
+                classes: updatedClassesForTerm,
+                updatedAt: new Date().toISOString(),
+              };
+              currentRes = {
+                ...currentRes,
+                classes: patchTerm === currentActiveTerm ? updatedClassesForTerm : currentRes.classes,
+                resultsByTerm: curByTerm,
+                updatedAt: new Date().toISOString(),
+              };
+            }
+          } else if (p.kind === "fee_payment_record" && (p.payload?.payment || Array.isArray(p.payload?.payments))) {
+            const payItems = Array.isArray(p.payload?.payments) ? p.payload.payments : [p.payload.payment];
+            payItems.forEach((payItem: any) => {
+              if (payItem) {
+                incomingFeePayments.push(payItem);
+                mergedFeeCount += 1;
+              }
+            });
+            if (p.payload?.refundRecord) {
+              incomingFeeRefunds.push(p.payload.refundRecord);
+              mergedFeeCount += 1;
+            }
+            const releaseSid = payItems[0]?.studentId;
+            if (p.payload.autoReleaseWithheld && releaseSid) {
+              const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+              const existingCls = Array.isArray(currentRes.classes?.[clsKey]) ? [...currentRes.classes[clsKey]] : [];
+              const idx = existingCls.findIndex((x) => x.studentId === releaseSid);
+              if (idx !== -1 && existingCls[idx].status === "withheld") {
+                existingCls[idx] = {
+                  ...existingCls[idx],
+                  status: "published",
+                  withheldReason: undefined,
+                  updatedAt: new Date().toISOString(),
+                };
+                currentRes = {
+                  ...currentRes,
+                  classes: { ...(currentRes.classes || {}), [clsKey]: existingCls },
+                  updatedAt: new Date().toISOString(),
+                };
+                resChanged = true;
+              }
+            }
+          } else if (p.kind === "fee_payment_update" && p.payload?.payment) {
+            updatedFeePayments.push(p.payload.payment);
+            mergedFeeCount += 1;
+          } else if (p.kind === "fee_payment_delete" && p.payload?.paymentId) {
+            deletedFeePaymentIds.add(String(p.payload.paymentId));
+            mergedFeeCount += 1;
+          } else if (p.kind === "fee_refund_return" && p.payload?.refundId && p.payload?.event) {
+            incomingRefundReturns.push({
+              refundId: String(p.payload.refundId),
+              event: p.payload.event,
+            });
+            mergedFeeCount += 1;
+          } else if (p.kind === "fee_rule_upsert" && p.payload?.rule) {
+            incomingFeeRules.push(p.payload.rule);
+            mergedFeeCount += 1;
+          } else if (p.kind === "fee_rule_delete" && p.payload?.ruleId) {
+            deletedFeeRules.push({
+              ruleId: String(p.payload.ruleId),
+              cascadePayments: p.payload.cascadePayments !== false,
+              classLevel: p.payload.classLevel || p.classLevel,
+            });
+            mergedFeeCount += 1;
+          } else if (p.kind === "tarbiyah_class_save" && p.payload?.records) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const patchCycleId = p.payload?.cycleId;
+            if (!patchCycleId || !deletedTarSet.has(patchCycleId)) {
+              const targetCycle =
+                (patchCycleId ? cycleMap.get(patchCycleId) : null) ||
+                (tarStore.activeCycleId ? cycleMap.get(tarStore.activeCycleId) : null) ||
+                Array.from(cycleMap.values())[0] ||
+                null;
+              if (targetCycle) {
+                const existingClsRecords = { ...(targetCycle.records?.[clsKey] || {}) };
+                Object.entries(p.payload.records as Record<string, any>).forEach(([sid, incRec]) => {
+                  const prevRec = existingClsRecords[sid];
+                  if (prevRec) {
+                    const prevParentAt = prevRec.parentEvaluatedAt ? Date.parse(prevRec.parentEvaluatedAt) : 0;
+                    const incParentAt = incRec?.parentEvaluatedAt ? Date.parse(incRec.parentEvaluatedAt) : 0;
+                    const keepPrevParent = prevParentAt >= incParentAt && Object.keys(prevRec.parentScores || {}).length > 0;
+                    existingClsRecords[sid] = {
+                      ...prevRec,
+                      ...incRec,
+                      parentScores: keepPrevParent ? prevRec.parentScores : (incRec?.parentScores ?? prevRec.parentScores ?? {}),
+                      parentBonusScores: keepPrevParent ? prevRec.parentBonusScores : (incRec?.parentBonusScores ?? prevRec.parentBonusScores),
+                      remarks: keepPrevParent ? prevRec.remarks : (incRec?.remarks ?? prevRec.remarks),
+                      parentEvaluatedAt: keepPrevParent ? prevRec.parentEvaluatedAt : (incRec?.parentEvaluatedAt ?? prevRec.parentEvaluatedAt),
+                      totalParentPoints: keepPrevParent ? prevRec.totalParentPoints : (incRec?.totalParentPoints ?? prevRec.totalParentPoints),
+                      periodLogs: {
+                        ...(prevRec.periodLogs || {}),
+                        ...(incRec?.periodLogs || {}),
+                        teacher: incRec?.periodLogs?.teacher || prevRec.periodLogs?.teacher,
+                        parent: keepPrevParent
+                          ? prevRec.periodLogs?.parent
+                          : (incRec?.periodLogs?.parent || prevRec.periodLogs?.parent),
+                      },
+                      customPin: prevRec.customPin ?? incRec?.customPin,
+                      accessPin: prevRec.accessPin ?? incRec?.accessPin,
+                    };
+                  } else {
+                    existingClsRecords[sid] = incRec;
+                  }
+                });
+                const updatedCycle: TarbiyahCycle = {
+                  ...targetCycle,
+                  schemaVersion: 2,
+                  records: {
+                    ...(targetCycle.records || {}),
+                    [clsKey]: existingClsRecords,
+                  },
+                  updatedAt: new Date().toISOString(),
+                };
+                cycleMap.set(updatedCycle.id, updatedCycle);
+                tarChanged = true;
+                markTarbiyahCycleTouched(updatedCycle, p.id);
+              }
+            }
+            mergedTarbiyahCount += Object.keys(p.payload.records).length;
+          } else if (p.kind === "working_days_update" && p.payload?.totalWorkingDays) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const days = Math.round(Number(p.payload.totalWorkingDays));
+            if (days > 0) {
+              const patchTerm = (p.payload?.term || currentRes.term || activeExamTerm) as ExamTermType;
+              const currentActiveTerm = (currentRes.term || "quarterly") as ExamTermType;
+              const curByTerm = { ...(currentRes.resultsByTerm || {}) };
+              const bucket = curByTerm[patchTerm] || {
+                examTitle: currentRes.examTitle,
+                classes: patchTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+                classSubmissions: patchTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+              };
+              const existingCls = Array.isArray(bucket.classes?.[clsKey]) ? [...bucket.classes[clsKey]] : [];
+              const nextCls = existingCls.map((entry: any) => ({
+                ...entry,
+                totalWorkingDays: days,
+                attendance: typeof entry.daysPresent === "number" ? `${entry.daysPresent} / ${days}` : entry.attendance,
+                updatedAt: new Date().toISOString(),
+              }));
+              const updatedClassesForTerm = { ...(bucket.classes || {}), [clsKey]: nextCls };
+              curByTerm[patchTerm] = {
+                ...bucket,
+                classes: updatedClassesForTerm,
+                updatedAt: new Date().toISOString(),
+              };
+              currentRes = {
+                ...currentRes,
+                settings: {
+                  ...(currentRes.settings || DEFAULT_EXAM_SETTINGS),
+                  classWorkingDays: {
+                    ...(currentRes.settings?.classWorkingDays || {}),
+                    [clsKey]: days,
+                  },
+                },
+                classes: patchTerm === currentActiveTerm ? updatedClassesForTerm : currentRes.classes,
+                resultsByTerm: curByTerm,
+                updatedAt: new Date().toISOString(),
+              };
+              resChanged = true;
+              mergedMarksCount += 1;
+            }
+          } else if (p.kind === "class_submit_lock") {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const patchTerm = (p.payload?.term || currentRes.term || activeExamTerm) as ExamTermType;
+            const currentActiveTerm = (currentRes.term || "quarterly") as ExamTermType;
+            const lockObj = p.payload?.lock || {
+              classLevel: clsKey,
+              status: "submitted_locked",
+              submittedAt: p.createdAt || new Date().toISOString(),
+              submittedByUsthadId: p.usthadId,
+              submittedByName: p.usthadName,
+            };
+            const curByTerm = { ...(currentRes.resultsByTerm || {}) };
+            const bucket = curByTerm[patchTerm] || {
+              examTitle: currentRes.examTitle,
+              classes: patchTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+              classSubmissions: patchTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+            };
+            const updatedSubsForTerm = { ...(bucket.classSubmissions || {}), [clsKey]: lockObj };
+            curByTerm[patchTerm] = {
+              ...bucket,
+              classSubmissions: updatedSubsForTerm,
+              updatedAt: new Date().toISOString(),
+            };
+            currentRes = {
+              ...currentRes,
+              classSubmissions: patchTerm === currentActiveTerm ? updatedSubsForTerm : currentRes.classSubmissions,
+              resultsByTerm: curByTerm,
+              updatedAt: new Date().toISOString(),
+            };
+            resChanged = true;
+            mergedMarksCount += 1;
+          } else if (p.kind === "result_term_transfer" && p.payload?.sourceTerm && p.payload?.targetTerm) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const sourceTerm = p.payload.sourceTerm as ExamTermType;
+            const targetTerm = p.payload.targetTerm as ExamTermType;
+            const mode = p.payload.mode === "copy" ? "copy" : "move";
+            const currentActiveTerm = (currentRes.term || "quarterly") as ExamTermType;
+            const curByTerm = { ...(currentRes.resultsByTerm || {}) };
+            const srcBucket = curByTerm[sourceTerm] || {
+              examTitle: currentRes.examTitle,
+              classes: sourceTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+              classSubmissions: sourceTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+            };
+            const tgtBucket = curByTerm[targetTerm] || {
+              examTitle: currentRes.examTitle,
+              classes: targetTerm === currentActiveTerm ? { ...(currentRes.classes || {}) } : {},
+              classSubmissions: targetTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
+            };
+            const migratedEntries: any[] = Array.isArray(p.payload.entries) ? p.payload.entries : [];
+            const tgtExisting = Array.isArray(tgtBucket.classes?.[clsKey]) ? [...tgtBucket.classes[clsKey]] : [];
+            const tgtMap = new Map<string, any>(tgtExisting.map((e: any) => [e.studentId, e]));
+            migratedEntries.forEach((e: any) => tgtMap.set(e.studentId, e));
+            const nextTgtCls = Array.from(tgtMap.values());
+            curByTerm[targetTerm] = {
+              ...tgtBucket,
+              classes: { ...(tgtBucket.classes || {}), [clsKey]: nextTgtCls },
+              updatedAt: new Date().toISOString(),
+            };
+            let nextSrcCls = Array.isArray(srcBucket.classes?.[clsKey]) ? [...srcBucket.classes[clsKey]] : [];
+            if (mode === "move") {
+              const movedIds = new Set<string>(Array.isArray(p.payload.studentIds) ? p.payload.studentIds : migratedEntries.map((e: any) => e.studentId));
+              nextSrcCls = nextSrcCls
+                .filter((e: any) => !movedIds.has(e.studentId) || e.status === "withheld")
+                .map((e: any) =>
+                  movedIds.has(e.studentId)
+                    ? {
+                        ...e,
+                        subjectMarks: {},
+                        subjectSubMarks: undefined,
+                        subjectComponentMarks: undefined,
+                        absentSubjects: [],
+                        totalMarks: 0,
+                        percentage: 0,
+                        overallResult: undefined,
+                        failedSubjects: [],
+                        updatedAt: new Date().toISOString(),
+                      }
+                    : e
+                );
+              curByTerm[sourceTerm] = {
+                ...srcBucket,
+                classes: { ...(srcBucket.classes || {}), [clsKey]: nextSrcCls },
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            let updatedActiveClasses = currentRes.classes || {};
+            if (currentActiveTerm === targetTerm) {
+              updatedActiveClasses = { ...updatedActiveClasses, [clsKey]: nextTgtCls };
+            } else if (currentActiveTerm === sourceTerm && mode === "move") {
+              updatedActiveClasses = { ...updatedActiveClasses, [clsKey]: nextSrcCls };
+            }
+            currentRes = {
+              ...currentRes,
+              classes: updatedActiveClasses,
+              resultsByTerm: curByTerm,
+              updatedAt: new Date().toISOString(),
+            };
+            resChanged = true;
+            mergedMarksCount += Math.max(1, migratedEntries.length);
+          } else if (p.kind === "parent_window_override" && p.payload) {
+            const clsKey = normalizeHubClass(p.classKey || p.classLevel);
+            const patchCycleId = p.payload.cycleId;
+            const isRevoke = p.payload.action === "revoke" || p.payload.isOpen === false;
+            const applyParentOverrideToTar = (targetTar: TarbiyahCycle): TarbiyahCycle => {
+              if (p.payload.scope === "student" && p.payload.studentId) {
+                const nextStu = { ...(targetTar.unlockedParentStudentIds || {}) };
+                if (isRevoke) {
+                  delete nextStu[String(p.payload.studentId)];
+                } else {
+                  nextStu[String(p.payload.studentId)] = {
+                    unlockedAt: p.payload.unlockedAt || p.createdAt || new Date().toISOString(),
+                    unlockedUntil: p.payload.extendedUntil || undefined,
+                    unlockedById: p.payload.unlockedById || p.usthadId,
+                    unlockedByName: p.payload.unlockedByName || p.usthadName,
+                    reason: p.payload.reason,
+                  };
+                }
+                return { ...targetTar, schemaVersion: 2, unlockedParentStudentIds: nextStu, updatedAt: new Date().toISOString() };
+              }
+              const nextCls = { ...(targetTar.classParentOverrides || {}) };
+              if (isRevoke) {
+                delete nextCls[clsKey];
+              } else {
+                nextCls[clsKey] = {
+                  isOpen: true,
+                  extendedUntil: p.payload.extendedUntil || undefined,
+                  unlockedAt: p.payload.unlockedAt || p.createdAt || new Date().toISOString(),
+                  unlockedById: p.payload.unlockedById || p.usthadId,
+                  unlockedByName: p.payload.unlockedByName || p.usthadName,
+                };
+              }
+              return { ...targetTar, schemaVersion: 2, classParentOverrides: nextCls, updatedAt: new Date().toISOString() };
+            };
+
+            const targetCycles = patchCycleId
+              ? (cycleMap.has(patchCycleId) ? [cycleMap.get(patchCycleId)!] : [])
+              : Array.from(cycleMap.values());
+            targetCycles.forEach((c) => {
+              const updatedC = applyParentOverrideToTar(c);
+              cycleMap.set(updatedC.id, updatedC);
+              tarChanged = true;
+              markTarbiyahCycleTouched(updatedC, p.id);
+            });
+            mergedTarbiyahCount += 1;
+          }
+        });
+
+        const feeKeySuffixForSync = madrasaRegNo?.trim() || "default";
+        const hasCascadePaymentDelete = deletedFeeRules.some((dr) => dr.cascadePayments);
+        if (
+          incomingFeePayments.length > 0 ||
+          updatedFeePayments.length > 0 ||
+          deletedFeePaymentIds.size > 0 ||
+          hasCascadePaymentDelete
+        ) {
+          const feePayKey = `madrasa_fee_payments_${feeKeySuffixForSync}`;
+          try {
+            const existingRaw = localStorage.getItem(feePayKey);
+            let existingList: any[] = existingRaw ? JSON.parse(existingRaw) : [];
+            if (deletedFeePaymentIds.size > 0) {
+              existingList = existingList.filter((x: any) => !deletedFeePaymentIds.has(x.id));
+            }
+            if (hasCascadePaymentDelete) {
+              existingList = existingList.filter(
+                (x: any) =>
+                  !deletedFeeRules.some(
+                    (dr) =>
+                      dr.cascadePayments &&
+                      x.feeRuleId === dr.ruleId &&
+                      (!dr.classLevel || normalizeHubClass(x.classLevel) === normalizeHubClass(dr.classLevel))
+                  )
+              );
+            }
+            if (updatedFeePayments.length > 0) {
+              const updMap = new Map(updatedFeePayments.map((u) => [u.id, u]));
+              existingList = existingList.map((x: any) => (updMap.has(x.id) ? { ...x, ...updMap.get(x.id) } : x));
+            }
+            const seen = new Set(existingList.map((x: any) => x.id));
+            const merged = [
+              ...incomingFeePayments.filter((x) => !seen.has(x.id) && !deletedFeePaymentIds.has(x.id)),
+              ...existingList,
+            ];
+            localStorage.setItem(feePayKey, JSON.stringify(merged));
+            dispatchHubSyncEvent("usthad_portal", "fees_updated");
+          } catch {}
+        }
+
+        if (incomingFeeRefunds.length > 0 || incomingRefundReturns.length > 0) {
+          const feeRefKey = `madrasa_fee_refunds_${feeKeySuffixForSync}`;
+          try {
+            const existingRaw = localStorage.getItem(feeRefKey);
+            let existingRefs: any[] = existingRaw ? JSON.parse(existingRaw) : [];
+            const seenRefIds = new Set(existingRefs.map((r: any) => r.id));
+            existingRefs = [
+              ...incomingFeeRefunds.filter((r) => !seenRefIds.has(r.id)),
+              ...existingRefs,
+            ];
+            if (incomingRefundReturns.length > 0) {
+              existingRefs = existingRefs.map((rf: any) => {
+                const matchingEvs = incomingRefundReturns.filter((ir) => ir.refundId === rf.id);
+                if (matchingEvs.length === 0) return rf;
+                const existingEvIds = new Set((rf.events || []).map((ev: any) => ev.id));
+                const nextEvents = [...(rf.events || [])];
+                matchingEvs.forEach(({ event }) => {
+                  if (!existingEvIds.has(event.id)) {
+                    nextEvents.push(event);
+                    existingEvIds.add(event.id);
+                  }
+                });
+                const changeReturned = Math.min(
+                  Number(rf.changeOwed) || 0,
+                  nextEvents.reduce((s: number, ev: any) => s + (Number(ev.amount) || 0), 0)
+                );
+                const status =
+                  changeReturned >= (Number(rf.changeOwed) || 0)
+                    ? "returned"
+                    : changeReturned > 0
+                    ? "partial"
+                    : "pending";
+                return { ...rf, events: nextEvents, changeReturned, status };
+              });
+            }
+            localStorage.setItem(feeRefKey, JSON.stringify(existingRefs));
+            dispatchHubSyncEvent("usthad_portal", "fees_updated");
+          } catch {}
+        }
+
+        if (incomingFeeRules.length > 0 || deletedFeeRules.length > 0) {
+          const feeRuleKey = `madrasa_fee_rules_${feeKeySuffixForSync}`;
+          try {
+            const existingRaw = localStorage.getItem(feeRuleKey);
+            const existingRules: any[] = existingRaw ? JSON.parse(existingRaw) : [...DEFAULT_FEE_RULES];
+            const deletedIdSet = new Set(deletedFeeRules.map((d) => d.ruleId));
+            const nextRules = existingRules.filter((r: any) => !deletedIdSet.has(r.id));
+            incomingFeeRules.forEach((ir) => {
+              if (deletedIdSet.has(ir.id)) return;
+              const idx = nextRules.findIndex((r) => r.id === ir.id);
+              if (idx !== -1) nextRules[idx] = ir;
+              else nextRules.push(ir);
+            });
+            localStorage.setItem(feeRuleKey, JSON.stringify(nextRules));
+            dispatchHubSyncEvent("usthad_portal", "fees_updated");
+          } catch {}
+        }
+
+        const hasPinResets = Object.keys(pinResetMap).length > 0;
+        if (incomingStudents.length > 0 || hasPinResets) {
+          setStudents((prev) => {
+            const withIncoming =
+              incomingStudents.length > 0
+                ? mergeMasterStudents(prev, incomingStudents, getDeletedTombstones(), {
+                    autoCalculateMeeladCategory,
+                  })
+                : [...prev];
+            const finalStudents = hasPinResets
+              ? withIncoming.map((st) =>
+                  pinResetMap[st.id]
+                    ? {
+                        ...st,
+                        customPin: pinResetMap[st.id],
+                        accessPin: pinResetMap[st.id],
+                        updatedAt: new Date().toISOString(),
+                      }
+                    : st
+                )
+              : withIncoming;
+            try { localStorage.setItem("madrasa_students", JSON.stringify(finalStudents)); } catch {}
+            return finalStudents;
+          });
+        }
+
+        if (hasPinResets) {
+          if (currentRes?.classes) {
+            const nextResClasses: Record<string, any[]> = {};
+            Object.entries(currentRes.classes).forEach(([cKey, arr]) => {
+              nextResClasses[cKey] = (arr || []).map((entry: any) =>
+                pinResetMap[entry.studentId]
+                  ? { ...entry, customPin: pinResetMap[entry.studentId], accessPin: pinResetMap[entry.studentId] }
+                  : entry
+              );
+            });
+            currentRes = { ...currentRes, classes: nextResClasses, updatedAt: new Date().toISOString() };
+            resChanged = true;
+          }
+          cycleMap.forEach((c, cid) => {
+            if (!c.records) return;
+            let cycleUpdated = false;
+            const nextRecords: TarbiyahCycle["records"] = { ...c.records };
+            Object.keys(nextRecords).forEach((cKey) => {
+              const clsMap = { ...(nextRecords[cKey] || {}) };
+              let clsUpdated = false;
+              Object.keys(clsMap).forEach((sid) => {
+                if (pinResetMap[sid]) {
+                  clsMap[sid] = {
+                    ...clsMap[sid],
+                    customPin: pinResetMap[sid],
+                    accessPin: pinResetMap[sid],
+                  };
+                  clsUpdated = true;
+                  cycleUpdated = true;
+                }
+              });
+              if (clsUpdated) nextRecords[cKey] = clsMap;
+            });
+            if (cycleUpdated) {
+              const updatedCycle: TarbiyahCycle = {
+                ...c,
+                schemaVersion: 2,
+                records: nextRecords,
+                updatedAt: new Date().toISOString(),
+              };
+              cycleMap.set(cid, updatedCycle);
+              tarChanged = true;
+              markTarbiyahCycleTouched(updatedCycle);
+            }
+          });
+        }
+
+        if (resChanged) {
+          saveLocalMadrasaResults(currentRes);
+          dispatchHubSyncEvent("usthad_portal", "results_updated");
+        }
+
+        if (tarChanged) {
+          saveTarbiyahV2StoreLocally(canonicalTarId, {
+            schemaVersion: 2,
+            activeCycleId: tarStore.activeCycleId,
+            cycles: Array.from(cycleMap.values()),
+            deletedIds: tarStore.deletedIds,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        const failedTarbiyahPatchIds = new Set<string>();
+        if (touchedTarbiyahCycles.size > 0 && db && auth?.currentUser?.uid) {
+          for (const [, entry] of touchedTarbiyahCycles.entries()) {
+            const ok = await syncTarbiyahCycleToFirestore(entry.cycle, auth.currentUser.uid);
+            if (!ok) {
+              entry.patchIds.forEach((pid) => failedTarbiyahPatchIds.add(pid));
+            }
+          }
+        }
+
+        if (tarChanged) {
+          dispatchHubSyncEvent("usthad_portal", "tarbiyah_updated");
+        }
+
+        const ackableIds = appliedIds.filter((pid) => !failedTarbiyahPatchIds.has(pid));
+        if (ackableIds.length > 0) {
+          await ackSadarPatches(currentUser.uid, ackableIds);
+        }
+
+        if (lockedUsthadAlerts.length > 0) {
+          const alertById = new Map(lockedUsthadAlerts.map((a) => [a.usthadId, a]));
+          setUsthads((prev) => {
+            const next = prev.map((u) => {
+              const al = alertById.get(u.id);
+              if (!al) return u;
+              return {
+                ...u,
+                isPinLocked: true,
+                pinLockedAt: al.lockedAt,
+                failedPinAttempts: al.attempts,
+                updatedAt: new Date().toISOString(),
+              };
+            });
+            const savedU = saveCentralUsthads(next, madrasaRegNo || madrasaName || "demo_madrasa");
+            latestUsthadsRef.current = savedU;
+            return savedU;
+          });
+          const names = lockedUsthadAlerts.map((a) => a.usthadName || a.usthadId).join(", ");
+          showToast(
+            lang === "ml"
+              ? `🔒 ${names} ഉസ്താദിന്റെ അക്കൗണ്ട് 5 തെറ്റായ PIN ശ്രമങ്ങൾ കാരണം ലോക്ക് ആയി! സെൻട്രൽ ഹബിൽ നിന്ന് അൺലോക്ക് ചെയ്യാം.`
+              : `🔒 Usthad account locked (${names}) after 5 failed PIN attempts! Open Central Hub to unlock & issue a new PIN.`,
+            "warning",
+            lang === "ml" ? "ഉസ്താദ് അക്കൗണ്ട് ലോക്ക്" : "Usthad Account Locked"
+          );
+        }
+
+        const totalChanges = mergedStudentCount + mergedMarksCount + mergedTarbiyahCount + mergedFeeCount;
+        if (totalChanges > 0 || hasPinResets) {
+          setTimeout(() => {
+            pushSadarUsthadPortalSnapshotRef.current().catch(() => {});
+          }, 250);
+        }
+        if (totalChanges > 0 && lockedUsthadAlerts.length === 0) {
+          showToast(
+            lang === "ml"
+              ? `☁️ ഉസ്താദ് / രക്ഷിതാക്കളുടെ ഫോണുകളിൽ നിന്ന് ${totalChanges} പുതിയ മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് സിങ്ക് ചെയ്തു!`
+              : `☁️ Synced ${totalChanges} update(s) from Usthad & Parent portals!`,
+            "success",
+            lang === "ml" ? "തത്സമയ ക്ലൗഡ് സിങ്ക്" : "Live Portal Sync"
+          );
+        }
+      } catch {
+      } finally {
+        isRunning = false;
+      }
+    };
+
+    syncRemotePatches();
+    const intervalId = setInterval(syncRemotePatches, 6000);
+    window.addEventListener("focus", syncRemotePatches);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener("focus", syncRemotePatches);
+    };
+  }, [currentUser?.uid, madrasaRegNo, madrasaName, academicYear, activeTimetableId, autoCalculateMeeladCategory, lang]);
 
   // Unified global action feedback popup toasts
   interface GlobalToast {
@@ -2957,21 +4918,66 @@ export default function App() {
     return window.location.search.includes("portal=true") || window.location.pathname === "/portal";
   });
 
-  // Navigation View State (Landing Page, Workspace, Result Manager, Result Portal, Tarbiyah Suite, Tarbiyah Portal)
-  const [activeAppView, setActiveAppView] = useState<"workspace" | "landing" | "result_manager" | "result_portal" | "tarbiyah_suite" | "tarbiyah_portal">(() => {
+  const parsePublicPageFromLocation = (): { page: PublicPageSlug | null; article?: string } => {
+    const pathname = window.location.pathname.replace(/\/+$/, "").toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    const pageParam = (params.get("page") || "").toLowerCase();
+    const articleParam = params.get("article") || undefined;
+
+    if (pathname === "/guides" || pageParam === "guides") return { page: "guides", article: articleParam };
+    if (pathname === "/about" || pageParam === "about") return { page: "about" };
+    if (pathname === "/privacy" || pageParam === "privacy") return { page: "privacy" };
+    if (pathname === "/terms" || pageParam === "terms") return { page: "terms" };
+    if (pathname === "/contact" || pageParam === "contact") return { page: "contact" };
+    return { page: null };
+  };
+
+  const [activePublicPage, setActivePublicPage] = useState<PublicPageSlug>(() => {
+    return parsePublicPageFromLocation().page || "guides";
+  });
+  const [activeGuideSlug, setActiveGuideSlug] = useState<string | undefined>(() => {
+    return parsePublicPageFromLocation().article;
+  });
+
+  // Navigation View State (Landing Page, Public Info Pages, Central Hub, Workspace, Result Manager, Result Portal, Tarbiyah Suite, Tarbiyah Portal, Dedicated Usthad Portal, Unified Parent Portal, Meelad Fest Suite/Portal/Judge)
+  const [activeAppView, setActiveAppView] = useState<"workspace" | "landing" | "public_info" | "central_hub" | "result_manager" | "result_portal" | "tarbiyah_suite" | "tarbiyah_portal" | "usthad_portal" | "parent_portal" | "meelad_suite" | "meelad_portal" | "meelad_judge" | "fee_manager">(() => {
     const search = window.location.search;
     const hash = window.location.hash;
+    if (parsePublicPageFromLocation().page) {
+      return "public_info";
+    }
+    if (search.includes("view=parent-portal") || search.includes("portal=parent") || hash === "#parent-portal") {
+      return "parent_portal";
+    }
+    if (search.includes("view=usthad") || search.includes("portal=usthad") || hash === "#usthad") {
+      return "usthad_portal";
+    }
+    if (search.includes("view=meelad-portal") || search.includes("portal=meelad")) {
+      return "meelad_portal";
+    }
+    if (search.includes("view=meelad-judge")) {
+      return "meelad_judge";
+    }
+    if (search.includes("view=meelad") || search.includes("app=meelad") || hash === "#meelad") {
+      return "meelad_suite";
+    }
     if (search.includes("view=tarbiyah-portal") || search.includes("portal=tarbiyah")) {
-      return "tarbiyah_portal";
+      return "parent_portal";
     }
     if (search.includes("view=tarbiyah") || search.includes("app=tarbiyah") || hash === "#tarbiyah") {
       return "tarbiyah_suite";
+    }
+    if (search.includes("view=hub") || search.includes("app=hub") || search.includes("unlockUsthad=") || hash === "#hub") {
+      return "central_hub";
     }
     if (search.includes("view=result") || search.includes("portal=result")) {
       return "result_portal";
     }
     if (search.includes("view=result-admin") || search.includes("app=result") || hash === "#result") {
       return "result_manager";
+    }
+    if (search.includes("view=fee") || search.includes("app=fee") || hash === "#fee") {
+      return "fee_manager";
     }
     if (search.includes("view=admin") || search.includes("view=superadmin") || search.includes("admin=true") || hash === "#admin" || hash === "#superadmin") {
       return "workspace";
@@ -2983,32 +4989,67 @@ export default function App() {
       return "landing";
     }
     const savedSession = sessionStorage.getItem("madrasa_active_view");
-    if (savedSession === "workspace" || savedSession === "result_manager" || savedSession === "tarbiyah_suite") {
+    if (savedSession === "workspace" || savedSession === "central_hub" || savedSession === "result_manager" || savedSession === "tarbiyah_suite" || savedSession === "meelad_suite" || savedSession === "fee_manager") {
       return savedSession as any;
     }
     // Default entry is the Landing Page as requested!
     return "landing";
   });
 
-  // Strict Security: Ensure users entering via public links cannot navigate back into the admin workspace
+  // Keep browser Back/Forward synced with public info & landing routes
   useEffect(() => {
-    const isPublicResult = window.location.search.includes("view=result") || window.location.search.includes("portal=result");
-    const isPublicTarbiyah = window.location.search.includes("view=tarbiyah-portal") || window.location.search.includes("portal=tarbiyah");
-    if (!isPublicResult && !isPublicTarbiyah) return;
-    const preventBackToMainApp = () => {
-      if (isPublicResult) setActiveAppView("result_portal");
-      if (isPublicTarbiyah) setActiveAppView("tarbiyah_portal");
+    const handlePopState = () => {
+      const curSearch = window.location.search;
+      if (curSearch.includes("view=parent-portal") || curSearch.includes("portal=parent")) {
+        setActiveAppView("parent_portal");
+        return;
+      }
+      if (curSearch.includes("view=usthad") || curSearch.includes("portal=usthad")) {
+        setActiveAppView("usthad_portal");
+        return;
+      }
+      if (curSearch.includes("view=meelad-portal") || curSearch.includes("portal=meelad")) {
+        setActiveAppView("meelad_portal");
+        return;
+      }
+      if (curSearch.includes("view=result") || curSearch.includes("portal=result")) {
+        setActiveAppView("result_portal");
+        return;
+      }
+      if (curSearch.includes("view=tarbiyah-portal") || curSearch.includes("portal=tarbiyah")) {
+        setActiveAppView("parent_portal");
+        return;
+      }
+      const parsed = parsePublicPageFromLocation();
+      if (parsed.page) {
+        setActivePublicPage(parsed.page);
+        setActiveGuideSlug(parsed.article);
+        setActiveAppView("public_info");
+      } else if (window.location.pathname === "/" && !window.location.search) {
+        setActiveAppView("landing");
+      }
     };
-    window.addEventListener("popstate", preventBackToMainApp);
-    return () => window.removeEventListener("popstate", preventBackToMainApp);
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  // Enforce Google Login for Workspace Access
+  // Enforce Login for Administrative Views (Public visitors only see landing page & login)
   useEffect(() => {
-    if (activeAppView === "workspace" && !currentUser) {
+    const isExplicitDemo = typeof window !== "undefined" && (window.location.search.includes("demo=true") || window.location.hash.includes("demo"));
+    const protectedViews = ["workspace", "central_hub", "result_manager", "tarbiyah_suite", "fee_manager", "meelad_suite"];
+    if (protectedViews.includes(activeAppView) && !currentUser && !isExplicitDemo) {
+      setActiveAppView("landing");
       setIsAuthModalOpen(true);
     }
   }, [activeAppView, currentUser]);
+
+  // Ensure authenticated users are strictly in Live Production Mode (clear demo sandbox)
+  useEffect(() => {
+    if (currentUser && !currentUser.uid?.startsWith("demo_")) {
+      setDemoSandboxActive(false);
+      setIsDemoMode(false);
+    }
+  }, [currentUser]);
 
   const [appSystemConfig, setAppSystemConfig] = useState<SystemConfig>(() => getLocalSystemConfig());
 
@@ -3023,24 +5064,40 @@ export default function App() {
   const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(null);
   const [showPortalSimulation, setShowPortalSimulation] = useState(false);
 
-  // Load submissions from Express Server API
-  const fetchSubmissions = async () => {
+  // Load submissions from Express Server API with transient-retry & offline resilience
+  const fetchSubmissions = async (retries = 2) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
+    }
     setIsSubmissionsLoading(true);
     try {
-      const response = await fetch("/api/submissions");
-      if (!response.ok) {
-        throw new Error(`Server returned ${response.status}`);
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const response = await fetch("/api/submissions", {
+            headers: { Accept: "application/json" }
+          });
+          if (!response.ok) {
+            throw new Error(`Server returned ${response.status}`);
+          }
+          const contentType = response.headers.get("content-type") || "";
+          const text = await response.text();
+          if (!contentType.includes("application/json") && text.trim().startsWith("<")) {
+            throw new Error("Received HTML instead of JSON");
+          }
+          const data = JSON.parse(text);
+          setSubmissions(Array.isArray(data?.submissions) ? data.submissions : []);
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retries) {
+            await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+          }
+        }
       }
-      const text = await response.text();
-      try {
-        const data = JSON.parse(text);
-        setSubmissions(data.submissions || []);
-      } catch (e) {
-        console.error("Failed to parse submissions JSON:", text.substring(0, 100));
-        throw new Error("Invalid JSON response from server");
+      if (lastErr) {
+        console.warn("Submissions sync deferred (server unavailable):", lastErr);
       }
-    } catch (err) {
-      console.error("Error fetching submissions:", err);
     } finally {
       setIsSubmissionsLoading(false);
     }
@@ -3457,6 +5514,18 @@ export default function App() {
       if (isCorrupted) {
         userEntries = undefined;
       }
+    }
+
+    if (activeTimetable?.isBlank) {
+      if (userEntries && Array.isArray(userEntries) && userEntries.length > 0) {
+        return userEntries.filter(Boolean).map((s: any, idx: number) => ({
+          dayNum: (s && typeof s === "object" && s.dayNum) || idx + 1,
+          dateStr: (s && typeof s === "object" && s.dateStr) ? formatDateWithDay(s.dateStr) : "",
+          subject: (s && typeof s === "object" && s.subject) || "",
+          timeStr: (s && typeof s === "object" && s.timeStr) || "06:30 AM - 08:30 AM"
+        }));
+      }
+      return [];
     }
 
     if (userEntries && Array.isArray(userEntries) && userEntries.length > 0 && userEntries.some(e => e && e.dateStr && !String(e.dateStr).startsWith("Day "))) {
@@ -4127,12 +6196,7 @@ export default function App() {
           try {
             localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(updated));
           } catch (e) {}
-          if (currentUser) {
-            setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
-              savedShiftAllocations: updated,
-              updatedAt: serverTimestamp()
-            }, { merge: true }).catch(err => console.warn("Cloud save error:", err));
-          }
+
           return updated;
         });
 
@@ -4242,12 +6306,7 @@ export default function App() {
       try {
         localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(updated));
       } catch (e) {}
-      if (currentUser) {
-        setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
-          savedShiftAllocations: updated,
-          updatedAt: serverTimestamp()
-        }, { merge: true }).catch(err => console.warn("Cloud save error:", err));
-      }
+
       return updated;
     });
     setLastSwapBackup(null);
@@ -4654,98 +6713,56 @@ export default function App() {
   // --- HANDLERS ---
   const handleAddStudent = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newStudent.name || !newStudent.admissionNumber || !newStudent.classLevel) {
-      alert(lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേര്, റോൾ നമ്പർ, ക്ലാസ്സ് എന്നിവ നൽകേണ്ടതാണ്." : "Student Name, Roll Number, and Class are required.");
+    if (!newStudent.name?.trim() || !newStudent.classLevel) {
+      showToast(lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേരും ക്ലാസ്സും നിർബന്ധമാണ്." : "Student Name and Class are required.", "warning");
       return;
     }
 
-    // Check unique admission no / placeholder replacement
-    const existingIndex = students.findIndex(s => s.admissionNumber === newStudent.admissionNumber);
-    if (existingIndex !== -1) {
-      const existing = students[existingIndex];
-      if (isPlaceholderStudent(existing)) {
-        // Upgrade placeholder to real student
-        const updatedStudent: Student = {
-          ...existing,
-          name: newStudent.name,
-          gender: (newStudent.gender as "Male" | "Female") || existing.gender,
-          classLevel: newStudent.classLevel || existing.classLevel,
-          division: newStudent.division || existing.division,
-          fatherName: newStudent.fatherName || existing.fatherName,
-          phone: newStudent.phone || existing.phone,
-          address: newStudent.address || existing.address,
-          isPlaceholder: false,
-        };
+    const cleanAdm = (newStudent.admissionNumber || "").trim();
+    if (cleanAdm) {
+      const existingIndex = students.findIndex(s => String(s.admissionNumber || "").trim() === cleanAdm);
+      if (existingIndex !== -1) {
+        const existing = students[existingIndex];
+        if (isPlaceholderStudent(existing)) {
+          const updatedStudent = sanitizeStudentRecord({
+            ...existing,
+            name: newStudent.name.trim(),
+            gender: (newStudent.gender as "Male" | "Female") || existing.gender,
+            classLevel: newStudent.classLevel || existing.classLevel,
+            division: newStudent.division || existing.division,
+            fatherName: newStudent.fatherName || existing.fatherName,
+            phone: newStudent.phone || existing.phone,
+            address: newStudent.address || existing.address,
+            isPlaceholder: false,
+          }, { autoCalculateMeeladCategory });
 
-        const updatedList = [...students];
-        updatedList[existingIndex] = updatedStudent;
-        setStudents(updatedList);
-
-        if (seatingResult) {
-          setSeatingResult(prev => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              allocations: prev.allocations.map(alloc => ({
-                ...alloc,
-                benches: alloc.benches.map(bench =>
-                  bench.map(seat => {
-                    if (seat.studentId === existing.id) {
-                      return {
-                        ...seat,
-                        studentName: newStudent.name,
-                      };
-                    }
-                    return seat;
-                  })
-                ),
-              })),
-            };
-          });
+          const updatedList = [...students];
+          updatedList[existingIndex] = updatedStudent;
+          setStudents(updatedList);
+          showToast(lang === "ml" ? `✓ ${newStudent.name} അപ്‌ഡേറ്റ് ചെയ്തു!` : `✓ Replaced placeholder with ${newStudent.name}!`, "success");
+          setNewStudent({ admissionNumber: "", name: "", gender: "Male", classLevel: "Class 5", division: "A", fatherName: "", phone: "", address: "" });
+          return;
         }
-
-        showToast(
-          lang === "ml"
-            ? `✓ റോൾ നമ്പർ ${newStudent.admissionNumber} ലെ ഡമ്മി വിവരങ്ങൾക്ക് പകരം ${newStudent.name} എന്ന പേര് നൽകി!`
-            : `✓ Replaced placeholder Roll #${newStudent.admissionNumber} with ${newStudent.name}!`,
-          "success"
-        );
-
-        // Reset partial form
-        setNewStudent({
-          admissionNumber: "",
-          name: "",
-          gender: "Male",
-          classLevel: "Class 5",
-          division: "A",
-          fatherName: "",
-          phone: "",
-          address: "",
-        });
-
-        setTimeout(() => {
-          triggerSaveWorkPromptIfNeeded();
-        }, 800);
+        showToast(lang === "ml" ? "ഈ അഡ്മിഷൻ നമ്പറിലുള്ള വിദ്യാർത്ഥി നിലവിലുണ്ട്!" : "Student with this Admission Number already exists!", "warning");
         return;
       }
-
-      alert(lang === "ml" ? "ഈ റോൾ നമ്പറിലുള്ള വിദ്യാർത്ഥി നിലവിലുണ്ട്!" : "Student with this Roll Number already exists!");
-      return;
     }
 
-    const student: Student = {
-      id: "s-" + Date.now(),
-      admissionNumber: newStudent.admissionNumber,
-      name: newStudent.name,
+    const student = sanitizeStudentRecord({
+      admissionNumber: cleanAdm,
+      name: newStudent.name.trim(),
       gender: (newStudent.gender as "Male" | "Female") || "Male",
       classLevel: newStudent.classLevel,
       division: newStudent.division || "A",
       shift: classShiftMap[newStudent.classLevel] || "Shift 1",
-      fatherName: newStudent.fatherName || "Father",
+      fatherName: newStudent.fatherName || "",
       phone: newStudent.phone || "",
-      address: newStudent.address || "Malappuram, Kerala",
-    };
+      address: newStudent.address || madrasaPlace || "",
+      aadhaar: sanitizeAadhaarLast6(newStudent.aadhaar),
+    }, { autoCalculateMeeladCategory });
 
+    removeTombstoneForStudent(student.id);
+    setDeletedStudentIds(getDeletedTombstones());
     setStudents([student, ...students]);
     
     // Auto-sync division to classDivisionsMap
@@ -4860,7 +6877,7 @@ export default function App() {
       .filter(l => l.length > 0);
 
     if (lines.length === 0) {
-      alert(lang === "ml" ? "ദയവായി കുറഞ്ഞത് ഒരു കുട്ടിയുടെ പേരെങ്കിലും നൽകുക." : "Please enter at least one student name.");
+      showToast(lang === "ml" ? "ദയവായി കുറഞ്ഞത് ഒരു കുട്ടിയുടെ പേരെങ്കിലും നൽകുക." : "Please enter at least one student name.", "error");
       return;
     }
 
@@ -5028,122 +7045,7 @@ export default function App() {
     );
   };
 
-  // Fast Count & Roll Number Auto-Generator Handler (Multi-Division + Boys & Girls starting from Roll 1)
-  const handleGenerateFromCounts = (options: { rollPattern: "numeric" | "classPrefixed" | "admOnly"; replaceExisting: boolean }) => {
-    const generatedStudents: Student[] = [];
-    let totalGenerated = 0;
-    let globalRollCounter = 1;
-
-    DEFAULT_CLASSES.forEach((cl, cIdx) => {
-      const divs = classDivisionsMap[cl] || [{ id: `c${cIdx + 1}-A`, division: "A", boys: 0, girls: 0 }];
-      const classNum = cl.replace(/\D/g, "") || String(cIdx + 1);
-      const shift = shiftsMode === "single" ? "Shift 1" : (classShiftMap[cl] || "Shift 1");
-
-      divs.forEach((dConfig) => {
-        const div = dConfig.division || "A";
-        const boysCount = Number(dConfig.boys) || 0;
-        const girlsCount = Number(dConfig.girls) || 0;
-
-        // 1. Generate Boys (Roll 1, 2, 3... to boysCount)
-        for (let b = 1; b <= boysCount; b++) {
-          let admNo = "";
-          let sName = "";
-
-          if (options.rollPattern === "numeric") {
-            admNo = String(b);
-            sName = lang === "ml" ? `റോൾ ${b} (ആൺ)` : `Roll ${b} (Boy)`;
-          } else if (options.rollPattern === "classPrefixed") {
-            admNo = `${classNum}${div}-B${String(b).padStart(2, "0")}`;
-            sName = `Class ${classNum}${div} - Boy #${b}`;
-          } else {
-            admNo = String(1000 + globalRollCounter);
-            sName = `Roll #${globalRollCounter}`;
-          }
-          globalRollCounter++;
-          totalGenerated++;
-
-          generatedStudents.push({
-            id: `gen-b-${cl}-${div}-${b}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-            admissionNumber: admNo,
-            name: sName,
-            gender: "Male",
-            classLevel: cl,
-            division: div,
-            shift: shift,
-            address: madrasaPlace || "Kerala",
-            isPlaceholder: true,
-          });
-        }
-
-        // 2. Generate Girls (Roll 1, 2, 3... to girlsCount)
-        for (let g = 1; g <= girlsCount; g++) {
-          let admNo = "";
-          let sName = "";
-
-          if (options.rollPattern === "numeric") {
-            admNo = String(g);
-            sName = lang === "ml" ? `റോൾ ${g} (പെൺ)` : `Roll ${g} (Girl)`;
-          } else if (options.rollPattern === "classPrefixed") {
-            admNo = `${classNum}${div}-G${String(g).padStart(2, "0")}`;
-            sName = `Class ${classNum}${div} - Girl #${g}`;
-          } else {
-            admNo = String(1000 + globalRollCounter);
-            sName = `Roll #${globalRollCounter}`;
-          }
-          globalRollCounter++;
-          totalGenerated++;
-
-          generatedStudents.push({
-            id: `gen-g-${cl}-${div}-${g}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-            admissionNumber: admNo,
-            name: sName,
-            gender: "Female",
-            classLevel: cl,
-            division: div,
-            shift: shift,
-            address: madrasaPlace || "Kerala",
-            isPlaceholder: true,
-          });
-        }
-      });
-    });
-
-    if (generatedStudents.length === 0) {
-      showToast(lang === "ml" ? "ദയവായി ക്ലാസുകളിൽ ആൺകുട്ടികളുടെയോ പെൺകുട്ടികളുടെയോ എണ്ണം നൽകുക." : "Please enter student counts for at least one class.", "warning");
-      return;
-    }
-
-    if (options.replaceExisting) {
-      // Replace entire roster with the newly generated students
-      setStudents(generatedStudents);
-    } else {
-      // Smart non-duplicating sync: replace only the cohorts configured in this generation, retain all other cohorts
-      setStudents(prev => {
-        const touchedCohorts = new Set(generatedStudents.map(s => `${s.classLevel}__${s.division || "A"}`));
-        const retainedStudents = prev.filter(s => !touchedCohorts.has(`${s.classLevel}__${s.division || "A"}`));
-        return [...retainedStudents, ...generatedStudents];
-      });
-    }
-
-    // Save class divisions config
-    localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(classDivisionsMap));
-    localStorage.setItem("madrasa_student_entry_mode", "count");
-
-    // Auto-minimize the generator so user doesn't accidentally click it repeatedly
-    setIsStrengthPanelExpanded(false);
-
-    showToast(
-      lang === "ml"
-        ? `✅ ആകെ ${totalGenerated} വിദ്യാർത്ഥികളെ (ആൺ & പെൺ റോൾ 1 മുതൽ) വിജയകരമായി ക്രമീകരിച്ചു! സീറ്റിംഗ് തയ്യാറായി.`
-        : `✅ Successfully generated ${totalGenerated} students! Seating matrix ready.`,
-      "success",
-      lang === "ml" ? "റോൾ നമ്പറുകൾ തയ്യാറായി" : "Roll Numbers Generated"
-    );
-
-    setTimeout(() => {
-      triggerSaveWorkPromptIfNeeded();
-    }, 1200);
-  };
+  // Count-only quick entry intentionally removed per Central Hub plan.
 
 
   // FULL BACKUP EXPORT & RESTORE ENGINE
@@ -5305,22 +7207,29 @@ export default function App() {
     e.target.value = "";
   };
 
-  // Single Student Edit Handler
+  // Single Student Edit Handler (Admission number optional, Aadhaar strictly last 6 digits)
   const handleSaveEditedStudent = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
-    if (!editingStudent.name.trim() || !editingStudent.admissionNumber.trim()) {
-      showToast(lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേരും അഡ്മിഷൻ നമ്പറും നൽകുക." : "Student Name and Admission Number cannot be empty.", "warning");
+    if (!editingStudent.name.trim()) {
+      showToast(lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേര് നിർബന്ധമാണ്." : "Student Name cannot be empty.", "warning");
       return;
     }
-    const cleanStudent: Student = {
+    const cleanStudent = sanitizeStudentRecord({
       ...editingStudent,
-      rollNo: editingStudent.rollNo || editingStudent.rollNumber || editingStudent.admissionNumber,
-      rollNumber: editingStudent.rollNo || editingStudent.rollNumber || editingStudent.admissionNumber,
-    };
+      aadhaar: sanitizeAadhaarLast6(editingStudent.aadhaar),
+      rollNo: editingStudent.rollNo || editingStudent.rollNumber || editingStudent.admissionNumber || "",
+      rollNumber: editingStudent.rollNo || editingStudent.rollNumber || editingStudent.admissionNumber || "",
+      isPlaceholder: false,
+      updatedAt: new Date().toISOString(),
+    }, { autoCalculateMeeladCategory });
+
     setStudents(prev => {
       const updated = prev.map(s => s.id === cleanStudent.id ? cleanStudent : s);
-      try { localStorage.setItem("madrasa_students", JSON.stringify(updated)); } catch (e) {}
+      try {
+        localStorage.setItem("madrasa_students", JSON.stringify(updated));
+        dispatchHubSyncEvent("hub", "students_updated");
+      } catch (e) {}
       return updated;
     });
     setEditingStudent(null);
@@ -5336,8 +7245,8 @@ export default function App() {
     setConfirmDialog({
       title: "വിദ്യാർത്ഥിയെ ഒഴിവാക്കണോ?",
       titleEn: "Delete Student?",
-      message: `"${target.name}" (${formatClassLabel(target.classLevel, lang)} - റോൾ: ${target.admissionNumber}) എന്ന കുട്ടിയെ ലിസ്റ്റിൽ നിന്നും ഒഴിവാക്കാൻ നിങ്ങൾ ആഗ്രഹിക്കുന്നുണ്ടോ?`,
-      messageEn: `Are you sure you want to remove student "${target.name}" (${target.classLevel} - Roll: ${target.admissionNumber})?`,
+      message: `"${target.name}" (${formatClassLabel(target.classLevel, lang)}) എന്ന കുട്ടിയെ എല്ലാ ആപ്പുകളിൽ നിന്നും ഒഴിവാക്കാൻ നിങ്ങൾ ആഗ്രഹിക്കുന്നുണ്ടോ?`,
+      messageEn: `Are you sure you want to remove student "${target.name}" (${target.classLevel}) across all apps?`,
       type: "danger",
       icon: "trash",
       confirmText: "ഡിലീറ്റ് ചെയ്യുക",
@@ -5345,7 +7254,7 @@ export default function App() {
       cancelText: "റദ്ദാക്കുക",
       cancelTextEn: "Cancel",
       onConfirm: () => {
-        setStudents(prev => prev.filter(s => s.id !== id));
+        handleDeleteHubStudent(id, true);
         showToast(
           lang === "ml" ? `🗑️ ${target.name} എന്ന വിദ്യാർത്ഥിയെ ഒഴിവാക്കി.` : `🗑️ Removed ${target.name}.`,
           "info"
@@ -5357,7 +7266,7 @@ export default function App() {
   const handleAddHall = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHall.name) {
-      alert("Hall Name is required.");
+      showToast(lang === "ml" ? "ദയവായി ഹാളിന്റെ പേര് നൽകുക." : "Hall Name is required.", "error");
       return;
     }
 
@@ -5446,7 +7355,7 @@ export default function App() {
   const handleSaveInlineEditHall = () => {
     if (!inlineEditHallData || !inlineEditingHallId) return;
     if (!inlineEditHallData.name.trim()) {
-      alert(lang === "ml" ? "ദയവായി ഹാളിന്റെ പേര് നൽകുക." : "Please enter hall name.");
+      showToast(lang === "ml" ? "ദയവായി ഹാളിന്റെ പേര് നൽകുക." : "Please enter hall name.", "error");
       return;
     }
     const benches = Math.max(1, Number(inlineEditHallData.benchesCount) || 1);
@@ -5646,18 +7555,32 @@ export default function App() {
   const handleDuplicateHall = (hallId: string) => {
     const source = halls.find(h => h.id === hallId);
     if (!source) return;
-    const duplicated: ExamHall = {
-      ...source,
-      id: "hall-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6),
-      name: `${source.name} (Copy)`,
-      reservedClasses: [...(source.reservedClasses || [])],
-      reservedDivisions: [...(source.reservedDivisions || [])],
-    };
-    setHalls(prev => [...prev, duplicated]);
-    showToast(
-      lang === "ml" ? `📋 ${source.name} ഡ്യൂപ്ലിക്കേറ്റ് ചെയ്തു.` : `📋 Duplicated ${source.name}.`,
-      "success"
-    );
+    setConfirmDialog({
+      title: "ഹാളിന്റെ പകർപ്പ് (Copy) ഉണ്ടാക്കണോ?",
+      titleEn: "Duplicate Exam Hall?",
+      message: `"${source.name || "ഈ ഹാൾ"}" (${source.benchesCount} ബെഞ്ചുകൾ) എന്ന ഹാളിന്റെ അതേ ക്രമീകരണങ്ങളോടെ ഒരു പകർപ്പ് (Copy) ഉണ്ടാക്കാൻ നിങ്ങൾ ആഗ്രഹിക്കുന്നുണ്ടോ?`,
+      messageEn: `Are you sure you want to create a duplicate copy of exam hall "${source.name || "this hall"}" (${source.benchesCount} benches)?`,
+      type: "info",
+      icon: "info",
+      confirmText: "കോപ്പി ചെയ്യുക",
+      confirmTextEn: "Duplicate Hall",
+      cancelText: "റദ്ദാക്കുക",
+      cancelTextEn: "Cancel",
+      onConfirm: () => {
+        const duplicated: ExamHall = {
+          ...source,
+          id: "hall-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6),
+          name: `${source.name} (Copy)`,
+          reservedClasses: [...(source.reservedClasses || [])],
+          reservedDivisions: [...(source.reservedDivisions || [])],
+        };
+        setHalls(prev => [...prev, duplicated]);
+        showToast(
+          lang === "ml" ? `📋 "${source.name}" കോപ്പി ചെയ്തു.` : `📋 Duplicated "${source.name}".`,
+          "success"
+        );
+      }
+    });
   };
 
   const handleQuickAddHall = () => {
@@ -5855,9 +7778,22 @@ export default function App() {
       cancelText: "റദ്ദാക്കുക",
       cancelTextEn: "Cancel",
       onConfirm: () => {
+        const now = new Date().toISOString();
+        const tombstones = appendTombstones(
+          students.map((s) => ({
+            studentId: s.id,
+            deletedAt: now,
+            deletedBy: activeUsthadSession?.name || "Sadar Admin",
+            name: s.name,
+            classLevel: s.classLevel,
+          }))
+        );
+        setDeletedStudentIds(tombstones);
         setStudents([]);
         try {
           localStorage.removeItem("madrasa_students");
+          localStorage.removeItem("madrasa_students_v2");
+          dispatchHubSyncEvent("hub", "students_updated");
         } catch (e) {}
         showToast(
           lang === "ml" ? "എല്ലാ വിദ്യാർത്ഥികളുടെയും വിവരങ്ങൾ നീക്കം ചെയ്തു." : "All students cleared.",
@@ -6149,7 +8085,7 @@ export default function App() {
   const totalSeatsCapacity = hasAutoDynamicHalls ? totalSeatsMax : totalSeatsMin;
 
   // Available classes in our current students list (sorted naturally by numeric class level)
-  const classesList = Array.from(new Set(studentsWithMappedShifts.map(s => s.classLevel).filter((c): c is string => Boolean(c && String(c).trim())))).sort((a, b) => {
+  const classesList: string[] = Array.from(new Set<string>(studentsWithMappedShifts.map(s => s.classLevel).filter((c): c is string => Boolean(c && String(c).trim())))).sort((a, b) => {
     const numA = parseInt(String(a).replace(/\D/g, "")) || 0;
     const numB = parseInt(String(b).replace(/\D/g, "")) || 0;
     return numA - numB;
@@ -6164,11 +8100,15 @@ export default function App() {
           isAdminLoggedIn={isVerifiedSuperAdmin}
           currentUser={currentUser}
           currentInstitution={currentInstitution}
-          onEnterWorkspace={() => {
+          studentsCount={students.filter(s => s.isActive !== false).length}
+          usthadsCount={usthads.filter(u => u.isActive !== false).length}
+          onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
+          onOpenSeatingSuite={() => {
             sessionStorage.setItem("madrasa_active_view", "workspace");
             setActiveAppView("workspace");
             window.history.pushState({}, "", "?view=workspace");
           }}
+          onEnterWorkspace={() => openCentralHub({ tab: "hub" })}
           onOpenResultPortal={() => {
             setActiveAppView("result_portal");
             window.history.pushState({}, "", "?view=result");
@@ -6184,20 +8124,40 @@ export default function App() {
             window.history.pushState({}, "", "?view=tarbiyah");
           }}
           onOpenTarbiyahPortal={() => {
-            setActiveAppView("tarbiyah_portal");
-            window.history.pushState({}, "", "?view=tarbiyah-portal");
+            setActiveAppView("parent_portal");
+            window.history.pushState({ fromApp: true }, "", "?view=parent-portal&tab=tarbiyah");
           }}
-          onOpenSuperAdmin={() => {
-            sessionStorage.setItem("madrasa_active_view", "workspace");
-            setActiveAppView("workspace");
-            setRoleMode("admin");
-            window.history.pushState({}, "", "?view=superadmin");
-            if (!isVerifiedSuperAdmin) {
-              setIsAuthModalOpen(true);
-            }
+          onOpenParentPortal={() => {
+            setActiveAppView("parent_portal");
+            window.history.pushState({ fromApp: true }, "", "?view=parent-portal");
+          }}
+          onOpenUsthadPortal={() => {
+            setActiveAppView("usthad_portal");
+            window.history.pushState({}, "", "?view=usthad");
+          }}
+          onOpenFeeManager={() => {
+            sessionStorage.setItem("madrasa_active_view", "fee_manager");
+            setActiveAppView("fee_manager");
+            window.history.pushState({}, "", "?view=fee");
+          }}
+          onOpenMeeladSuite={() => {
+            sessionStorage.setItem("madrasa_active_view", "meelad_suite");
+            setActiveAppView("meelad_suite");
+            window.history.pushState({}, "", "?view=meelad");
+          }}
+          onOpenMeeladPortal={() => {
+            setActiveAppView("meelad_portal");
+            window.history.pushState({}, "", "?view=meelad-portal");
           }}
           onOpenAuthModal={() => {
             setIsAuthModalOpen(true);
+          }}
+          onOpenPublicPage={(page, guideSlug) => {
+            setActivePublicPage(page);
+            setActiveGuideSlug(guideSlug);
+            setActiveAppView("public_info");
+            const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
+            window.history.pushState({}, "", url);
           }}
         />
         <AuthModal
@@ -6221,11 +8181,12 @@ export default function App() {
           saveDataPrompt={authSaveDataPrompt}
           isSuperAdmin={isVerifiedSuperAdmin}
           onOpenSuperAdminTab={(tab) => {
+            if (!isVerifiedSuperAdmin) return;
             setSuperAdminTab(tab);
             setRoleMode("admin");
             sessionStorage.setItem("madrasa_active_view", "workspace");
             setActiveAppView("workspace");
-            window.history.pushState({}, "", "?view=superadmin");
+            window.history.pushState({}, "", "?view=workspace");
           }}
           onOpenQuickLicenseModal={() => {
             setAdminQuickActivateData({ key: "", name: "", regNo: "" });
@@ -6235,45 +8196,340 @@ export default function App() {
     );
   }
 
-  if (activeAppView === "tarbiyah_suite") {
+  if (activeAppView === "public_info") {
     return (
-      <TarbiyahManager
-        madrasaName={madrasaName}
-        madrasaRegNo={madrasaRegNo}
-        madrasaPlace={madrasaPlace}
-        madrasaPhone={madrasaWhatsapp || ""}
-        workspaceStudents={students}
-        onUpdateWorkspaceStudents={handleImportFromSamastha}
-        onImportStudents={handleImportFromSamastha}
-        onBackToWorkspace={() => {
+      <PublicInfoPages
+        activePage={activePublicPage}
+        initialGuideSlug={activeGuideSlug}
+        systemConfig={appSystemConfig}
+        onNavigatePage={(page, guideSlug) => {
+          setActivePublicPage(page);
+          setActiveGuideSlug(guideSlug);
+          const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
+          window.history.pushState({}, "", url);
+        }}
+        onBackToHome={() => {
+          sessionStorage.removeItem("madrasa_active_view");
+          setActiveAppView("landing");
+          window.history.pushState({}, "", "/");
+        }}
+        onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
+        onEnterWorkspace={() => {
           sessionStorage.setItem("madrasa_active_view", "workspace");
           setActiveAppView("workspace");
           window.history.pushState({}, "", "?view=workspace");
         }}
-        onBackToLanding={() => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", window.location.pathname);
-        }}
-        onOpenPublicPortal={() => {
-          setActiveAppView("tarbiyah_portal");
-          window.history.pushState({}, "", "?view=tarbiyah-portal");
+        onOpenResultPortal={() => {
+          setActiveAppView("result_portal");
+          window.history.pushState({}, "", "?view=result");
         }}
       />
     );
   }
 
-  if (activeAppView === "tarbiyah_portal") {
-    const isPublicLink = window.location.search.includes("view=tarbiyah-portal") || window.location.search.includes("portal=tarbiyah");
+  if (activeAppView === "parent_portal") {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const explicitInst = (params.get("inst") || params.get("madrasa") || "").trim();
+    const hasRealSignedInUser = Boolean(currentUser && !currentUser.uid.startsWith("demo_"));
+    const isGuestDemoSandbox = !explicitInst && !hasRealSignedInUser && (isDemoMode || isDemoSandboxActive());
+    const instParam =
+      explicitInst ||
+      (isGuestDemoSandbox
+        ? "demo_madrasa"
+        : currentUser?.uid || madrasaRegNo || madrasaName || "demo_madrasa");
+    const defaultMadId = isGuestDemoSandbox
+      ? "demo_madrasa"
+      : params.get("madrasa") || madrasaRegNo || madrasaName || "demo_madrasa";
+    const fromAppState = (window.history.state as any)?.fromApp;
     return (
-      <TarbiyahPortal
-        defaultMadrasaId={madrasaRegNo || madrasaName || "demo_madrasa"}
-        onBackToLanding={isPublicLink ? undefined : () => {
+      <ParentPortal
+        instId={instParam}
+        defaultMadrasaId={defaultMadId}
+        isDemoSandbox={isGuestDemoSandbox}
+        onBackToApp={
+          fromAppState === "tarbiyah_suite"
+            ? () => {
+                sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
+                setActiveAppView("tarbiyah_suite");
+                window.history.pushState({}, "", "?view=tarbiyah");
+              }
+            : undefined
+        }
+        onBackToLanding={() => {
           sessionStorage.removeItem("madrasa_active_view");
           setActiveAppView("landing");
           window.history.pushState({}, "", window.location.pathname);
         }}
       />
+    );
+  }
+
+  if (activeAppView === "usthad_portal") {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const instParam = params.get("inst") || params.get("madrasa") || "";
+    const usthadParam = params.get("usthad") || undefined;
+    return (
+      <UsthadPortal
+        instId={instParam}
+        preselectedUsthadId={usthadParam}
+        onBackToLanding={() => {
+          sessionStorage.removeItem("madrasa_active_view");
+          setActiveAppView("landing");
+          window.history.pushState({}, "", window.location.pathname);
+        }}
+      />
+    );
+  }
+
+  if (activeAppView === "central_hub") {
+    return (
+      <>
+        <MadrasaCentralHub
+          initialTab={centralHubInitialTab}
+          focusSection={centralHubFocusSection}
+          focusNonce={centralHubFocusNonce}
+          isDemoMode={isDemoMode}
+          onStartFreshMadrasa={handleStartFreshMadrasa}
+          demoHallsCount={halls.length}
+          students={students}
+          usthads={usthads}
+          activeUsthadSession={activeUsthadSession}
+          deletedStudentIds={deletedStudentIds}
+          classDivisionsMap={classDivisionsMap}
+          activeTimetableId={activeTimetableId}
+          madrasaName={madrasaName}
+          madrasaRegNo={madrasaRegNo}
+          madrasaPlace={madrasaPlace}
+          madrasaWhatsapp={madrasaWhatsapp}
+          academicYear={academicYear}
+          activeExamTerm={activeExamTerm}
+          autoCalculateMeeladCategory={autoCalculateMeeladCategory}
+          studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
+          siblingSecurityMode={siblingSecurityMode}
+          shiftsMode={shiftsMode}
+          classShiftMap={classShiftMap}
+          isCloudSyncing={isCloudSyncing}
+          lastSyncedTime={lastCloudSyncTime || undefined}
+          institutionUid={currentUser?.uid}
+          isSadarAuthenticated={Boolean(currentUser && !currentUser.uid.startsWith("demo_"))}
+          onRequireGoogleLogin={() => setIsAuthModalOpen(true)}
+          onUpdateStudentPinSource={(newSource) => {
+            const nextSettings = {
+              ...(effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS),
+              studentPinSource: newSource,
+              publicAccessMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+              securityMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+            };
+            setResultsData((prev) => {
+              const updated = { ...prev, settings: nextSettings };
+              try {
+                localStorage.setItem("madrasa_exam_results_v2", JSON.stringify(updated));
+                localStorage.setItem("madrasa_exam_results_store", JSON.stringify(updated));
+              } catch {}
+              return updated;
+            });
+          }}
+          onUpdateSiblingSecurityMode={(newMode) => {
+            setSiblingSecurityMode(newMode);
+            try { localStorage.setItem("madrasa_sibling_security_mode", newMode); } catch {}
+            setResultsData((prev) => {
+              const nextSettings = {
+                ...(prev.settings || DEFAULT_EXAM_SETTINGS),
+                siblingSecurityMode: newMode,
+              };
+              const updated = { ...prev, settings: nextSettings };
+              try {
+                localStorage.setItem("madrasa_exam_results_v2", JSON.stringify(updated));
+                localStorage.setItem("madrasa_exam_results_store", JSON.stringify(updated));
+              } catch {}
+              return updated;
+            });
+          }}
+          onEnsureSnapshotPublished={pushSadarUsthadPortalSnapshot}
+          seatingPublished={seatingPublished}
+          timetablePublished={timetablePublished}
+          onToggleSeatingPublished={() => {
+            const next = !seatingPublished;
+            setSeatingPublished(next);
+            showToast(next ? "✓ പരീക്ഷാ സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+          }}
+          onToggleTimetablePublished={() => {
+            const next = !timetablePublished;
+            setTimetablePublished(next);
+            showToast(next ? "✓ പരീക്ഷാ ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+          }}
+          onBackToLanding={() => {
+            setCentralHubInitialTab("hub");
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", window.location.pathname);
+          }}
+          onLaunchSuite={(suite) => {
+            setCentralHubInitialTab("hub");
+            const nextView =
+              suite === "tarbiyah"
+                ? "tarbiyah_suite"
+                : suite === "meelad"
+                ? "meelad_suite"
+                : suite === "fee_manager"
+                ? "fee_manager"
+                : suite;
+            sessionStorage.setItem("madrasa_active_view", nextView);
+            setActiveAppView(nextView);
+            window.history.pushState(
+              {},
+              "",
+              suite === "tarbiyah"
+                ? "?view=tarbiyah"
+                : suite === "meelad"
+                ? "?view=meelad"
+                : suite === "fee_manager"
+                ? "?view=fee"
+                : suite === "result_manager"
+                ? "?view=result-admin"
+                : "?view=workspace"
+            );
+          }}
+          onUpdateMadrasaProfile={handleUpdateMadrasaProfile}
+          superAdminSyllabuses={superAdminSyllabuses}
+          selectedSyllabusId={selectedSyllabusId}
+          selectedSyllabusName={effectiveSelectedSyllabusName}
+          onRefreshSyllabuses={() => fetchOfficialTimetables(true)}
+          isRefreshingSyllabuses={isLoadingOfficialBoards}
+          onApplySyllabusToTimetable={handleApplySuperAdminSyllabusToTimetable}
+          onUpdateClassDivisions={(nextMap) => {
+            setClassDivisionsMap(nextMap);
+            try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
+          }}
+          onUpsertStudents={handleUpsertHubStudents}
+          onDeleteStudent={handleDeleteHubStudent}
+          onRestoreStudent={handleRestoreHubStudent}
+          onCleanDuplicatesAndPlaceholders={handleCleanDuplicatesAndPlaceholders}
+          onSaveUsthads={handleSaveCentralUsthads}
+          onUsthadSessionChange={handleUsthadSessionChange}
+          onOpenSamasthaImporter={() => setIsSamasthaModalOpen(true)}
+          onSyncToCloud={currentUser ? () => syncToCloud(true) : undefined}
+          onPullFromCloud={currentUser ? () => pullFromCloud() : undefined}
+          onSadarLogout={currentUser ? handleSadarLogout : undefined}
+        />
+        <AuthModal
+          isOpen={isAuthModalOpen}
+          onClose={() => {
+            setIsAuthModalOpen(false);
+            setAuthSaveDataPrompt(false);
+          }}
+          currentUser={currentUser}
+          currentInstitution={currentInstitution}
+          onAuthSuccess={(user, profile) => {
+            setCurrentUser(user);
+            setCurrentInstitution(profile);
+            setIsAuthModalOpen(false);
+          }}
+          lang={lang}
+          saveDataPrompt={authSaveDataPrompt}
+          isSuperAdmin={isVerifiedSuperAdmin}
+        />
+        <SamasthaCsvImporterModal
+          isOpen={isSamasthaModalOpen}
+          onClose={() => setIsSamasthaModalOpen(false)}
+          onImportStudents={handleImportFromSamastha}
+          defaultClass={batchClass || "Class 1"}
+          defaultDivision={batchDivision || "A"}
+          existingStudentsCount={students.length}
+          existingStudents={students}
+        />
+      </>
+    );
+  }
+
+  if (activeAppView === "tarbiyah_suite") {
+    return (
+      <>
+        <TarbiyahManager
+          madrasaName={madrasaName}
+          madrasaRegNo={madrasaRegNo}
+          madrasaPlace={madrasaPlace}
+          madrasaPhone={madrasaWhatsapp || ""}
+          workspaceStudents={students}
+          usthads={usthads}
+          activeUsthadSession={activeUsthadSession}
+          deletedStudentIds={deletedStudentIds}
+          classDivisionsMap={classDivisionsMap}
+          autoCalculateMeeladCategory={autoCalculateMeeladCategory}
+          studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
+          onUpdateWorkspaceStudents={handleImportFromSamastha}
+          onImportStudents={handleImportFromSamastha}
+          onUpsertStudents={handleUpsertHubStudents}
+          onSaveUsthads={handleSaveCentralUsthads}
+          onUsthadSessionChange={handleUsthadSessionChange}
+          onUpdateClassDivisions={(nextMap) => {
+            setClassDivisionsMap(nextMap);
+            try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
+          }}
+          onOpenCentralHub={(target) => openCentralHub(target)}
+          onBackToWorkspace={() => {
+            sessionStorage.setItem("madrasa_active_view", "workspace");
+            setActiveAppView("workspace");
+            window.history.pushState({}, "", "?view=workspace");
+          }}
+          onBackToLanding={() => {
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", window.location.pathname);
+          }}
+          onOpenPublicPortal={() => {
+            setActiveAppView("parent_portal");
+            window.history.pushState({ fromApp: "tarbiyah_suite" }, "", "?view=parent-portal&tab=tarbiyah");
+          }}
+        />
+      </>
+    );
+  }
+
+  if (activeAppView === "meelad_suite" || activeAppView === "meelad_portal" || activeAppView === "meelad_judge") {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const chestParam = params.get("chest");
+    const parsedChest = chestParam && /^\d+$/.test(chestParam) ? parseInt(chestParam, 10) : undefined;
+    const stageParam = params.get("stage") || undefined;
+    const progParam = params.get("prog") || undefined;
+    const instParam = params.get("inst") || undefined;
+    const initialMode =
+      activeAppView === "meelad_portal"
+        ? "public"
+        : activeAppView === "meelad_judge"
+        ? "judge"
+        : "admin";
+    return (
+      <MeeladFestProvider
+        hubStudents={students}
+        hubProfile={{
+          madrasaName,
+          madrasaPlace,
+          madrasaWhatsapp,
+          academicYear,
+        }}
+        institutionUid={currentUser?.uid}
+        isSadarAuthenticated={Boolean(currentUser && !currentUser.uid.startsWith("demo_"))}
+        isDark={false}
+        publicInstUid={instParam}
+      >
+        <MeeladFestSuite
+          initialMode={initialMode}
+          initialChestNo={parsedChest}
+          initialStageId={stageParam}
+          initialProgramId={progParam}
+          onOpenHubSettings={(section) => openCentralHub({ tab: "madrasa", section })}
+          onBackToHub={() => {
+            if (initialMode === "public" && instParam) {
+              sessionStorage.removeItem("madrasa_active_view");
+              setActiveAppView("landing");
+              window.history.pushState({}, "", window.location.pathname);
+              return;
+            }
+            openCentralHub({ tab: "hub" });
+          }}
+        />
+      </MeeladFestProvider>
     );
   }
 
@@ -6285,9 +8541,7 @@ export default function App() {
         isPublicPortal={isPublicLink}
         isAdminPreview={!isPublicLink}
         onBackToApp={isPublicLink ? undefined : () => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", window.location.pathname);
+          openCentralHub({ tab: "hub" });
         }}
       />
     );
@@ -6301,10 +8555,28 @@ export default function App() {
         madrasaPlace={madrasaPlace}
         madrasaPhone={madrasaWhatsapp || ""}
         workspaceStudents={students}
+        usthads={usthads}
+        activeUsthadSession={activeUsthadSession}
+        deletedStudentIds={deletedStudentIds}
+        classDivisionsMap={classDivisionsMap}
+        autoCalculateMeeladCategory={autoCalculateMeeladCategory}
+        studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
         onUpdateWorkspaceStudents={handleImportFromSamastha}
+        onUpsertStudents={handleUpsertHubStudents}
+        onSaveUsthads={handleSaveCentralUsthads}
+        onUsthadSessionChange={handleUsthadSessionChange}
+        onUpdateClassDivisions={(nextMap) => {
+          setClassDivisionsMap(nextMap);
+          try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
+        }}
+        onOpenCentralHub={(target) => openCentralHub(target)}
         classTimetables={classTimetableMap}
         activeTimetableId={activeTimetableId}
         activeTimetableName={activeTimetable?.name}
+        selectedSyllabusBoard={selectedSyllabusBoard}
+        selectedSyllabusName={effectiveSelectedSyllabusName}
+        activeExamTerm={activeExamTerm}
+        onUpdateActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
         onBackToWorkspace={() => {
           sessionStorage.setItem("madrasa_active_view", "workspace");
           setActiveAppView("workspace");
@@ -6323,6 +8595,24 @@ export default function App() {
     );
   }
 
+  if (activeAppView === "fee_manager") {
+    return (
+      <FeeHadiyaManager
+        students={students}
+        usthads={usthads}
+        activeUsthadSession={activeUsthadSession}
+        madrasaName={madrasaName}
+        madrasaRegNo={madrasaRegNo}
+        madrasaPlace={madrasaPlace}
+        madrasaPhone={madrasaWhatsapp || ""}
+        academicYear={academicYear}
+        isSadarAuthenticated={Boolean((currentUser && !currentUser.uid.startsWith("demo_")) || isDemoSandboxActive() || !currentUser)}
+        onUpdateStudentWithheldStatus={handleUpdateStudentWithheldStatus}
+        onBackToHub={() => openCentralHub({ tab: "hub" })}
+      />
+    );
+  }
+
   if (isPortalRoute) {
     return (
       <PublicPortal 
@@ -6335,9 +8625,9 @@ export default function App() {
     );
   }
 
-  if (roleMode === "admin") {
-    if (isVerifiedSuperAdmin) {
-      return (
+  if (roleMode === "admin" && isVerifiedSuperAdmin) {
+    return (
+      <>
         <SuperAdminPortal 
           initialTab={superAdminTab}
           onSwitchToUserMode={() => {
@@ -6348,117 +8638,73 @@ export default function App() {
             }).catch(() => {});
           }}
           onImportMadrasaToWorkspace={handleImportMadrasa}
+          onOpenAdminCleanup={() => setIsAdminCleanupModalOpen(true)}
         />
-      );
-    } else {
-      return (
-        <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 text-white">
-          <div className="max-w-md w-full bg-slate-900 border border-purple-500/30 rounded-3xl p-6 sm:p-8 text-center space-y-6 shadow-2xl">
-            <div className="w-16 h-16 rounded-2xl bg-purple-600/30 border border-purple-400/40 flex items-center justify-center text-amber-300 mx-auto shadow-lg">
-              <ShieldCheck className="w-8 h-8 text-amber-300" />
-            </div>
-            <div>
-              <h2 className="text-xl font-black text-white">
-                {lang === "ml" ? "സൂപ്പർ അഡ്മിൻ ലോഗിൻ" : "Super Admin Portal"}
-              </h2>
-              <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                {lang === "ml"
-                  ? "സെൻട്രൽ ബോർഡ് ടൈംടേബിൾ, ലൈസൻസ്, യൂസർ മാനേജ്മെന്റ് എന്നിവ ആക്സസ് ചെയ്യാൻ സൂപ്പർ അഡ്മിൻ അക്കൗണ്ട് (edavachalniyas@gmail.com) വഴി ലോഗിൻ ചെയ്യുക."
-                  : "Sign in with your Super Admin account (edavachalniyas@gmail.com) to access the central board console, license issuance, and timetables."}
-              </p>
-            </div>
-            <div className="space-y-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsAuthModalOpen(true)}
-                className="w-full py-3 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold rounded-xl text-sm transition flex items-center justify-center gap-2 shadow-lg cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4 text-amber-300" />
-                <span>{lang === "ml" ? "അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക" : "Sign In to Super Admin"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoleMode("user")}
-                className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-xl text-xs transition cursor-pointer"
-              >
-                {lang === "ml" ? "← തിരികെ വർക്ക്‌സ്പീസിലേക്ക്" : "← Back to Workspace"}
-              </button>
-            </div>
-          </div>
-          <AuthModal
-            isOpen={isAuthModalOpen}
-            onClose={() => setIsAuthModalOpen(false)}
-            currentUser={currentUser}
-            currentInstitution={currentInstitution}
-            onAuthSuccess={(user, profile) => {
-              setCurrentUser(user);
-              setCurrentInstitution(profile);
-            }}
-            lang={lang}
-            isSuperAdmin={true}
-            onOpenSuperAdminTab={(tab) => {
-              setSuperAdminTab(tab);
-              setRoleMode("admin");
-            }}
-          />
-        </div>
-      );
-    }
+        <AdminCleanupModal isOpen={isAdminCleanupModalOpen} onClose={() => setIsAdminCleanupModalOpen(false)} />
+      </>
+    );
   }
 
   return (
-    <div className="flex h-screen w-screen bg-[#f8fafc] text-slate-900 font-sans overflow-hidden">
+    <div className="flex h-screen w-full max-w-full bg-[#f8fafc] text-slate-900 font-sans overflow-hidden">
       
-      {/* SIDEBAR NAVIGATION (Collapsible on mobile) */}
+      {/* SIDEBAR NAVIGATION (Clean Enterprise Light, Mobile-Native Drawer) */}
       <aside className={`fixed inset-y-0 left-0 z-50 transform ${
         isSidebarOpen ? "translate-x-0" : "-translate-x-full"
-      } transition-transform duration-300 ease-in-out md:relative md:translate-x-0 w-64 bg-[#0f172a] text-slate-400 flex flex-col shrink-0 no-print border-r border-slate-800`}>
-        <div className="p-6 flex items-center justify-between border-b border-slate-800">
+      } transition-transform duration-300 ease-in-out md:relative md:translate-x-0 w-[288px] sm:w-64 bg-white text-slate-700 flex flex-col shrink-0 no-print border-r border-slate-200 shadow-2xl md:shadow-none`}>
+        <div className="px-4 py-3.5 flex items-center justify-between border-b border-slate-200 bg-white">
           <div 
             onClick={() => {
-              sessionStorage.removeItem("madrasa_active_view");
-              setActiveAppView("landing");
-              window.history.pushState({}, "", window.location.pathname);
+              openCentralHub({ tab: "hub" });
               setIsSidebarOpen(false);
             }}
             className="flex items-center gap-3 cursor-pointer group"
-            title={lang === "ml" ? "പ്രധാന പോർട്ടലിലേക്ക് മടങ്ങുക (Home)" : "Return to Home Portal"}
+            title={lang === "ml" ? "സെൻട്രൽ ഹബിലേക്ക് മടങ്ങുക" : "Back to Central Hub"}
           >
-            <div className="w-8 h-8 bg-emerald-500 group-hover:bg-emerald-400 rounded flex items-center justify-center text-white font-extrabold text-lg tracking-tight shrink-0 transition">M</div>
+            <div className="w-9 h-9 bg-emerald-600 group-hover:bg-emerald-700 rounded-xl flex items-center justify-center text-white font-extrabold text-lg tracking-tight shrink-0 transition shadow-xs">M</div>
             <div className="flex flex-col">
-              <span className="text-white font-bold tracking-tight text-sm leading-tight font-display group-hover:text-emerald-300 transition">Seat Manager</span>
-              <span className="text-emerald-400 font-semibold text-[9px] tracking-wider uppercase">Exam Portal</span>
+              <span className="text-slate-900 font-bold tracking-tight text-sm leading-tight font-display group-hover:text-emerald-700 transition">Seat Manager</span>
+              <span className="text-emerald-700 font-semibold text-[11px] leading-tight">
+                {lang === "ml" ? "പരീക്ഷാ പോർട്ടൽ" : "Exam Portal"}
+              </span>
             </div>
           </div>
           <button
+            type="button"
             onClick={() => setIsSidebarOpen(false)}
-            className="p-1 rounded-lg text-slate-500 hover:text-white hover:bg-slate-800 md:hidden cursor-pointer"
+            aria-label={lang === "ml" ? "മെനു അടയ്ക്കുക" : "Close menu"}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 md:hidden cursor-pointer transition"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* CLEAN SIDEBAR WORKSPACE BADGE */}
-        <div className="p-3.5 border-b border-slate-800 bg-slate-900/60 text-xs shrink-0 no-print">
-          <div className="flex items-center gap-2 text-slate-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse"></span>
+        {/* ACTIVE MADRASA STRIP */}
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/90 shrink-0 no-print">
+          <div className="flex items-center gap-2.5">
+            <div className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
             <div className="min-w-0 flex-1">
-              <div className="text-[9px] uppercase tracking-wider text-slate-500 font-mono font-bold">{t("activeWorkspace")}</div>
-              <div className="font-bold truncate text-xs text-white leading-tight">{madrasaName || (lang === "ml" ? "മദ്റസ" : "Default Madrasa")}</div>
+              <div className="text-[11px] text-slate-500 font-semibold leading-tight">
+                {lang === "ml" ? "സജീവ മദ്റസ" : "Active Madrasa"}
+              </div>
+              <div className="font-bold truncate text-xs text-slate-900 leading-snug mt-0.5">
+                {madrasaName || (lang === "ml" ? "മദ്റസ" : "Default Madrasa")}
+              </div>
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 px-4 py-3 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
           {[
-            { id: "portal", label: t("navStep1"), icon: ClipboardList, badge: "Step 1" },
-            { id: "students", label: t("navStep2"), icon: Users, badge: students.length },
-            { id: "halls", label: t("navStep3"), icon: Building2, badge: halls.length },
-            { id: "seating", label: t("navSeating"), icon: CalendarDays, badge: seatingResult?.allocations.reduce((acc, a) => acc + a.totalStudents, 0) || 0 },
-            { id: "results", label: lang === "ml" ? "റിസൾട്ട് മാനേജ്മെന്റ്" : "Result Manager", icon: BarChart3, badge: "New" },
-            { id: "printing", label: t("navStep5"), icon: Truck, badge: "Order" },
+            { id: "portal", label: lang === "ml" ? "1. മദ്റസ പ്രൊഫൈൽ" : "1. Madrasa Profile", icon: ClipboardList, count: null as number | null },
+            { id: "students", label: lang === "ml" ? "2. വിദ്യാർത്ഥികൾ" : "2. Students", icon: Users, count: students.length },
+            { id: "halls", label: lang === "ml" ? "3. പരീക്ഷാ ഹാളുകൾ" : "3. Exam Halls", icon: Building2, count: halls.length },
+            { id: "seating", label: lang === "ml" ? "4. സീറ്റിംഗ് മാട്രിക്സ്" : "4. Seating Matrix", icon: CalendarDays, count: seatingResult?.allocations.reduce((acc, a) => acc + a.totalStudents, 0) || 0 },
+            { id: "printing", label: lang === "ml" ? "5. പ്രിന്റ് & ലേബൽ" : "5. Print & Labels", icon: Printer, count: null as number | null },
+            { id: "results", label: lang === "ml" ? "റിസൾട്ട് മാനേജർ" : "Result Manager", icon: BarChart3, count: null as number | null },
+            { id: "settings", label: lang === "ml" ? "ക്രമീകരണങ്ങൾ" : "Settings", icon: Settings, count: null as number | null },
             ...(roleMode === "admin"
-              ? [{ id: "deliverables", label: t("navDeliverables"), icon: FileText, badge: "SaaS" }]
+              ? [{ id: "deliverables", label: t("navDeliverables"), icon: FileText, count: null as number | null }]
               : [])
           ].map((tab) => {
             const Icon = tab.icon;
@@ -6466,410 +8712,292 @@ export default function App() {
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => {
                   if (tab.id === "results") {
                     setActiveAppView("result_manager");
                   } else {
                     setActiveTab(tab.id as any);
                   }
-                  setIsSidebarOpen(false); // close sidebar on mobile click
+                  setIsSidebarOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all text-left cursor-pointer ${
+                className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13.5px] transition-all text-left cursor-pointer border ${
                   isActive
-                    ? "bg-slate-800 text-white shadow-sm"
-                    : "text-slate-400 hover:bg-slate-800/40 hover:text-white"
+                    ? "bg-emerald-50 text-emerald-900 font-bold border-emerald-200/80 shadow-2xs"
+                    : "text-slate-700 font-medium border-transparent hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
-                <Icon className={`w-5 h-5 ${isActive ? "text-emerald-400" : (tab.id === "results" ? "text-purple-400" : "text-slate-400")}`} />
-                <span className="flex-1 truncate">{tab.label}</span>
-                {tab.badge !== null && (
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                    tab.id === "results"
-                      ? "bg-purple-600 text-white"
-                      : isActive ? "bg-emerald-500 text-white" : "bg-slate-800 text-slate-400 border border-slate-750"
+                <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? "text-emerald-600" : "text-slate-500"}`} />
+                <span className="flex-1 leading-snug whitespace-nowrap">{tab.label}</span>
+                {tab.count !== null && (
+                  <span className={`text-xs font-semibold tabular-nums px-2 py-0.5 rounded-md ${
+                    isActive
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
                   }`}>
-                    {tab.badge}
+                    {tab.count}
                   </span>
                 )}
               </button>
             );
           })}
 
-          <div className="pt-3 border-t border-slate-800/80 space-y-1">
+          <div className="pt-3 mt-2 border-t border-slate-200 space-y-1">
             <button
               type="button"
               onClick={() => {
-                sessionStorage.removeItem("madrasa_active_view");
-                setActiveAppView("landing");
-                window.history.pushState({}, "", window.location.pathname);
+                sessionStorage.setItem("madrasa_active_view", "central_hub");
+                setActiveAppView("central_hub");
+                window.history.pushState({}, "", "?view=hub");
                 setIsSidebarOpen(false);
               }}
-              className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition cursor-pointer"
+              className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-semibold text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
             >
-              <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="flex-1 truncate text-left">{lang === "ml" ? "പ്രധാന ഹോം പോർട്ടൽ" : "Main Home Portal"}</span>
+              <Database className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="flex-1 text-left whitespace-nowrap">{lang === "ml" ? "സെൻട്രൽ ഹബ്" : "Central Hub"}</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 setActiveAppView("result_portal");
                 setIsSidebarOpen(false);
               }}
-              className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold text-sky-400 hover:bg-slate-800 hover:text-sky-300 transition cursor-pointer"
+              className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
             >
-              <BarChart3 className="w-4 h-4 text-sky-400 shrink-0" />
-              <span className="flex-1 truncate text-left">{lang === "ml" ? "രക്ഷിതാക്കളുടെ റിസൾട്ട് ലിങ്ക്" : "Parent Result Portal"}</span>
-              <ExternalLink className="w-3 h-3 text-slate-500 shrink-0" />
+              <BarChart3 className="w-4 h-4 text-slate-500 shrink-0" />
+              <span className="flex-1 text-left whitespace-nowrap">{lang === "ml" ? "രക്ഷിതാക്കളുടെ റിസൾട്ട്" : "Parent Results"}</span>
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsAuthModalOpen(true);
+                setIsSidebarOpen(false);
+              }}
+              className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
+            >
+              <User className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="flex-1 text-left truncate">
+                {currentUser
+                  ? (currentInstitution?.name || (lang === "ml" ? "അക്കൗണ്ട്" : "Account"))
+                  : (lang === "ml" ? "ലോഗിൻ" : "Sign In")}
+              </span>
+            </button>
+
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSidebarOpen(false);
+                  handleSadarLogout();
+                }}
+                className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-semibold text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="flex-1 text-left whitespace-nowrap">{lang === "ml" ? "ലോഗൗട്ട്" : "Sign Out"}</span>
+              </button>
+            )}
+
+            {(isVerifiedSuperAdmin || (currentUser?.email && isAccountsEmail(currentUser.email))) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminQuickActivateData({ key: "", name: "", regNo: "" });
+                  setIsSidebarOpen(false);
+                }}
+                className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-semibold text-amber-800 hover:bg-amber-50 transition cursor-pointer"
+              >
+                <Zap className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="flex-1 text-left whitespace-nowrap">{lang === "ml" ? "ലൈസൻസ് ആക്ടിവേറ്റ്" : "Quick Activate"}</span>
+              </button>
+            )}
+
+            {isVerifiedSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRoleMode(roleMode === "admin" ? "user" : "admin");
+                  setIsSidebarOpen(false);
+                }}
+                className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium text-purple-800 hover:bg-purple-50 transition cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-purple-600 shrink-0" />
+                <span className="flex-1 text-left whitespace-nowrap">
+                  {roleMode === "admin"
+                    ? (lang === "ml" ? "അഡ്മിൻ ക്ലോസ്" : "Exit Admin")
+                    : (lang === "ml" ? "സൂപ്പർ അഡ്മിൻ" : "SuperAdmin")}
+                </span>
+              </button>
+            )}
           </div>
         </nav>
-
-
-        <div className="p-3.5 border-t border-slate-800 space-y-2.5 bg-slate-950/40">
-          {/* LANGUAGE SWITCHER IN SIDEBAR */}
-          <div className="flex items-center justify-between bg-slate-900 p-1 rounded-xl border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setLang("en")}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                lang === "en"
-                  ? "bg-slate-800 text-white shadow-2xs border border-slate-700"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <span>🇬🇧</span>
-              <span>English</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang("ml")}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                lang === "ml"
-                  ? "bg-emerald-600 text-white shadow-2xs"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <span>🇮🇳</span>
-              <span>മലയാളം</span>
-            </button>
-          </div>
-
-          {/* INSTALL APP & SUPPORT / MISSION COMPACT ROW IN SIDEBAR */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setIsSidebarOpen(false);
-                if (deferredInstallPrompt) {
-                  deferredInstallPrompt.prompt();
-                  deferredInstallPrompt.userChoice.then((choiceResult: any) => {
-                    if (choiceResult && choiceResult.outcome === "accepted") {
-                      setIsAppInstalled(true);
-                    }
-                    setDeferredInstallPrompt(null);
-                  });
-                } else {
-                  setIsInstallModalOpen(true);
-                }
-              }}
-              className="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-400 text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border border-slate-800"
-              title={lang === "ml" ? "മൊബൈൽ / കമ്പ്യൂട്ടറിൽ ഇൻസ്റ്റാൾ ചെയ്യുക" : "Install App on Mobile / PC"}
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{lang === "ml" ? "ഇൻസ്റ്റാൾ" : "Install App"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsSidebarOpen(false);
-                setIsFirstTimeMissionConsent(false);
-                setIsMissionModalOpen(true);
-              }}
-              className="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border border-slate-800"
-              title={lang === "ml" ? "സൗജന്യ സേവന ലക്ഷ്യം & നിർദ്ദേശങ്ങൾ" : "Non-Profit Mission & Suggestions"}
-            >
-              <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
-              <span className="truncate">{lang === "ml" ? "നിർദ്ദേശങ്ങൾ" : "Support"}</span>
-            </button>
-          </div>
-
-          {/* SAAS CLOUD PROFILE CARD */}
-          <button
-            onClick={() => {
-              setIsSidebarOpen(false);
-              setIsAuthModalOpen(true);
-            }}
-            className="w-full p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-emerald-500/50 transition text-left cursor-pointer flex items-center gap-2.5"
-          >
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <User className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">
-                {currentUser ? (lang === "ml" ? "ലോഗിൻ ചെയ്ത അക്കൗണ്ട്" : "Connected SaaS Account") : (lang === "ml" ? "ക്ലൗഡ് അക്കൗണ്ട്" : "Cloud Account")}
-              </div>
-              <div className="text-xs font-black text-white truncate">
-                {currentUser ? (currentInstitution?.name || (isVerifiedSuperAdmin ? "Super Admin" : currentUser.email)) : (lang === "ml" ? "ലോഗിൻ / സൈൻ അപ്പ്" : "Sign In / Register")}
-              </div>
-            </div>
-            {currentUser && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse"></span>}
-          </button>
-
-          {/* SUPER ADMIN CONSOLE SHORTCUT IN SIDEBAR */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsSidebarOpen(false);
-              if (isVerifiedSuperAdmin) {
-                setRoleMode(roleMode === "admin" ? "user" : "admin");
-              } else {
-                setRoleMode("admin");
-                setIsAuthModalOpen(true);
-              }
-            }}
-            className="w-full text-left p-2.5 rounded-xl bg-purple-950/60 border border-purple-800/40 hover:border-purple-600/60 transition flex items-center justify-between gap-2.5 cursor-pointer text-purple-200 hover:text-white"
-            title="SuperAdmin Portal"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="text-xs font-bold truncate">
-                {lang === "ml" ? "സൂപ്പർ അഡ്മിൻ ടൂൾ" : "Super Admin Console"}
-              </span>
-            </div>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-900 text-purple-300 border border-purple-700/50">
-              {roleMode === "admin" ? "Exit" : "Open"}
-            </span>
-          </button>
-
-          <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
-            <span className="uppercase tracking-widest text-slate-500">{t("systemStatus")}</span>
-            <div className="flex items-center gap-2">
-              {currentUser && isSyncPending ? (
-                <button
-                  type="button"
-                  onClick={() => syncToCloud(true)}
-                  className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500 text-white font-black text-[9px] cursor-pointer hover:bg-amber-600 animate-pulse"
-                >
-                  <span>⚠️</span>
-                  {lang === "ml" ? "സിങ്ക് ചെയ്യുക" : "Sync Now"}
-                </button>
-              ) : (
-                <span className="text-emerald-400 flex items-center gap-1">
-                  <span className={`w-1.5 h-1.5 rounded-full ${currentUser ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`}></span>
-                  {currentUser ? (lang === "ml" ? "സിങ്ക്ഡ്" : "Synced") : "Local"}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
       </aside>
 
       {/* Backdrop overlay for mobile */}
       {isSidebarOpen && (
         <div
-          className="fixed inset-0 bg-black/60 z-40 md:hidden no-print"
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] z-40 md:hidden no-print"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
 
       {/* MAIN CONTENT CONTAINER */}
-      <main className="flex-1 flex flex-col h-full overflow-hidden">
+      <main className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         
-        {/* TOP HEADER - CLEAN, MODERN & SLEEK */}
-        <header className="h-14 sm:h-16 bg-white border-b border-slate-200 px-3 sm:px-6 md:px-8 flex items-center justify-between shrink-0 no-print gap-2">
+        {/* TOP HEADER - MOBILE-NATIVE STICKY APP BAR */}
+        <header className="sticky top-0 z-30 h-[52px] sm:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 md:px-8 flex items-center justify-between shrink-0 no-print gap-2">
           
-          {/* Left Area: Mobile Menu + Madrasa Brand Badge */}
+          {/* Left Area: Mobile Menu + Unboxed Madrasa Title */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
+              type="button"
               onClick={() => setIsSidebarOpen(true)}
-              className="p-2 -ml-1.5 rounded-xl text-slate-600 hover:bg-slate-100 md:hidden cursor-pointer shrink-0 transition"
+              className="min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 md:hidden cursor-pointer shrink-0 transition"
               title="Open Navigation Menu"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            {/* SLEEK MADRASA TITLE BADGE */}
-            <div className="flex items-center gap-2 bg-emerald-50/90 text-emerald-950 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl border border-emerald-200/80 shadow-2xs max-w-[180px] sm:max-w-xs md:max-w-sm truncate">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-              <div className="min-w-0 truncate">
-                <span className="font-extrabold text-xs sm:text-sm text-emerald-950 block truncate font-display">
-                  {madrasaName || (lang === "ml" ? "മദ്റസ പരീക്ഷാ മാനേജ്മെന്റ്" : "Madrasa Seating Management")}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-bold text-sm sm:text-base text-slate-900 block truncate font-display leading-tight">
+                  {madrasaName || (lang === "ml" ? "മദ്റസ പരീക്ഷാ മാനേജ്മെന്റ്" : "Madrasa Seat Manager")}
                 </span>
-                {madrasaPlace && (
-                  <span className="text-[10px] text-emerald-700 block truncate -mt-0.5 font-medium hidden sm:block">
-                    {madrasaPlace}
-                  </span>
-                )}
+                <span className="hidden xl:inline text-slate-300" aria-hidden="true">/</span>
+                <span className="hidden xl:inline text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                  {activeTab === "portal" && t("headerStep1")}
+                  {activeTab === "students" && t("headerStep2")}
+                  {activeTab === "halls" && t("headerStep3")}
+                  {activeTab === "seating" && t("headerSeating")}
+                  {activeTab === "printing" && t("headerStep5")}
+                  {activeTab === "settings" && (lang === "ml" ? "ക്രമീകരണങ്ങൾ" : "Settings")}
+                  {activeTab === "deliverables" && t("headerDeliverables")}
+                </span>
               </div>
-            </div>
-
-            {/* Desktop Active Tab Title Breadcrumb */}
-            <div className="hidden xl:flex items-center gap-2 text-xs font-bold text-slate-400 font-mono">
-              <span>/</span>
-              <span className="text-slate-700 font-display uppercase tracking-wide">
-                {activeTab === "portal" && t("headerStep1")}
-                {activeTab === "students" && t("headerStep2")}
-                {activeTab === "halls" && t("headerStep3")}
-                {activeTab === "seating" && t("headerSeating")}
-                {activeTab === "printing" && t("headerStep5")}
-                {activeTab === "deliverables" && t("headerDeliverables")}
-              </span>
+              <p className="text-[11px] text-slate-500 truncate leading-tight">
+                {madrasaPlace
+                  ? `${madrasaPlace} · ${lang === "ml" ? "സീറ്റ് മാനേജർ" : "Seat Manager"}`
+                  : lang === "ml"
+                  ? "പരീക്ഷാ സീറ്റിംഗ് & ഹാൾ പ്ലാനർ"
+                  : "Exam Seating & Hall Planner"}
+              </p>
             </div>
           </div>
 
-          {/* Right Area: Minimalist Workspace Context Controls */}
+          {/* Right Area: Clean Conditional Pending Save Only */}
           <div className="flex items-center gap-2 shrink-0">
-            
-            {/* PWA In-App Install Prompt */}
-            <PWAInstallButton />
-
-            {/* Shift switch (if multi-shift enabled) */}
-
-            {shiftsCount > 1 && (
-              <div className="flex items-center gap-1.5 bg-purple-50 border border-purple-200 px-2.5 py-1.5 rounded-xl text-xs font-mono shadow-2xs">
-                <span className="text-purple-800 font-extrabold text-[11px]">{lang === "ml" ? "ഷിഫ്റ്റ്:" : "Shift:"}</span>
-                <select
-                  value={activeShift}
-                  onChange={(e) => setActiveShift(e.target.value)}
-                  className="bg-transparent border-none text-purple-950 font-black focus:ring-0 cursor-pointer text-xs p-0 m-0 outline-none"
-                >
-                  <option value="Shift 1">🌅 {formatShiftLabel("Shift 1", lang)}</option>
-                  <option value="Shift 2">🌇 {formatShiftLabel("Shift 2", lang)}</option>
-                  {shiftsCount >= 3 && <option value="Shift 3">🌃 {formatShiftLabel("Shift 3", lang)}</option>}
-                </select>
-              </div>
-            )}
-
-            {/* Live Cloud Sync Indicator & Two-Way Manual Sync (Mobile & Desktop) */}
-            {currentUser && (
-              <div className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-3xs font-bold shadow-2xs">
-                <span className={isCloudSyncing || isCloudLoading ? "animate-spin inline-block" : ""}>☁️</span>
-                <span className="hidden md:inline">
-                  {isCloudLoading
-                    ? (lang === "ml" ? "ലോഡ് ചെയ്യുന്നു..." : "Loading...")
-                    : isCloudSyncing 
-                    ? (lang === "ml" ? "സേവ് ചെയ്യുന്നു..." : "Saving...") 
-                    : (lang === "ml" ? `സിങ്ക്ഡ് ✓ ${lastCloudSyncTime || ""}` : `Synced ✓ ${lastCloudSyncTime || ""}`)}
-                </span>
-                {/* Pull from Cloud button (Crucial for mobile to fetch laptop work) */}
-                <button
-                  type="button"
-                  onClick={pullFromCloud}
-                  disabled={isCloudSyncing || isCloudLoading}
-                  className="text-[9px] sm:text-[9.5px] bg-white hover:bg-emerald-100 text-emerald-800 px-1.5 sm:px-2 py-0.5 rounded border border-emerald-300 font-extrabold cursor-pointer transition shadow-3xs flex items-center gap-1"
-                  title={lang === "ml" ? "ലാപ്‌ടോപ്പിൽ ചെയ്ത വിവരങ്ങൾ ക്ലൗഡിൽ നിന്ന് ഈ ഫോണിലേക്ക് ഡൗൺലോഡ് ചെയ്യുക" : "Download/Restore latest data from Cloud (from Laptop)"}
-                >
-                  <span>⬇️</span>
-                  <span className="hidden xs:inline">{lang === "ml" ? "ഡൗൺലോഡ്" : "Pull"}</span>
-                </button>
-                {/* Push to Cloud button */}
-                <button
-                  type="button"
-                  onClick={() => syncToCloud(true)}
-                  disabled={isCloudSyncing || isCloudLoading}
-                  className="text-[9px] sm:text-[9.5px] bg-emerald-600 hover:bg-emerald-700 text-white px-1.5 sm:px-2 py-0.5 rounded font-extrabold cursor-pointer transition shadow-3xs flex items-center gap-1"
-                  title={lang === "ml" ? "ഈ ഫോണിൽ ചെയ്ത വിവരങ്ങൾ ലാപ്‌ടോപ്പിലും ലഭിക്കാൻ ഇപ്പോൾ തന്നെ ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക" : "Upload current workspace data to Cloud"}
-                >
-                  <span>⬆️</span>
-                  <span className="hidden xs:inline">{lang === "ml" ? "സേവ്" : "Save"}</span>
-                </button>
-              </div>
-            )}
-
-            {/* SaaS Account Button */}
-            <button
-              onClick={() => setIsAuthModalOpen(true)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border shadow-2xs ${
-                currentUser 
-                  ? "bg-slate-900 border-slate-700 text-white hover:bg-slate-800" 
-                  : "bg-emerald-700 hover:bg-emerald-600 border-emerald-600 text-white"
-              }`}
-              title={currentUser ? (currentInstitution?.name || "My SaaS Profile") : "Institution Login"}
-            >
-              <User className="w-3.5 h-3.5 text-emerald-300" />
-              <span>
-                {currentUser 
-                  ? (currentInstitution?.name ? currentInstitution.name.slice(0, 14) + (currentInstitution.name.length > 14 ? "..." : "") : (lang === "ml" ? "അക്കൗണ്ട്" : "Account")) 
-                  : (lang === "ml" ? "ലോഗിൻ" : "Sign In")}
-              </span>
-              {currentUser && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>}
-            </button>
-
-            {/* Quick Activate License Button for SuperAdmin or Accounts staff */}
-            {(isVerifiedSuperAdmin || (currentUser?.email && isAccountsEmail(currentUser.email))) && (
+            {currentUser && (isSyncPending || offlineSyncQueued || isCloudSyncing) && (
               <button
                 type="button"
-                onClick={() => setAdminQuickActivateData({ key: "", name: "", regNo: "" })}
-                className="px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300 shadow-2xs"
-                title={lang === "ml" ? "മദ്റസ ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യുക (Admin Quick Activate)" : "Quick Activate Madrasa License"}
+                onClick={() => syncToCloud(true)}
+                disabled={isCloudSyncing}
+                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+                title={lang === "ml" ? "മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക" : "Save pending changes to cloud"}
               >
-                <span>⚡</span>
-                <span className="hidden sm:inline">{lang === "ml" ? "ആക്ടിവേറ്റ്" : "Activate"}</span>
+                {isCloudSyncing ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {isCloudSyncing
+                    ? lang === "ml"
+                      ? "സേവ്..."
+                      : "Saving..."
+                    : lang === "ml"
+                    ? "സേവ്"
+                    : "Save"}
+                </span>
               </button>
             )}
-
-            {/* SuperAdmin Access */}
-            <button
-              onClick={() => {
-                if (isVerifiedSuperAdmin) {
-                  setRoleMode(roleMode === "admin" ? "user" : "admin");
-                } else {
-                  setRoleMode("admin");
-                  setIsAuthModalOpen(true);
-                }
-              }}
-              className={`p-2 sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer border ${
-                roleMode === "admin"
-                  ? "bg-purple-900 text-white border-purple-700 shadow-xs"
-                  : "bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200"
-              }`}
-              title={lang === "ml" ? "സൂപ്പർ അഡ്മിൻ കൺട്രോൾ പാനൽ" : "SuperAdmin Control Portal"}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-              <span className="hidden sm:inline">{roleMode === "admin" ? "Exit Admin" : "SuperAdmin"}</span>
-            </button>
-
+            {currentUser && (
+              <button
+                type="button"
+                onClick={handleSadarLogout}
+                className="min-h-[38px] px-3 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                title={lang === "ml" ? "സദർ ഉസ്താദ് ലോഗൗട്ട്" : "Sign Out"}
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{lang === "ml" ? "ലോഗൗട്ട്" : "Sign Out"}</span>
+              </button>
+            )}
           </div>
         </header>
 
         {/* WORKSPACE MAIN BODY */}
-        <div className="flex-1 p-3 sm:p-5 md:p-6 pb-20 md:pb-6 overflow-y-auto bg-[#f8fafc] print:p-0 print:m-0 print:bg-white print:overflow-visible">
+        <div className="flex-1 p-3.5 sm:p-5 md:p-6 pb-24 md:pb-8 overflow-y-auto bg-[#f8fafc] print:p-0 print:m-0 print:bg-white print:overflow-visible">
+          {currentUser && !isCloudInitialLoaded && isCloudLoading && students.length === 0 && (
+            <div className="mb-5 no-print">
+              <PortalLoadingSkeleton variant="workspace" />
+            </div>
+          )}
           
-          {/* 5-STEP GUIDED WORKFLOW PROGRESS PIPELINE - CLEAN & COMPACT */}
-          <div className="mb-5 hidden md:block bg-white border border-slate-200/90 rounded-2xl p-2.5 sm:p-3 shadow-2xs no-print">
+          {/* GUEST MODE LOGIN BANNER (CLEAN ENTERPRISE LIGHT) */}
+          {!currentUser && (
+            <div className="mb-4 px-4 py-3 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                  <User className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-950">
+                    {lang === "ml"
+                      ? "നിങ്ങൾ ഇപ്പോൾ ഗസ്റ്റ് മോഡിലാണ് (Guest Preview)"
+                      : "You are in Guest Preview Mode"}
+                  </p>
+                  <p className="text-[11px] text-amber-800 leading-snug">
+                    {lang === "ml"
+                      ? "വിവരങ്ങൾ ക്ലൗഡിൽ സുരക്ഷിതമായി സേവ് ചെയ്യാനും ഏത് ഫോണിൽ നിന്നും എടുക്കാനും ലോഗിൻ ചെയ്യുക."
+                      : "Sign in to back up your madrasa seating data safely to the cloud across devices."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAuthModalOpen(true)}
+                className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+              >
+                {lang === "ml" ? "ലോഗിൻ ചെയ്യുക" : "Sign In"}
+              </button>
+            </div>
+          )}
+
+          {/* 5-STEP GUIDED WORKFLOW PROGRESS PIPELINE - DESKTOP */}
+          <div className="mb-5 hidden md:block bg-white border border-slate-200/90 rounded-3xl p-2.5 shadow-2xs no-print">
             <div className="grid grid-cols-5 gap-2">
               {[
                 { step: 1, id: "portal", title: t("step1Title"), desc: t("step1Desc"), icon: ClipboardList },
                 { step: 2, id: "students", title: t("step2Title"), desc: t("step2Desc"), icon: Users },
                 { step: 3, id: "halls", title: t("step3Title"), desc: t("step3Desc"), icon: Building2 },
                 { step: 4, id: "seating", title: lang === "ml" ? "സീറ്റിംഗ് മാട്രിക്സ്" : "Seating Matrix", desc: lang === "ml" ? "ആന്റി-ചീറ്റിംഗ് സീറ്റുകൾ" : "Anti-Cheating Allocations", icon: CalendarDays },
-                { step: 5, id: "printing", title: t("step5Title"), desc: t("step5Desc"), icon: Truck },
+                { step: 5, id: "printing", title: t("step5Title"), desc: t("step5Desc"), icon: Printer },
               ].map((s) => {
                 const isActive = activeTab === s.id;
-                const Icon = s.icon;
                 return (
                   <button
                     key={s.id}
+                    type="button"
                     onClick={() => {
                       setActiveTab(s.id as any);
                     }}
-                    className={`flex items-center gap-2.5 p-2 rounded-xl border text-left transition cursor-pointer relative ${
+                    className={`flex items-center gap-2.5 p-2.5 rounded-2xl border text-left transition cursor-pointer ${
                       isActive
-                        ? "bg-emerald-50 border-emerald-500/80 text-emerald-950 shadow-xs ring-2 ring-emerald-500/20"
-                        : "bg-slate-50/60 border-slate-200/80 text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                        ? "bg-emerald-50 border-emerald-500/80 text-emerald-950 shadow-2xs ring-2 ring-emerald-500/15"
+                        : "bg-slate-50/70 border-slate-200/80 text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
                     }`}
                   >
-                    <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${
+                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-extrabold text-xs tabular-nums shrink-0 ${
                       isActive ? "bg-emerald-600 text-white shadow-2xs" : "bg-slate-200 text-slate-700"
                     }`}>
                       {s.step}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className={`text-xs font-extrabold truncate ${isActive ? "text-emerald-950 font-display" : "text-slate-800"}`}>
+                      <p className={`text-xs font-bold truncate ${isActive ? "text-emerald-950 font-display" : "text-slate-800"}`}>
                         {s.title}
                       </p>
-                      <p className={`text-[10px] font-medium truncate ${isActive ? "text-emerald-700" : "text-slate-400"}`}>
+                      <p className={`text-[10px] font-medium truncate ${isActive ? "text-emerald-700" : "text-slate-500"}`}>
                         {s.desc}
                       </p>
                     </div>
@@ -6879,2938 +9007,184 @@ export default function App() {
             </div>
           </div>
 
-          {/* MOBILE APP 5-STEP QUICK NAVIGATOR PILLS (Visible on mobile screens) */}
-          <div className="mb-3.5 md:hidden no-print">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 scrollbar-none no-scrollbar">
-              {[
-                { step: 1, id: "portal", title: lang === "ml" ? "1. പ്രൊഫൈൽ & ഷിഫ്റ്റ്" : "1. Profile", icon: ClipboardList },
-                { step: 2, id: "students", title: lang === "ml" ? `2. കുട്ടികൾ (${students.length})` : `2. Students (${students.length})`, icon: Users },
-                { step: 3, id: "halls", title: lang === "ml" ? `3. ഹാൾ (${halls.length})` : `3. Halls (${halls.length})`, icon: Building2 },
-                { step: 4, id: "seating", title: lang === "ml" ? "4. സീറ്റിംഗ്" : "4. Seating", icon: CalendarDays },
-                { step: 5, id: "printing", title: lang === "ml" ? "5. പ്രിന്റ്" : "5. Print", icon: Truck },
-              ].map((s) => {
-                const isActive = activeTab === s.id;
-                const Icon = s.icon;
-                return (
-                  <button
-                    key={s.id}
-                    onClick={() => {
-                      setActiveTab(s.id as any);
-                    }}
-                    className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      isActive
-                        ? "bg-emerald-600 text-white shadow-xs"
-                        : "bg-white text-slate-600 border border-slate-200/90 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Icon className={`w-3.5 h-3.5 ${isActive ? "text-white" : "text-slate-400"}`} />
-                    <span>{s.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+
 
           <AnimatePresence mode="wait">
           
-          {/* TAB 1: STUDENT DIRECTORY */}
+          {/* TAB 1: STUDENT DIRECTORY (STEP 2) */}
           {activeTab === "students" && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="grid grid-cols-1 lg:grid-cols-12 gap-6"
             >
-              
-              {/* Stat Banners */}
-              <div className="lg:col-span-12 grid grid-cols-2 md:grid-cols-5 gap-4">
-                {[
-                  { label: t("totalStudents"), value: totalStudents, color: "border-slate-200 bg-white text-slate-800" },
-                  { label: t("boysEnrolled"), value: boysCount, color: "border-blue-100 bg-blue-50/40 text-blue-900" },
-                  { label: t("girlsEnrolled"), value: girlsCount, color: "border-pink-100 bg-pink-50/40 text-pink-900" },
-                  ...(shiftsCount === 1
-                    ? [{ label: t("examShiftMode"), value: formatShiftLabel("Shift 1", lang), color: "border-emerald-100 bg-emerald-50/40 text-emerald-900" }]
-                    : [
-                        { label: t("shift1Students"), value: shift1Count, color: "border-amber-100 bg-amber-50/40 text-amber-900" },
-                        { label: t("shift2Students"), value: shift2Count, color: "border-purple-100 bg-purple-50/40 text-purple-900" },
-                        ...(shiftsCount >= 3 ? [{ label: lang === "ml" ? "ഷിഫ്റ്റ് 3 കുട്ടികൾ" : "Shift 3 Students", value: shift3Count, color: "border-teal-100 bg-teal-50/40 text-teal-900" }] : [])
-                      ])
-                ].map((stat, i) => (
-                  <div key={i} className={`p-4 rounded-xl border shadow-xs ${stat.color}`}>
-                    <p className="text-2xs font-bold tracking-wider uppercase opacity-75">{stat.label}</p>
-                    <p className="text-2xl font-display font-extrabold mt-1">{stat.value}</p>
-                  </div>
-                ))}
-              </div>
-
-              {/* MODE SELECTION BANNER / PROMPT */}
-              <div className="lg:col-span-12 bg-white rounded-2xl border-2 border-emerald-500/80 p-4 sm:p-5 shadow-sm">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                      <h3 className="font-extrabold text-sm sm:text-base text-slate-900 font-display">
-                        {lang === "ml" ? "വിദ്യാർത്ഥികളെ ചേർക്കുന്ന രീതി തിരഞ്ഞെടുക്കുക (Choose How You Want to Add Students)" : "Choose How You Want to Add Students"}
-                      </h3>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      {studentEntryMode === "count"
-                        ? lang === "ml"
-                          ? "കുട്ടികളുടെ പേര് ടൈപ്പ് ചെയ്യാതെ ഓരോ ക്ലാസിലെയും ആൺ/പെൺ എണ്ണം മാത്രം നൽകി റോൾ നമ്പർ വഴി 30 സെക്കൻഡിൽ സീറ്റിംഗ് തയ്യാറാക്കാം."
-                          : "No need to type student names! Just enter boys & girls counts per class to instantly generate roll numbers and seating."
-                        : studentEntryMode === "name"
-                        ? lang === "ml"
-                          ? "ഓരോ ക്ലാസ്സിലെയും കുട്ടികളുടെ പേരുകൾ വരിവരിയായി ടൈപ്പ് ചെയ്തോ കോപ്പി-പേസ്റ്റ് ചെയ്തോ ഹാൾ ടിക്കറ്റിനും ഫലപ്രഖ്യാപനത്തിനുമായി ചേർക്കാം."
-                          : "Type or paste student names class-by-class for full Hall Tickets, Desk Labels, and Exam Result publishing."
-                        : lang === "ml"
-                        ? "സമസ്ത പോർട്ടലിൽ നിന്നുള്ള CSV ഫയൽ അപ്‌ലോഡ് ചെയ്ത് കുട്ടികളുടെ പേര്, അഡ്മിഷൻ നമ്പർ, ക്ലാസ്, ജനനത്തീയതി, ആധാർ എന്നിവ ഒറ്റ ക്ലിക്കിൽ ചേർക്കാം."
-                        : "Upload your Samastha Portal CSV file to automatically import student names, admission numbers, classes, DOB, and Aadhaar in one click."}
-                    </p>
-                  </div>
-
-                  {/* Unified 3-Mode Switcher Tabs */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentEntryMode("count");
-                        try { localStorage.setItem("madrasa_student_entry_mode", "count"); } catch {}
-                      }}
-                      className={`px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                        studentEntryMode === "count"
-                          ? "bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300"
-                          : "text-slate-700 hover:text-slate-900 hover:bg-white/80"
-                      }`}
-                    >
-                      <Zap className={`w-3.5 h-3.5 shrink-0 ${studentEntryMode === "count" ? "text-amber-300" : "text-amber-500"}`} />
-                      <span>{lang === "ml" ? "1. റോൾ നമ്പർ / കൗണ്ട്" : "1. Quick Count & Roll No"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentEntryMode("name");
-                        try { localStorage.setItem("madrasa_student_entry_mode", "name"); } catch {}
-                      }}
-                      className={`px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                        studentEntryMode === "name"
-                          ? "bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300"
-                          : "text-slate-700 hover:text-slate-900 hover:bg-white/80"
-                      }`}
-                    >
-                      <FileText className={`w-3.5 h-3.5 shrink-0 ${studentEntryMode === "name" ? "text-emerald-100" : "text-emerald-600"}`} />
-                      <span>{lang === "ml" ? "2. പേരുകൾ ടൈപ്പ് ചെയ്യുക" : "2. Full Names & Details"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentEntryMode("csv");
-                        try { localStorage.setItem("madrasa_student_entry_mode", "csv"); } catch {}
-                        setIsSamasthaModalOpen(true);
-                      }}
-                      className={`px-3 sm:px-3.5 py-2.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                        studentEntryMode === "csv"
-                          ? "bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300"
-                          : "text-slate-700 hover:text-slate-900 hover:bg-white/80"
-                      }`}
-                      title={lang === "ml" ? "സമസ്ത പോർട്ടലിലെ CSV ഫയൽ അപ്‌ലോഡ് ചെയ്ത് കുട്ടികളുടെ വിവരങ്ങൾ തനിയെ ഇമ്പോർട്ട് ചെയ്യുക" : "Import Students from Samastha Portal CSV"}
-                    >
-                      <FileSpreadsheet className={`w-3.5 h-3.5 shrink-0 ${studentEntryMode === "csv" ? "text-amber-300" : "text-teal-600"}`} />
-                      <span>{lang === "ml" ? "3. സമസ്ത CSV" : "3. Samastha CSV"}</span>
-                      <span className="text-[9px] bg-amber-400 text-slate-950 font-black px-1.5 py-0.5 rounded-full uppercase">
-                        {lang === "ml" ? "സ്മാർട്ട്" : "Smart"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Success Notification for Count Generation */}
-              {countGenSuccessMsg && (
-                <div className="lg:col-span-12 p-3.5 bg-emerald-50 border-2 border-emerald-400 rounded-xl text-emerald-950 text-xs font-extrabold flex items-center gap-2.5 shadow-sm animate-fadeIn">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                  <span className="flex-1">{countGenSuccessMsg}</span>
-                  <button
-                    onClick={() => {
-                      setActiveTab("seating");
-                      triggerAllocation();
-                    }}
-                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-2xs font-bold transition cursor-pointer shadow-xs"
-                  >
-                    {lang === "ml" ? "സീറ്റിംഗ് കാണുക ➔" : "View Seating ➔"}
-                  </button>
-                </div>
-              )}
-
-              {/* Class & Division-Wise Student Verification Register Print Banner */}
-              <div className="lg:col-span-12 p-4 rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-900 text-white border-2 border-emerald-500/80 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl shrink-0 shadow-md">
-                    📑
-                  </div>
-                  <div>
-                    <h4 className="font-display font-black text-white text-sm sm:text-base flex items-center gap-2">
-                      <span>{lang === "ml" ? "ക്ലാസ് & ഡിവിഷൻ വെരിഫിക്കേഷൻ രജിസ്റ്റർ" : "Class & Division-Wise Student Verification Register"}</span>
-                      <span className="text-[10px] bg-emerald-500/40 text-emerald-200 border border-emerald-400/50 px-2 py-0.5 rounded font-mono uppercase">
-                        {lang === "ml" ? "ഡാറ്റ വെരിഫിക്കേഷൻ" : "Data Verification"}
-                      </span>
-                    </h4>
-                    <p className="text-xs text-emerald-200 mt-0.5">
-                      {lang === "ml"
-                        ? "സീറ്റിംഗ് ക്രമീകരിക്കുന്നതിന് മുൻപ് കുട്ടികളുടെ ക്ലാസ്, ആൺ/പെൺ (Boy/Girl), റോൾ നമ്പർ എന്നിവ തെറ്റാതെ ക്ലാസ് അധ്യാപകർ പരിശോധിച്ച് ഒപ്പിടാനുള്ള രജിസ്റ്റർ പ്രിന്റ് ചെയ്യാം."
-                        : "Print class-wise student verification sheets for class teachers to check names, gender, roll numbers & sign off before seat allocation."}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPrintTargets(["studentVerification"]);
-                    setPrintTarget("studentVerification");
-                    setActiveTab("printing");
-                    showToast(
-                      lang === "ml"
-                        ? "📑 ക്ലാസ് വെരിഫിക്കേഷൻ രജിസ്റ്റർ പ്രിന്റ് ലേഔട്ടിലേക്ക് മാറ്റി."
-                        : "Switched to Student Verification Register print view.",
-                      "success"
-                    );
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer shrink-0 transition"
-                >
-                  <Printer className="w-4 h-4 text-white" />
-                  <span>{lang === "ml" ? "വെരിഫിക്കേഷൻ രജിസ്റ്റർ പ്രിന്റ് ചെയ്യുക" : "Print Verification Register"}</span>
-                </button>
-              </div>
-
-              {/* CONDITIONAL RENDERING BASED ON SELECTED MODE */}
-              {studentEntryMode === "count" ? (
-                /* OPTION 1: QUICK MULTI-DIVISION CLASS STRENGTH & ROLL NUMBER GENERATOR */
-                <div className="lg:col-span-4 flex flex-col gap-4">
-                  <div className="bg-white rounded-2xl border-2 border-emerald-500/80 shadow-md overflow-hidden text-xs">
-                    
-                    {/* Collapsible Header with Toggle */}
-                    <div 
-                      onClick={() => setIsStrengthPanelExpanded(!isStrengthPanelExpanded)}
-                      className="bg-gradient-to-r from-emerald-700 via-teal-800 to-emerald-900 p-4 text-white cursor-pointer select-none flex items-center justify-between transition hover:opacity-95"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                          <Zap className="w-4 h-4 text-amber-300 animate-pulse" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-extrabold text-sm font-display tracking-tight text-white">
-                              {lang === "ml" ? "ക്ലാസ് & ഡിവിഷൻ കൗണ്ട് നൽകുക" : "Class Strength & Roll Generator"}
-                            </h3>
-                            <span className="bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full text-[9px] font-black tracking-wide uppercase">
-                              {lang === "ml" ? "റോൾ 1 മുതൽ" : "From Roll 1"}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-emerald-100 mt-0.5">
-                            {lang === "ml"
-                              ? isStrengthPanelExpanded ? "കുട്ടികളുടെ എണ്ണം നൽകി താഴെയുള്ള ബട്ടൺ അമർത്തുക" : "വിവരങ്ങൾ സേവ് ചെയ്തു. മാറ്റം വരുത്താൻ ഇവിടെ ക്ലിക്ക് ചെയ്യുക"
-                              : isStrengthPanelExpanded ? "Enter class counts and click the green action button below" : "Generated & synced. Click here to re-open and adjust counts"}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-bold bg-white/15 px-2.5 py-1 rounded-lg text-emerald-100 border border-white/20">
-                          {isStrengthPanelExpanded ? (lang === "ml" ? "ചുരുക്കുക ▲" : "Minimize ▲") : (lang === "ml" ? "തുറക്കുക ▼" : "Expand ▼")}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Collapsible Content Body */}
-                    {isStrengthPanelExpanded ? (
-                      <div className="p-4 space-y-4 bg-white animate-in fade-in duration-200">
-                        {/* Clear Step Instruction Box */}
-                        <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl flex items-center gap-2.5">
-                          <div className="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
-                            i
-                          </div>
-                          <div className="text-[11px] text-emerald-950 font-medium">
-                            {lang === "ml" 
-                              ? "ഓരോ ക്ലാസിലെയും ആൺ/പെൺ കുട്ടികളുടെ എണ്ണം നൽകി താഴെ ജനറേറ്റ് ചെയ്യുക." 
-                              : "Enter boys/girls count per class below and click Generate."}
-                          </div>
-                        </div>
-
-                        {/* Roll Number Format Pattern Selection */}
-                        <div>
-                          <label className="block text-slate-700 font-extrabold text-xs mb-1.5">
-                            {lang === "ml" ? "റോൾ നമ്പർ രീതി തെരഞ്ഞെടുക്കുക:" : "Roll Number Numbering Pattern:"}
-                          </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            {[
-                              {
-                                id: "classPrefixed",
-                                label: "5A-B01, 5A-G01",
-                                desc: lang === "ml" ? "ക്ലാസും ഡിവിഷനും വ്യക്തമാക്കുന്ന കോഡ് (Default)" : "Class & Division prefix with Roll No (Default)"
-                              },
-                              {
-                                id: "numeric",
-                                label: "1, 2, 3...",
-                                desc: lang === "ml" ? "ആൺകുട്ടികൾക്കും പെൺകുട്ടികൾക്കും വെവ്വേറെ 1 മുതൽ" : "Starts 1 to N for Boys, 1 to M for Girls"
-                              }
-                            ].map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => handleSetRollPatternMode(opt.id as any)}
-                                className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                                  rollPatternMode === opt.id
-                                    ? "bg-emerald-50 border-emerald-600 text-emerald-950 font-black ring-1 ring-emerald-500 shadow-3xs"
-                                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 font-bold"
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="text-xs font-mono font-black text-emerald-900">{opt.label}</span>
-                                  {opt.id === "classPrefixed" && (
-                                    <span className="text-[9px] bg-emerald-600 text-white font-black px-1.5 py-0.5 rounded-sm">DEFAULT</span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">{opt.desc}</div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Class & Division Count Cards (Class 1 to 12) */}
-                        <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1 custom-scrollbar">
-                          {DEFAULT_CLASSES.map((cl, idx) => {
-                            const divs = classDivisionsMap[cl] || [{ id: `c${idx + 1}-A`, division: "A", boys: 0, girls: 0 }];
-                            const classTotalBoys = divs.reduce((acc, d) => acc + (Number(d.boys) || 0), 0);
-                            const classTotalGirls = divs.reduce((acc, d) => acc + (Number(d.girls) || 0), 0);
-                            const classGrandTotal = classTotalBoys + classTotalGirls;
-                            const shift = shiftsMode === "single" ? "Shift 1" : (classShiftMap[cl] || "Shift 1");
-                            const existingInDirectory = students.filter(s => s.classLevel === cl).length;
-
-                            return (
-                              <div
-                                key={cl}
-                                className={`p-3 rounded-2xl border transition ${
-                                  classGrandTotal > 0 || existingInDirectory > 0 ? "bg-white border-slate-300 shadow-2xs" : "bg-slate-50/50 border-slate-200 opacity-80"
-                                }`}
-                              >
-                                {/* Class Header */}
-                                <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-100">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-extrabold text-slate-900 text-xs sm:text-sm font-display">
-                                      {formatClassLabel(cl, lang)}
-                                    </span>
-                                    {shiftsCount > 1 && (
-                                      <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${
-                                        shift === "Shift 1" ? "bg-amber-100 text-amber-900" : (shift === "Shift 3" ? "bg-teal-100 text-teal-900" : "bg-purple-100 text-purple-900")
-                                      }`}>
-                                        {formatShiftLabel(shift, lang)}
-                                      </span>
-                                    )}
-                                    <span className="text-[10px] text-slate-500 font-semibold">
-                                      ({divs.length} {lang === "ml" ? "ഡിവിഷൻ" : "Divs"})
-                                    </span>
-                                    {existingInDirectory > 0 && (
-                                      <span className="text-[9px] px-1.5 py-0.2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded font-mono font-bold">
-                                        {lang === "ml" ? `ലിസ്റ്റിൽ: ${existingInDirectory}` : `Enrolled: ${existingInDirectory}`}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-black text-2xs text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
-                                      {lang === "ml" ? `ഫോമിൽ: ${classGrandTotal}` : `In Form: ${classGrandTotal}`}
-                                    </span>
-                                    {/* Add Division to this class button */}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const nextDivLetters = ["A", "B", "C", "D", "E", "F"];
-                                        const currentLetters = divs.map((d) => d.division);
-                                        const nextLetter = nextDivLetters.find((l) => !currentLetters.includes(l)) || `Div-${divs.length + 1}`;
-                                        const updatedDivs = [
-                                          ...divs,
-                                          {
-                                            id: `c${idx + 1}-${nextLetter}-${Date.now()}`,
-                                            division: nextLetter,
-                                            boys: 0,
-                                            girls: 0
-                                          }
-                                        ];
-                                        setClassDivisionsMap((prev) => ({
-                                          ...prev,
-                                          [cl]: updatedDivs
-                                        }));
-                                      }}
-                                      className="px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-md text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition shadow-3xs"
-                                      title="Add another division (e.g. Div B, Div C)"
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                      <span>{lang === "ml" ? "+ ഡിവിഷൻ" : "+ Div"}</span>
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Division Rows */}
-                                <div className="space-y-2">
-                                  {divs.map((dConfig, dIdx) => {
-                                    const divTotal = (Number(dConfig.boys) || 0) + (Number(dConfig.girls) || 0);
-                                    const divEnrolled = students.filter(s => s.classLevel === cl && (s.division || "A") === dConfig.division).length;
-
-                                    return (
-                                      <div
-                                        key={dConfig.id || dIdx}
-                                        className="p-2 bg-slate-50/80 rounded-xl border border-slate-200/80 flex flex-col gap-1.5"
-                                      >
-                                        <div className="flex items-center justify-between">
-                                          <div className="flex items-center gap-1.5">
-                                            <span className="font-mono font-extrabold text-2xs bg-slate-800 text-white px-2 py-0.5 rounded">
-                                              {lang === "ml" ? `ഡിവിഷൻ ${dConfig.division}` : `Division ${dConfig.division}`}
-                                            </span>
-                                            <span className="text-[10px] text-slate-500 font-medium">
-                                              ({divTotal} {lang === "ml" ? "കുട്ടികൾ" : "students"})
-                                            </span>
-                                            {divEnrolled > 0 && (
-                                              <span className="text-[9px] text-emerald-700 font-mono font-bold">
-                                                • {lang === "ml" ? `നിലവിൽ ${divEnrolled} പേർ` : `${divEnrolled} saved`}
-                                              </span>
-                                            )}
-                                          </div>
-
-                                          {/* Remove Division if more than 1 division */}
-                                          {divs.length > 1 && (
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const updatedDivs = divs.filter((_, i) => i !== dIdx);
-                                                setClassDivisionsMap((prev) => ({
-                                                  ...prev,
-                                                  [cl]: updatedDivs
-                                                }));
-                                              }}
-                                              className="text-red-500 hover:text-red-700 text-2xs font-bold hover:bg-red-50 px-1.5 py-0.5 rounded cursor-pointer transition"
-                                              title="Delete this division"
-                                            >
-                                              ✕ {lang === "ml" ? "ഒഴിവാക്കുക" : "Remove"}
-                                            </button>
-                                          )}
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-2 items-center">
-                                          {/* Boys Count */}
-                                          <div>
-                                            <div className="flex items-center justify-between mb-0.5">
-                                              <label className="block text-[10px] font-black text-blue-900">
-                                                👦 {lang === "ml" ? "ആൺകുട്ടികൾ" : "Boys"}
-                                              </label>
-                                              <span className="text-[9px] text-blue-600 font-mono">
-                                                (Roll 1-{Number(dConfig.boys) || 0})
-                                              </span>
-                                            </div>
-                                            <input
-                                              type="number"
-                                              min="0"
-                                              max="150"
-                                              value={dConfig.boys === 0 || dConfig.boys === undefined || dConfig.boys === null ? "" : dConfig.boys}
-                                              placeholder="0"
-                                              onChange={(e) => {
-                                                const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                                                const updatedDivs = divs.map((d, i) =>
-                                                  i === dIdx ? { ...d, boys: val } : d
-                                                );
-                                                setClassDivisionsMap((prev) => ({
-                                                  ...prev,
-                                                  [cl]: updatedDivs
-                                                }));
-                                              }}
-                                              className="w-full p-1.5 border border-blue-200 focus:border-blue-500 rounded-lg bg-blue-50/50 font-black text-blue-950 text-xs text-center outline-none"
-                                            />
-                                          </div>
-
-                                          {/* Girls Count */}
-                                          <div>
-                                            <div className="flex items-center justify-between mb-0.5">
-                                              <label className="block text-[10px] font-black text-pink-900">
-                                                👧 {lang === "ml" ? "പെൺകുട്ടികൾ" : "Girls"}
-                                              </label>
-                                              <span className="text-[9px] text-pink-600 font-mono">
-                                                (Roll 1-{Number(dConfig.girls) || 0})
-                                              </span>
-                                            </div>
-                                            <input
-                                              type="number"
-                                              min="0"
-                                              max="150"
-                                              value={dConfig.girls === 0 || dConfig.girls === undefined || dConfig.girls === null ? "" : dConfig.girls}
-                                              placeholder="0"
-                                              onChange={(e) => {
-                                                const val = Math.max(0, parseInt(e.target.value, 10) || 0);
-                                                const updatedDivs = divs.map((d, i) =>
-                                                  i === dIdx ? { ...d, girls: val } : d
-                                                );
-                                                setClassDivisionsMap((prev) => ({
-                                                  ...prev,
-                                                  [cl]: updatedDivs
-                                                }));
-                                              }}
-                                              className="w-full p-1.5 border border-pink-200 focus:border-pink-500 rounded-lg bg-pink-50/50 font-black text-pink-950 text-xs text-center outline-none"
-                                            />
-                                          </div>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {/* Calculated Summary Box */}
-                        {(() => {
-                          let totalB = 0;
-                          let totalG = 0;
-                          let totalDivCount = 0;
-
-                          Object.values(classDivisionsMap).forEach((divs) => {
-                            if (Array.isArray(divs)) {
-                              totalDivCount += divs.length;
-                              divs.forEach((d) => {
-                                totalB += Number(d.boys) || 0;
-                                totalG += Number(d.girls) || 0;
-                              });
-                            }
-                          });
-
-                          return (
-                            <div className="p-3 bg-slate-900 text-white rounded-xl flex items-center justify-between shadow-xs">
-                              <div>
-                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                                  {lang === "ml" ? `ആകെ ${totalDivCount} ഡിവിഷനുകൾ` : `Total ${totalDivCount} Divisions`}
-                                </p>
-                                <p className="text-base font-display font-extrabold text-white">
-                                  {totalB + totalG} {lang === "ml" ? "വിദ്യാർത്ഥികൾ" : "Students"}
-                                </p>
-                              </div>
-                              <div className="flex flex-col gap-0.5 text-2xs font-bold text-right">
-                                <span className="text-blue-300">👦 {totalB} {lang === "ml" ? "ആൺകുട്ടികൾ" : "Boys"}</span>
-                                <span className="text-pink-300">👧 {totalG} {lang === "ml" ? "പെൺകുട്ടികൾ" : "Girls"}</span>
-                              </div>
-                            </div>
-                          );
-                        })()}
-
-                        {/* Primary & Contextual Action Buttons */}
-                        <div className="pt-2 space-y-2">
-                          {students.length > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => handleGenerateFromCounts({ rollPattern: rollPatternMode, replaceExisting: true })}
-                              className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-2xl font-black text-sm transition flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-700/25 cursor-pointer active:scale-98 border border-emerald-400/40"
-                            >
-                              <RefreshCw className="w-5 h-5 text-emerald-100 animate-spin-once" />
-                              <span>
-                                {lang === "ml"
-                                  ? "🔄 വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്യുക (Update Students & Seating)"
-                                  : "🔄 Update Students & Seating Plan"}
-                              </span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleGenerateFromCounts({ rollPattern: rollPatternMode, replaceExisting: true })}
-                              className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-2xl font-black text-sm transition flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-700/25 cursor-pointer active:scale-98 border border-emerald-400/40"
-                            >
-                              <Zap className="w-5 h-5 text-amber-300 animate-bounce" />
-                              <span>
-                                {lang === "ml"
-                                  ? "⚡ റോൾ നമ്പറുകൾ തയ്യാറാക്കി സീറ്റിംഗ് ഒരുക്കുക (Generate All)"
-                                  : "⚡ Generate Roll Numbers & Build Seating"}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      /* Minimized Preview State */
-                      <div className="p-3 bg-emerald-50/60 border-t border-emerald-100 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                          <span className="text-2xs font-bold text-emerald-950">
-                            {lang === "ml" ? "റോൾ നമ്പറുകൾ സീറ്റിംഗുമായി ബന്ധിപ്പിച്ചു" : "Roll Numbers Generated & Linked to Seating"}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setIsStrengthPanelExpanded(true)}
-                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition cursor-pointer shadow-3xs"
-                        >
-                          {lang === "ml" ? "എഡിറ്റ് ചെയ്യാൻ തുറക്കുക ✏️" : "Edit Counts ✏️"}
-                        </button>
-                      </div>
-                    )}
-
-                  </div>
-                </div>
-              ) : studentEntryMode === "name" ? (
-                /* OPTION 2: DETAILED FULL NAMES & HALL TICKET MODE (Left Column) */
-                <div className="lg:col-span-4 flex flex-col gap-4">
-
-                  {/* PRIMARY FAST CLASS-WISE STUDENT BATCH ENTRY */}
-                  <div className="bg-white rounded-2xl border-2 border-emerald-500/80 shadow-md overflow-hidden text-xs">
-                    <div className="bg-gradient-to-r from-emerald-700 to-teal-800 p-4 text-white">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Users className="w-4 h-4 text-emerald-300" />
-                          <h3 className="font-extrabold text-sm font-display tracking-tight text-white">
-                            {t("fastBatchEntryTitle")}
-                          </h3>
-                        </div>
-                        <span className="bg-emerald-500/40 text-emerald-100 px-2 py-0.5 rounded text-[10px] font-bold">
-                          {lang === "ml" ? "പേരുകൾ നൽകാം" : "Names List"}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-emerald-100 mt-1">
-                        {t("fastBatchEntrySubtitle")}
-                      </p>
-                    </div>
-
-                    <div className="p-4 space-y-3.5 bg-white">
-                      <form onSubmit={handleSaveBatchStudents} className="space-y-3">
-                        {/* Class Selection */}
-                        <div>
-                          <label className="block text-slate-700 font-extrabold text-xs mb-1">
-                            {t("selectClass")} *
-                          </label>
-                          <select
-                            value={batchClass}
-                            onChange={(e) => {
-                              const newClass = e.target.value;
-                              setBatchClass(newClass);
-                              const divs = classDivisionsMap[newClass] || [];
-                              if (divs.length > 0) {
-                                if (!divs.some((d) => d.division === batchDivision)) {
-                                  setBatchDivision(divs[0].division);
-                                }
-                              } else {
-                                setBatchDivision("A");
-                              }
-                            }}
-                            className="w-full p-2.5 border-2 border-slate-300 focus:border-emerald-600 rounded-xl bg-slate-50 font-black text-slate-900 text-sm outline-none"
-                          >
-                            {DEFAULT_CLASSES.map((cl) => (
-                              <option key={cl} value={cl}>{formatClassLabel(cl, lang)}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Gender Selector: High contrast toggle buttons */}
-                        <div>
-                          <label className="block text-slate-700 font-extrabold text-xs mb-1">
-                            {t("gender")} *
-                          </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setBatchGender("Male")}
-                              className={`p-2.5 rounded-xl border-2 font-black text-xs flex items-center justify-center gap-2 transition cursor-pointer ${
-                                batchGender === "Male"
-                                  ? "bg-blue-600 border-blue-700 text-white shadow-sm ring-2 ring-blue-300"
-                                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                              }`}
-                            >
-                              <span>👦</span>
-                              <span>{t("boys")}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => setBatchGender("Female")}
-                              className={`p-2.5 rounded-xl border-2 font-black text-xs flex items-center justify-center gap-2 transition cursor-pointer ${
-                                batchGender === "Female"
-                                  ? "bg-pink-600 border-pink-700 text-white shadow-sm ring-2 ring-pink-300"
-                                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                              }`}
-                            >
-                              <span>👧</span>
-                              <span>{t("girls")}</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Dynamic Division Selector for batchClass */}
-                        <div>
-                          <div className="flex items-center justify-between mb-1.5">
-                            <label className="block text-slate-700 font-extrabold text-xs">
-                              {t("division")} *
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const activeDivs = classDivisionsMap[batchClass] && classDivisionsMap[batchClass].length > 0
-                                  ? classDivisionsMap[batchClass]
-                                  : [{ id: `c-${batchClass}-A`, division: "A", boys: 0, girls: 0 }];
-                                const nextDivLetters = ["A", "B", "C", "D", "E", "F", "G", "H"];
-                                const currentLetters = activeDivs.map((d) => d.division);
-                                const nextLetter = nextDivLetters.find((l) => !currentLetters.includes(l)) || `Div-${activeDivs.length + 1}`;
-                                const newDivObj = {
-                                  id: `c-${batchClass}-${nextLetter}-${Date.now()}`,
-                                  division: nextLetter,
-                                  boys: 0,
-                                  girls: 0,
-                                };
-                                const updated = {
-                                  ...classDivisionsMap,
-                                  [batchClass]: [...activeDivs, newDivObj],
-                                };
-                                setClassDivisionsMap(updated);
-                                setBatchDivision(nextLetter);
-                                showToast(
-                                  lang === "ml"
-                                    ? `${formatClassLabel(batchClass, lang)}-ലേക്ക് ഡിവിഷൻ ${nextLetter} ചേർത്തു.`
-                                    : `Added Division ${nextLetter} to ${batchClass}.`,
-                                  "success"
-                                );
-                              }}
-                              className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-2xs font-extrabold flex items-center gap-1 cursor-pointer transition shadow-3xs"
-                              title={lang === "ml" ? "ഈ ക്ലാസ്സിൽ പുതിയ ഡിവിഷൻ ചേർക്കുക" : "Add another division to this class"}
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>{lang === "ml" ? "+ ഡിവിഷൻ ചേർക്കുക" : "+ Add Division"}</span>
-                            </button>
-                          </div>
-
-                          {(() => {
-                            const activeDivs = (classDivisionsMap[batchClass] && classDivisionsMap[batchClass].length > 0)
-                              ? classDivisionsMap[batchClass]
-                              : [{ id: `c-${batchClass}-A`, division: "A", boys: 0, girls: 0 }];
-                            
-                            return (
-                              <div className="flex flex-wrap gap-2 items-center">
-                                {activeDivs.map((dConfig, dIdx) => {
-                                  const d = dConfig.division;
-                                  const isSelected = batchDivision === d;
-                                  const countInDiv = students.filter(
-                                    (s) => s.classLevel === batchClass && (s.division || "A") === d
-                                  ).length;
-
-                                  return (
-                                    <div key={`${dConfig.id || d}-${dIdx}`} className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setBatchDivision(d)}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                          isSelected
-                                            ? "bg-slate-900 text-white shadow-xs"
-                                            : "bg-white text-slate-700 hover:bg-slate-100"
-                                        }`}
-                                      >
-                                        <span>{lang === "ml" ? `ഡിവിഷൻ ${d}` : `Div ${d}`}</span>
-                                        {countInDiv > 0 && (
-                                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-                                            isSelected ? "bg-slate-800 text-emerald-300" : "bg-emerald-100 text-emerald-800"
-                                          }`}>
-                                            {countInDiv}
-                                          </span>
-                                        )}
-                                      </button>
-                                      {activeDivs.length > 1 && (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (countInDiv > 0) {
-                                              if (!window.confirm(
-                                                lang === "ml"
-                                                  ? `${batchClass} ഡിവിഷൻ ${d}-ൽ ${countInDiv} വിദ്യാർത്ഥികൾ നിലവിലുണ്ട്. ഈ ഡിവിഷൻ ഒഴിവാക്കണോ?`
-                                                  : `Division ${d} has ${countInDiv} students. Are you sure you want to remove this division?`
-                                              )) {
-                                                return;
-                                              }
-                                            }
-                                            const updatedList = activeDivs.filter((_, i) => i !== dIdx);
-                                            const updatedMap = {
-                                              ...classDivisionsMap,
-                                              [batchClass]: updatedList,
-                                            };
-                                            setClassDivisionsMap(updatedMap);
-                                            if (batchDivision === d) {
-                                              setBatchDivision(updatedList[0]?.division || "A");
-                                            }
-                                            showToast(
-                                              lang === "ml"
-                                                ? `${batchClass} ഡിവിഷൻ ${d} ഒഴിവാക്കി.`
-                                                : `Removed Division ${d} from ${batchClass}.`,
-                                              "info"
-                                            );
-                                          }}
-                                          className="text-slate-400 hover:text-red-600 hover:bg-red-50 p-1 rounded-md transition cursor-pointer"
-                                          title={lang === "ml" ? `ഡിവിഷൻ ${d} നീക്കം ചെയ്യുക` : `Remove Division ${d}`}
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          })()}
-                        </div>
-
-                        {/* If matchingCohortPlaceholders exist, show the smart replacement banner! */}
-                        {matchingCohortPlaceholders.length > 0 && (
-                          <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50/80 border-2 border-amber-300 rounded-xl text-xs text-amber-950 space-y-2 shadow-2xs">
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-2">
-                                <span className="text-base">⚡</span>
-                                <span className="font-black text-amber-900">
-                                  {lang === "ml"
-                                    ? `${formatClassLabel(batchClass, lang)} (${batchGender === "Male" ? "ആൺകുട്ടികൾ" : "പെൺകുട്ടികൾ"} - Div ${batchDivision}): ${matchingCohortPlaceholders.length} ജനറേറ്റ് ചെയ്ത റോൾ നമ്പറുകൾ ഉണ്ട്!`
-                                    : `${batchClass} (${batchGender === "Male" ? "Boys" : "Girls"} - Div ${batchDivision}): ${matchingCohortPlaceholders.length} generated roll numbers exist!`}
-                                </span>
-                              </div>
-                              <span className="text-[10px] bg-amber-200/80 text-amber-900 px-2 py-0.5 rounded-full font-bold">
-                                {matchingCohortPlaceholders.length} {lang === "ml" ? "ഓട്ടോ റോൾ" : "Auto Roll"}
-                              </span>
-                            </div>
-
-                            <p className="text-[11px] text-amber-900 leading-relaxed font-medium">
-                              {lang === "ml"
-                                ? "ഇവിടെ കുട്ടികളുടെ യഥാർത്ഥ പേരുകൾ താഴെ താഴെ ടൈപ്പ് ചെയ്ത് സേവ് ചെയ്യുമ്പോൾ, നിലവിലുള്ള റോൾ നമ്പറുകളിലേക്ക് ഈ പേരുകൾ തനിയെ ചേർക്കപ്പെടും (വിദ്യാർത്ഥികളുടെ എണ്ണം ഇരട്ടിയാകില്ല)."
-                                : "When you enter student names line-by-line below, they will directly replace the generated roll numbers without doubling student counts."}
-                            </p>
-
-                            <div className="pt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/90">
-                              <label className="flex items-center gap-2 cursor-pointer font-extrabold text-amber-950 text-xs">
-                                <input
-                                  type="checkbox"
-                                  checked={replacePlaceholderMode}
-                                  onChange={(e) => setReplacePlaceholderMode(e.target.checked)}
-                                  className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
-                                />
-                                <span>
-                                  {lang === "ml"
-                                    ? "ജനറേറ്റ് ചെയ്ത റോൾ നമ്പറുകളിലേക്ക് ഈ പേരുകൾ നൽകുക (Update Names)"
-                                    : "Assign these names to existing roll numbers"}
-                                </span>
-                              </label>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (window.confirm(
-                                    lang === "ml"
-                                      ? `${formatClassLabel(batchClass, lang)} (Div ${batchDivision} - ${batchGender === "Male" ? "ആൺകുട്ടികൾ" : "പെൺകുട്ടികൾ"}) ലെ ${matchingCohortPlaceholders.length} ഓട്ടോ റോൾ നമ്പറുകൾ ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കണോ?`
-                                      : `Remove ${matchingCohortPlaceholders.length} generated roll numbers for ${batchClass} Div ${batchDivision}?`
-                                  )) {
-                                    const placeholderIds = new Set(matchingCohortPlaceholders.map(p => p.id));
-                                    setStudents(prev => prev.filter(s => !placeholderIds.has(s.id)));
-                                    showToast(
-                                      lang === "ml" ? "റോൾ നമ്പറുകൾ ഒഴിവാക്കി." : "Generated roll numbers removed.",
-                                      "info"
-                                    );
-                                  }
-                                }}
-                                className="text-[10px] font-bold text-red-700 hover:text-red-900 hover:bg-red-100 px-2 py-1 rounded transition cursor-pointer flex items-center gap-1"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>{lang === "ml" ? "റോൾ നമ്പറുകൾ മായ്ക്കുക" : "Clear Generated Rolls"}</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Multiline Student Names */}
-                        <div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                            <div className="flex items-center gap-2">
-                              <label className="block text-slate-700 font-extrabold text-xs">
-                                {t("studentNamesList")} *
-                              </label>
-                              <span className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                                {batchNamesText.split("\n").filter(l => l.trim().length > 0).length} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                              </span>
-                            </div>
-                            
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-md">
-                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                                <span>
-                                  {lang === "ml"
-                                    ? `ഓട്ടോ-ലോഡ്: ${formatClassLabel(batchClass, lang)} - ഡിവി ${batchDivision} (${batchGender === "Male" ? "ആൺ" : "പെൺ"})`
-                                    : `Auto-loaded: ${batchClass} - Div ${batchDivision} (${batchGender === "Male" ? "Boys" : "Girls"})`}
-                                </span>
-                              </span>
-
-                              <button
-                                type="button"
-                                onClick={handleLoadCohortNames}
-                                className="text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-0.5 rounded-md border border-slate-200 transition cursor-pointer flex items-center gap-1"
-                                title={lang === "ml" ? "ഈ ഡിവിഷനിലെ കുട്ടികളെ വീണ്ടും പുതുക്കുക" : "Refresh student list"}
-                              >
-                                <RotateCcw className="w-2.5 h-2.5" />
-                                <span>{lang === "ml" ? "പുതുക്കുക" : "Refresh"}</span>
-                              </button>
-
-                              {batchNamesText.trim().length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setBatchNamesText("")}
-                                  className="text-[10px] font-bold bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 px-2 py-0.5 rounded-md border border-slate-200 hover:border-rose-200 transition cursor-pointer flex items-center gap-1"
-                                  title={lang === "ml" ? "ബോക്സ് ക്ലിയർ ചെയ്യുക" : "Clear Textarea"}
-                                >
-                                  <Trash2 className="w-2.5 h-2.5 text-rose-500" />
-                                  <span>{lang === "ml" ? "മായ്ക്കുക" : "Clear"}</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <textarea
-                            required
-                            value={batchNamesText}
-                            onChange={(e) => setBatchNamesText(e.target.value)}
-                            rows={6}
-                            placeholder={t("studentNamesListPlaceholder")}
-                            className="w-full p-3 border-2 border-slate-200 focus:border-emerald-500 rounded-xl bg-slate-50 text-slate-900 font-medium text-xs leading-relaxed focus:bg-white transition"
-                          />
-                          <p className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-emerald-500 shrink-0" />
-                            <span>
-                              {lang === "ml"
-                                ? "ക്ലാസ്സ്, ഡിവിഷൻ, ആൺ/പെൺ എന്നിവ മാറ്റുമ്പോൾ അതത് കുട്ടികളുടെ പേരുകൾ ഇവിടെ തനിയെ (ഓട്ടോമാറ്റിക് ആയി) അപ്ഡേറ്റ് ആകും."
-                                : "Changing class, division, or gender automatically updates and loads the respective students here."}
-                            </span>
-                          </p>
-
-                          <div className="text-[11px] text-emerald-800 font-medium bg-emerald-50/70 px-2.5 py-1.5 rounded-lg border border-emerald-200/70 mt-1.5 flex items-center gap-1.5">
-                            <span className="text-emerald-600 font-bold">💡</span>
-                            <span>{lang === "ml" ? "സേവ് ചെയ്ത ശേഷവും ഈ പേരുകൾ താഴെ നിലനിൽക്കും. പുതിയ കുട്ടികളുടെ പേരുകൾ താഴെ ടൈപ്പ് ചെയ്ത് വീണ്ടും സേവ് ചെയ്യാം." : "Entered names remain in this field after saving. You can add more names below and save anytime."}</span>
-                          </div>
-                        </div>
-
-                        
-
-                        {/* Live Parsed Students List Preview */}
-                        {batchNamesText.trim().length > 0 && (
-                          <div className="bg-emerald-50/70 border border-emerald-300/80 rounded-xl p-3 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-1.5 text-emerald-950 font-black text-xs">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                                <span>{lang === "ml" ? "ലിസ്റ്റ് പ്രിവ്യൂ" : "List Preview"}</span>
-                              </div>
-                              <span className="text-[10px] font-black text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-                                {batchNamesText.split("\n").filter(l => l.trim().length > 0).length} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                              </span>
-                            </div>
-
-                            <div className="max-h-36 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
-                              {batchNamesText
-                                .split("\n")
-                                .map((l) => l.trim())
-                                .filter((l) => l.length > 0)
-                                .map((line, idx) => {
-                                  const parsed = parseBatchStudentLine(
-                                    line,
-                                    parseInt(batchStartAdm, 10) ? parseInt(batchStartAdm, 10) + idx : idx + 1
-                                  );
-                                  return (
-                                    <div
-                                      key={idx}
-                                      className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-emerald-100 text-xs shadow-2xs"
-                                    >
-                                      <div className="flex items-center gap-2 min-w-0">
-                                        <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                          #{parsed.admNo || idx + 1}
-                                        </span>
-                                        <span className="font-semibold text-slate-800 break-words leading-tight">{parsed.studentName}</span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Success Feedback Alert */}
-                        {batchSuccessMsg && (
-                          <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs font-bold flex items-center gap-2 animate-fadeIn">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>{batchSuccessMsg}</span>
-                          </div>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={!batchNamesText.trim()}
-                          className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>
-                            {t("saveStudentsList")} ({formatClassLabel(batchClass, lang)} - {batchGender === "Male" ? t("boys") : t("girls")})
-                          </span>
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-
-                  {/* Manual Add Single Student Form (Collapsible) */}
-                  <details className="group bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden text-xs">
-                    <summary className="p-4 font-bold text-slate-800 hover:text-emerald-700 cursor-pointer flex items-center justify-between select-none bg-slate-50/50">
-                      <span className="flex items-center gap-2">
-                        <Plus className="w-4 h-4 text-emerald-600" />
-                        <span>{t("addSingleStudent")}</span>
-                      </span>
-                      <span className="text-3xs text-slate-400 group-open:rotate-180 transition-transform">▼</span>
-                    </summary>
-
-                    <div className="p-4 border-t border-slate-100 bg-white">
-                      <form onSubmit={handleAddStudent} className="space-y-3 text-xs">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-slate-500 font-bold text-3xs mb-1">{t("rollAdmNo")} *</label>
-                            <input
-                              type="text"
-                              required
-                              value={newStudent.admissionNumber || ""}
-                              onChange={(e) => setNewStudent({ ...newStudent, admissionNumber: e.target.value })}
-                              className="w-full p-2 border border-slate-200 rounded-lg bg-slate-50 font-mono font-bold"
-                              placeholder="e.g. 1045"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-slate-500 font-bold text-3xs mb-1">{t("gender")} *</label>
-                            <select
-                              value={newStudent.gender || "Male"}
-                              onChange={(e) => setNewStudent({ ...newStudent, gender: e.target.value as any })}
-                              className="w-full p-2 border border-slate-200 rounded-lg bg-slate-50 font-semibold"
-                            >
-                              <option value="Male">{t("boys")}</option>
-                              <option value="Female">{t("girls")}</option>
-                            </select>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-slate-500 font-bold text-3xs mb-1">{t("studentName")} *</label>
-                          <input
-                            type="text"
-                            required
-                            value={newStudent.name || ""}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setNewStudent({
-                                ...newStudent,
-                                name: val,
-                              });
-                            }}
-                            className="w-full p-2 border border-slate-200 rounded-lg bg-slate-50 font-semibold"
-                            placeholder="e.g. Muhammed Shafi"
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-slate-500 font-bold text-3xs mb-1">{t("selectClass")} *</label>
-                            <select
-                              value={newStudent.classLevel || "Class 5"}
-                              onChange={(e) => setNewStudent({ ...newStudent, classLevel: e.target.value })}
-                              className="w-full p-2 border border-slate-200 rounded-lg bg-slate-50 font-bold text-slate-800"
-                            >
-                              {DEFAULT_CLASSES.map((cl) => (
-                                <option key={cl} value={cl}>{formatClassLabel(cl, lang)}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-slate-500 font-bold text-3xs mb-1">{t("division")}</label>
-                            <select
-                              value={newStudent.division || "A"}
-                              onChange={(e) => setNewStudent({ ...newStudent, division: e.target.value })}
-                              className="w-full p-2 border border-slate-200 rounded-lg bg-slate-50 uppercase font-bold text-slate-800"
-                            >
-                              {(classDivisionsMap[newStudent.classLevel || "Class 5"] && classDivisionsMap[newStudent.classLevel || "Class 5"].length > 0
-                                ? classDivisionsMap[newStudent.classLevel || "Class 5"]
-                                : [{ division: "A" }]
-                              ).map((d, dIdx) => (
-                                <option key={`${d.division || 'div'}-${dIdx}`} value={d.division}>Division {d.division}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-
-                        <button
-                          type="submit"
-                          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" /> {t("saveStudent")}
-                        </button>
-                      </form>
-                    </div>
-                  </details>
-
-                </div>
-              ) : (
-                /* OPTION 3: SAMASTHA CSV SMART IMPORT MODE (Left Column) */
-                <div className="lg:col-span-4 flex flex-col gap-4">
-                  <div className="bg-white rounded-2xl border-2 border-emerald-500/80 shadow-md overflow-hidden text-xs">
-                    <div className="bg-gradient-to-r from-teal-700 via-emerald-700 to-teal-900 p-4 text-white">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <FileSpreadsheet className="w-5 h-5 text-amber-300" />
-                          <h3 className="font-extrabold text-sm font-display tracking-tight text-white">
-                            {lang === "ml" ? "സമസ്ത CSV സ്മാർട്ട് ഇമ്പോർട്ട്" : "Samastha CSV Smart Import"}
-                          </h3>
-                        </div>
-                        <span className="bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full text-[9px] font-black uppercase">
-                          {lang === "ml" ? "1-ക്ലിക്ക്" : "1-Click"}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-emerald-100 mt-1 leading-relaxed">
-                        {lang === "ml"
-                          ? "സമസ്ത പോർട്ടലിൽ നിന്നുള്ള CSV ഫയൽ അപ്‌ലോഡ് ചെയ്താൽ കുട്ടികളുടെ പേര്, അഡ്മിഷൻ നമ്പർ, ക്ലാസ്, ജനനത്തീയതി, ആധാർ എന്നിവ തനിയെ ചേർക്കപ്പെടും."
-                          : "Upload your Samastha CSV file to automatically import student names, admission numbers, classes, DOB, and Aadhaar."}
-                      </p>
-                    </div>
-
-                    <div className="p-4 space-y-4 bg-white">
-                      <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200 space-y-2">
-                        <div className="font-extrabold text-emerald-950 flex items-center justify-between">
-                          <span>{lang === "ml" ? "നിലവിലെ ഡാറ്റ സ്റ്റാറ്റസ്:" : "Current Data Status:"}</span>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black">
-                            {students.length} {lang === "ml" ? "വിദ്യാർത്ഥികൾ" : "Students"}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-[11px]">
-                          <div className="p-2 rounded-lg bg-white border border-emerald-100">
-                            <div className="text-slate-500 font-semibold">{lang === "ml" ? "ജനനത്തീയതി (DOB)" : "With DOB"}</div>
-                            <div className="font-mono font-black text-emerald-800 text-sm">
-                              {students.filter(s => Boolean(s.dob)).length} / {students.length}
-                            </div>
-                          </div>
-                          <div className="p-2 rounded-lg bg-white border border-emerald-100">
-                            <div className="text-slate-500 font-semibold">{lang === "ml" ? "ആധാർ (Aadhaar)" : "With Aadhaar"}</div>
-                            <div className="font-mono font-black text-emerald-800 text-sm">
-                              {students.filter(s => Boolean(s.aadhaar)).length} / {students.length}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsSamasthaModalOpen(true)}
-                        className="w-full py-3.5 bg-gradient-to-r from-teal-700 via-emerald-600 to-teal-800 hover:from-teal-800 hover:to-emerald-700 text-white rounded-xl font-black text-xs transition flex items-center justify-center gap-2 shadow-md cursor-pointer"
-                      >
-                        <FileSpreadsheet className="w-4 h-4 text-amber-300" />
-                        <span>
-                          {lang === "ml"
-                            ? "📥 സമസ്ത CSV ഫയൽ തിരഞ്ഞെടുക്കുക / അപ്‌ലോഡ് ചെയ്യുക"
-                            : "📥 Select & Upload Samastha CSV File"}
-                        </span>
-                      </button>
-
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                        <span>{lang === "ml" ? "പേരുകൾ നേരിട്ട് ടൈപ്പ് ചെയ്യണോ?" : "Want to type names manually?"}</span>
-                        <button
-                          type="button"
-                          onClick={() => setStudentEntryMode("name")}
-                          className="font-extrabold text-emerald-700 hover:underline cursor-pointer"
-                        >
-                          {lang === "ml" ? "പേരുകൾ ടൈപ്പ് ചെയ്യുന്ന മോഡിലേക്ക് മാറുക →" : "Switch to Manual Names →"}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Right Column: Enrolled Students Database with Bulk Editor */}
-              <div className="lg:col-span-8 flex flex-col gap-4">
-                
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex-1 flex flex-col">
-                  
-                  {/* Database Header & Bulk Edit Controls */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-100">
-                    <div>
-                      <h3 className="font-display font-bold text-slate-800 text-lg flex items-center gap-2">
-                        {t("studentDirectory")}
-                        {isBulkEditing && (
-                          <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-3xs font-extrabold rounded-full border border-amber-300 animate-pulse">
-                            {lang === "ml" ? "ബാച്ച് എഡിറ്റിംഗ് സജീവം" : "BULK EDITING ACTIVE"}
-                          </span>
-                        )}
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        {isBulkEditing
-                          ? (lang === "ml" ? "താഴെയുള്ള പട്ടികയിൽ നേരിട്ട് തിരുത്തുക, അല്ലെങ്കിൽ പുതിയ വരികൾ ചേർക്കുക." : "Edit student details directly in table cells below, or click 'Add Row' to insert new students.")
-                          : (lang === "ml" ? `ആകെ ${students.length} കുട്ടികളിൽ ${filteredStudents.length} കുട്ടികളെ കാണിക്കുന്നു.` : `Showing ${filteredStudents.length} of ${students.length} enrolled students.`)}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {isBulkEditing ? (
-                        <>
-                          <button
-                            onClick={handleSaveBulkEdit}
-                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white transition rounded-xl text-xs font-bold shadow-sm flex items-center gap-1.5 cursor-pointer"
-                          >
-                            💾 {lang === "ml" ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക" : "Save Changes"}
-                          </button>
-                          <button
-                            onClick={handleCancelBulkEdit}
-                            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 transition rounded-xl text-xs font-bold cursor-pointer"
-                          >
-                            {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setIsAutoRollModalOpen(true)}
-                            className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white transition rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs border border-amber-400"
-                            title={lang === "ml" ? "ക്ലാസ്സ് അടിസ്ഥാനത്തിൽ ആൺ/പെൺ പ്രത്യേകമായി റോൾ നമ്പർ നൽകുക" : "Auto-Assign Class Roll Numbers"}
-                          >
-                            <Zap className="w-3.5 h-3.5 text-amber-200 animate-pulse" />
-                            <span>{lang === "ml" ? "⚡ ഓട്ടോ റോൾ നമ്പർ" : "⚡ Auto Roll No"}</span>
-                          </button>
-                          <button
-                            onClick={handleStartBulkEdit}
-                            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 transition rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            ✏️ {lang === "ml" ? "ബാച്ച് എഡിറ്റ് പട്ടിക" : "Bulk Edit Table"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleClearAllStudents}
-                            className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 transition rounded-xl text-xs font-bold border border-red-200 flex items-center gap-1.5 cursor-pointer shadow-3xs"
-                            title={lang === "ml" ? "എല്ലാ വിദ്യാർത്ഥികളെയും ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കുക" : "Delete All Students"}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>{lang === "ml" ? "വിദ്യാർത്ഥികളെ ഒഴിവാക്കുക" : "Delete All Students"}</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Filter panel (Visible when not bulk editing) */}
-                  {!isBulkEditing && (
-                    <div className="space-y-2 mb-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
-                        <div className="relative">
-                          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <input
-                            type="text"
-                            placeholder={t("searchStudentPlaceholder")}
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            className="w-full text-xs pl-9 pr-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-emerald-500"
-                          />
-                        </div>
-
-                        <div>
-                          <select
-                            value={filterClass}
-                            onChange={(e) => setFilterClass(e.target.value)}
-                            className="w-full text-xs p-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-emerald-500 font-semibold"
-                          >
-                            <option value="All">{t("allClasses")}</option>
-                            {availableClassLevels.map((cl) => (
-                              <option key={cl} value={cl}>{formatClassLabel(cl, lang)}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <select
-                            value={filterDivision}
-                            onChange={(e) => setFilterDivision(e.target.value)}
-                            className="w-full text-xs p-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-emerald-500 font-semibold"
-                          >
-                            <option value="All">{lang === "ml" ? "എല്ലാ ഡിവിഷനും (All Div)" : "All Divisions"}</option>
-                            {allUniqueDivisions.map((div) => (
-                              <option key={div} value={div}>
-                                {lang === "ml" ? "ഡിവിഷൻ " + div : "Division " + div}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {shiftsCount > 1 && (
-                          <div>
-                            <select
-                              value={filterShift}
-                              onChange={(e) => setFilterShift(e.target.value)}
-                              className="w-full text-xs p-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-emerald-500 font-semibold"
-                            >
-                              <option value="All">{t("allShifts")}</option>
-                              <option value="Shift 1">{formatShiftLabel("Shift 1", lang)}</option>
-                              <option value="Shift 2">{formatShiftLabel("Shift 2", lang)}</option>
-                              {shiftsCount >= 3 && <option value="Shift 3">{formatShiftLabel("Shift 3", lang)}</option>}
-                            </select>
-                          </div>
-                        )}
-
-                        <div>
-                          <select
-                            value={filterGender}
-                            onChange={(e) => setFilterGender(e.target.value)}
-                            className="w-full text-xs p-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-emerald-500 font-semibold"
-                          >
-                            <option value="All">{t("allGenders")}</option>
-                            <option value="Male">{t("boys")}</option>
-                            <option value="Female">{t("girls")}</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Genuine Reset Filters Button when any filter/search is active */}
-                      {(searchQuery.trim() !== "" || filterClass !== "All" || filterDivision !== "All" || filterShift !== "All" || filterGender !== "All") && (
-                        <div className="flex items-center justify-between bg-amber-50/70 border border-amber-200/80 px-3 py-1.5 rounded-lg text-xs">
-                          <span className="text-amber-800 text-3xs font-bold">
-                            {lang === "ml" ? "⚡ ഫിൽട്ടറുകൾ പ്രയോഗിച്ചിട്ടുണ്ട്." : "⚡ Filter active on student list."}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearchQuery("");
-                              setFilterClass("All");
-                              setFilterDivision("All");
-                              setFilterShift("All");
-                              setFilterGender("All");
-                            }}
-                            className="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-md text-3xs font-extrabold transition flex items-center gap-1 cursor-pointer shadow-3xs"
-                          >
-                            <RotateCcw className="w-3 h-3 text-amber-700" />
-                            <span>{lang === "ml" ? "ഫിൽട്ടർ മാറ്റുക (എല്ലാം കാണിക്കുക)" : "Reset Filters (Show All)"}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Table area */}
-                  <div className="flex-1 overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-100/90 border-b border-slate-200 text-slate-700 select-none text-[11px]">
-                          <th className="p-2.5 font-bold w-12 text-center text-slate-500">#</th>
-                          <th
-                            onClick={() => handleStudentSort("rollNo")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                            title={lang === "ml" ? "റോൾ നമ്പർ അനുസരിച്ച് സോർട്ട് ചെയ്യുക" : "Sort by Roll Number"}
-                          >
-                            <div className="flex items-center gap-1 text-emerald-950 font-black">
-                              <span>{lang === "ml" ? "റോൾ നമ്പർ" : "Roll No"}</span>
-                              <span className="text-[10px] text-emerald-600">
-                                {studentSortField === "rollNo" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("admissionNumber")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                            title={lang === "ml" ? "അഡ്മിഷൻ നമ്പർ അനുസരിച്ച് സോർട്ട് ചെയ്യുക" : "Sort by Admission Number"}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{lang === "ml" ? "അഡ്മിഷൻ നമ്പർ" : "Adm No"}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "admissionNumber" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("id")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                            title={lang === "ml" ? "ഐഡി അനുസരിച്ച് സോർട്ട് ചെയ്യുക" : "Sort by ID"}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{lang === "ml" ? "ഐഡി (ID)" : "ID"}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "id" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("name")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                            title={lang === "ml" ? "പേര് അനുസരിച്ച് സോർട്ട് ചെയ്യുക" : "Sort by Student Name"}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{t("studentName")}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "name" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("gender")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{t("gender")}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "gender" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("classLevel")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{t("selectClass")}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "classLevel" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          <th
-                            onClick={() => handleStudentSort("division")}
-                            className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>{t("division")}</span>
-                              <span className="text-[10px] text-slate-400">
-                                {studentSortField === "division" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                              </span>
-                            </div>
-                          </th>
-                          {shiftsCount > 1 && (
-                            <th
-                              onClick={() => handleStudentSort("shift")}
-                              className="p-2.5 font-bold cursor-pointer hover:bg-slate-200/80 transition"
-                            >
-                              <div className="flex items-center gap-1">
-                                <span>{t("shift")}</span>
-                                <span className="text-[10px] text-slate-400">
-                                  {studentSortField === "shift" ? (studentSortDirection === "asc" ? "▲" : "▼") : "↕"}
-                                </span>
-                              </div>
-                            </th>
-                          )}
-                          <th className="p-2.5 font-bold">{lang === "ml" ? "ഫോൺ / രക്ഷിതാവ്" : "Phone / Guardian"}</th>
-                          <th className="p-2.5 font-bold">{lang === "ml" ? "കസ്റ്റം PIN" : "Custom PIN"}</th>
-                          <th className="p-2.5 font-bold w-14 text-center">{t("actions")}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/60">
-                        {isBulkEditing ? (
-                          bulkStudents.length === 0 ? (
-                            <tr>
-                              <td colSpan={shiftsCount > 1 ? 12 : 11} className="p-8 text-center text-slate-400 font-mono">
-                                {t("noStudentsFound")}
-                              </td>
-                            </tr>
-                          ) : (
-                            bulkStudents.map((s, idx) => (
-                              <tr key={`${s.id || 'bulk'}-${idx}`} className="bg-amber-50/20 hover:bg-amber-50/40">
-                                <td className="p-2 text-center font-mono text-slate-400 font-bold">{idx + 1}</td>
-                                <td className="p-1.5">
-                                  <input
-                                    type="text"
-                                    value={s.rollNo ?? s.rollNumber ?? ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "rollNo", e.target.value)}
-                                    placeholder="Roll"
-                                    className="w-14 p-1 border border-slate-300 rounded font-mono font-bold text-xs bg-white text-emerald-950 text-center"
-                                  />
-                                </td>
-                                <td className="p-1.5">
-                                  <input
-                                    type="text"
-                                    value={s.admissionNumber || ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "admissionNumber", e.target.value)}
-                                    className="w-20 p-1 border border-slate-300 rounded font-mono font-bold text-xs bg-white text-slate-900"
-                                  />
-                                </td>
-                                <td className="p-1.5 text-center">
-                                  <input
-                                    type="text"
-                                    value={s.samasthaId || ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "samasthaId", e.target.value)}
-                                    placeholder="—"
-                                    className="w-16 p-1 border border-slate-300 rounded font-mono text-3xs bg-white text-slate-700 text-center"
-                                    title={lang === "ml" ? "CSV / സമസ്ത ഐഡി" : "CSV / Samastha ID"}
-                                  />
-                                </td>
-                                <td className="p-1.5">
-                                  <input
-                                    type="text"
-                                    value={s.name || ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "name", e.target.value)}
-                                    className="w-full p-1 border border-slate-300 rounded font-semibold text-xs bg-white text-slate-900 min-w-[120px]"
-                                    placeholder="Student Name"
-                                  />
-                                </td>
-                                
-                                <td className="p-1.5">
-                                  <select
-                                    value={s.gender || "Male"}
-                                    onChange={(e) => handleUpdateBulkField(idx, "gender", e.target.value)}
-                                    className="p-1 border border-slate-300 rounded font-semibold text-xs bg-white text-slate-800"
-                                  >
-                                    <option value="Male">{t("boys")}</option>
-                                    <option value="Female">{t("girls")}</option>
-                                  </select>
-                                </td>
-                                <td className="p-1.5">
-                                  <select
-                                    value={s.classLevel || "Class 1"}
-                                    onChange={(e) => handleUpdateBulkField(idx, "classLevel", e.target.value)}
-                                    className="p-1 border border-slate-300 rounded font-bold text-xs bg-white text-slate-800"
-                                  >
-                                    {DEFAULT_CLASSES.map((cl) => (
-                                      <option key={cl} value={cl}>{formatClassLabel(cl, lang)}</option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="p-1.5">
-                                  <select
-                                    value={s.division || "A"}
-                                    onChange={(e) => handleUpdateBulkField(idx, "division", e.target.value)}
-                                    className="p-1 border border-slate-300 rounded font-bold text-xs bg-white uppercase text-slate-800"
-                                  >
-                                    {DEFAULT_DIVISIONS.map((d) => (
-                                      <option key={d} value={d}>{d}</option>
-                                    ))}
-                                    <option value="E">E</option>
-                                    <option value="F">F</option>
-                                  </select>
-                                </td>
-                                {shiftsCount > 1 && (
-                                  <td className="p-1.5">
-                                    <select
-                                      value={s.shift || "Shift 1"}
-                                      onChange={(e) => handleUpdateBulkField(idx, "shift", e.target.value)}
-                                      className="p-1 border border-slate-300 rounded font-semibold text-xs bg-white text-slate-800"
-                                    >
-                                      <option value="Shift 1">{formatShiftLabel("Shift 1", lang)}</option>
-                                      <option value="Shift 2">{formatShiftLabel("Shift 2", lang)}</option>
-                                      {shiftsCount >= 3 && <option value="Shift 3">{formatShiftLabel("Shift 3", lang)}</option>}
-                                    </select>
-                                  </td>
-                                )}
-                                <td className="p-1.5">
-                                  <input
-                                    type="text"
-                                    value={s.phone || ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "phone", e.target.value)}
-                                    placeholder="Phone"
-                                    className="w-24 p-1 border border-slate-300 rounded font-mono text-xs bg-white text-slate-900"
-                                  />
-                                </td>
-                                <td className="p-1.5">
-                                  <input
-                                    type="text"
-                                    value={s.customPin || ""}
-                                    onChange={(e) => handleUpdateBulkField(idx, "customPin", e.target.value)}
-                                    placeholder="PIN"
-                                    className="w-16 p-1 border border-indigo-300 rounded font-mono font-bold text-xs bg-indigo-50/40 text-indigo-950 text-center"
-                                  />
-                                </td>
-                                <td className="p-1.5 text-center">
-                                  <button
-                                    onClick={() => handleDeleteBulkRow(idx)}
-                                    className="p-1 text-red-600 hover:bg-red-100 rounded transition"
-                                    title="Delete Row"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </td>
-                              </tr>
-                            ))
-                          )
-                        ) : (
-                          <>
-                            {/* INLINE QUICK ADD STUDENT ROW DIRECTLY IN TABLE */}
-                            <tr className="bg-emerald-50/80 border-b-2 border-emerald-300 hover:bg-emerald-100/70 transition">
-                              <td className="p-2 font-mono font-black text-emerald-800 text-center text-xs">
-                                <span className="bg-emerald-200 text-emerald-950 px-1.5 py-0.5 rounded text-[10px] font-black uppercase">
-                                  + NEW
-                                </span>
-                              </td>
-                              <td className="p-1.5">
-                                <input
-                                  type="text"
-                                  placeholder="Roll"
-                                  value={quickAddRollNo}
-                                  onChange={(e) => setQuickAddRollNo(e.target.value)}
-                                  className="w-16 p-1.5 border border-emerald-400 rounded-lg font-mono font-black text-xs bg-white text-emerald-950 focus:ring-2 focus:ring-emerald-500 text-center shadow-2xs"
-                                  title={lang === "ml" ? "ക്ലാസ്സ് റോൾ നമ്പർ" : "Class Roll Number"}
-                                />
-                              </td>
-                              <td className="p-1.5">
-                                <input
-                                  type="text"
-                                  placeholder="Adm No"
-                                  value={quickAddAdmNo}
-                                  onChange={(e) => setQuickAddAdmNo(e.target.value)}
-                                  className="w-20 p-1.5 border border-emerald-400 rounded-lg font-mono font-bold text-xs bg-white text-slate-900 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                  title={lang === "ml" ? "അഡ്മിഷൻ നമ്പർ" : "Admission Number"}
-                                />
-                              </td>
-                              <td className="p-1.5 text-center">
-                                <input
-                                  type="text"
-                                  placeholder="ID"
-                                  value={quickAddSamasthaId}
-                                  onChange={(e) => setQuickAddSamasthaId(e.target.value)}
-                                  className="w-16 p-1.5 border border-emerald-400 rounded-lg font-mono text-xs bg-white text-slate-700 focus:ring-2 focus:ring-emerald-500 shadow-2xs text-center"
-                                  title={lang === "ml" ? "CSV / സമസ്ത ഐഡി (ഓപ്ഷണൽ)" : "CSV / Samastha ID (Optional)"}
-                                />
-                              </td>
-                              <td className="p-1.5">
-                                <input
-                                  type="text"
-                                  placeholder={lang === "ml" ? "കുട്ടിയുടെ പേര് (Name)..." : "Student Name..."}
-                                  value={quickAddName}
-                                  onChange={(e) => setQuickAddName(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") handleInlineQuickAddStudent();
-                                  }}
-                                  className="w-full min-w-[160px] p-1.5 border border-emerald-400 rounded-lg font-bold text-xs bg-white text-slate-900 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                />
-                              </td>
-
-                              <td className="p-1.5">
-                                <select
-                                  value={quickAddGender}
-                                  onChange={(e) => {
-                                    const gen = e.target.value as "Male" | "Female";
-                                    setQuickAddGender(gen);
-                                    setQuickAddRollNo(computeNextRoll(quickAddClass, gen));
-                                  }}
-                                  className="p-1.5 border border-emerald-400 rounded-lg font-extrabold text-xs bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                >
-                                  <option value="Male">👦 {t("boys")}</option>
-                                  <option value="Female">👧 {t("girls")}</option>
-                                </select>
-                              </td>
-                              <td className="p-1.5">
-                                <select
-                                  value={quickAddClass}
-                                  onChange={(e) => {
-                                    const cl = e.target.value;
-                                    setQuickAddClass(cl);
-                                    setQuickAddRollNo(computeNextRoll(cl, quickAddGender));
-                                  }}
-                                  className="p-1.5 border border-emerald-400 rounded-lg font-bold text-xs bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                >
-                                  {DEFAULT_CLASSES.map((cl) => (
-                                    <option key={cl} value={cl}>{formatClassLabel(cl, lang)}</option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="p-1.5">
-                                <select
-                                  value={quickAddDiv}
-                                  onChange={(e) => setQuickAddDiv(e.target.value)}
-                                  className="p-1.5 border border-emerald-400 rounded-lg font-bold text-xs bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 shadow-2xs uppercase"
-                                >
-                                  {DEFAULT_DIVISIONS.map((d) => (
-                                    <option key={d} value={d}>{d}</option>
-                                  ))}
-                                </select>
-                              </td>
-                              {shiftsCount > 1 && (
-                                <td className="p-1.5">
-                                  <select
-                                    value={quickAddShift}
-                                    onChange={(e) => setQuickAddShift(e.target.value)}
-                                    className="p-1.5 border border-emerald-400 rounded-lg font-semibold text-xs bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                  >
-                                    <option value="Shift 1">{formatShiftLabel("Shift 1", lang)}</option>
-                                    <option value="Shift 2">{formatShiftLabel("Shift 2", lang)}</option>
-                                    {shiftsCount >= 3 && <option value="Shift 3">{formatShiftLabel("Shift 3", lang)}</option>}
-                                  </select>
-                                </td>
-                              )}
-                              <td className="p-1.5">
-                                <input
-                                  type="tel"
-                                  placeholder="Phone..."
-                                  value={quickAddPhone}
-                                  onChange={(e) => setQuickAddPhone(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") handleInlineQuickAddStudent();
-                                  }}
-                                  className="w-24 p-1.5 border border-emerald-400 rounded-lg font-mono text-xs bg-white text-slate-900 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                                />
-                              </td>
-                              <td className="p-1.5">
-                                <input
-                                  type="text"
-                                  placeholder="PIN"
-                                  value={quickAddCustomPin}
-                                  onChange={(e) => setQuickAddCustomPin(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") handleInlineQuickAddStudent();
-                                  }}
-                                  className="w-14 p-1.5 border border-emerald-400 rounded-lg font-mono text-xs bg-white text-indigo-950 focus:ring-2 focus:ring-emerald-500 shadow-2xs text-center"
-                                />
-                              </td>
-                              <td className="p-1.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleInlineQuickAddStudent()}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black transition flex items-center justify-center gap-1 shadow-sm cursor-pointer whitespace-nowrap"
-                                  title="Add Student Immediately"
-                                >
-                                  <span>+ {lang === "ml" ? "ചേർക്കുക" : "Add"}</span>
-                                </button>
-                              </td>
-                            </tr>
-
-                            {sortedStudents.length === 0 ? (
-                              <tr>
-                                <td colSpan={ shiftsCount > 1 ? 13 : 12 } className="p-8 text-center text-slate-400 font-mono">
-                                  {t("noStudentsFound")}
-                                </td>
-                              </tr>
-                            ) : (
-                              sortedStudents.map((s, sIdx) => (
-                                <tr key={`${s.id || s.admissionNumber || 'st'}-${sIdx}`} className="hover:bg-slate-50/70 transition">
-                                  <td className="p-2.5 font-mono text-slate-400 text-center font-bold text-xs">{sIdx + 1}</td>
-                                  
-                                  {/* Roll Number with Inline Edit & Gender Badge */}
-                                  <td className="p-2">
-                                    <div className="flex items-center gap-1.5">
-                                      <input
-                                        type="text"
-                                        value={s.rollNo ?? s.rollNumber ?? ""}
-                                        onChange={(e) => handleUpdateStudentRollInline(s.id, e.target.value)}
-                                        placeholder="—"
-                                        className="w-14 p-1 text-center font-mono font-black border border-slate-200 hover:border-emerald-400 focus:border-emerald-500 rounded-md bg-white text-emerald-950 text-xs focus:ring-1 focus:ring-emerald-500 shadow-3xs"
-                                        title={lang === "ml" ? "റോൾ നമ്പർ നേരിട്ട് തിരുത്താം" : "Click to edit roll number directly"}
-                                      />
-                                      <span
-                                        className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
-                                          s.gender === "Male" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-pink-50 text-pink-700 border-pink-200"
-                                        }`}
-                                        title={s.gender === "Male" ? "Boy" : "Girl"}
-                                      >
-                                        {s.gender === "Male" ? "B" : "G"}
-                                      </span>
-                                    </div>
-                                  </td>
-
-                                  {/* Admission Number */}
-                                  <td className="p-2.5 font-mono font-bold text-slate-800 text-xs">{s.admissionNumber}</td>
-
-                                  {/* ID / Samastha ID */}
-                                  <td className="p-2 text-center">
-                                    {s.samasthaId ? (
-                                      <span
-                                        className="font-mono text-3xs text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 font-bold"
-                                        title={lang === "ml" ? `ഇമ്പോർട്ട് ചെയ്ത CSV ഐഡി: ${s.samasthaId}` : `Imported CSV ID: ${s.samasthaId}`}
-                                      >
-                                        {s.samasthaId}
-                                      </span>
-                                    ) : (
-                                      <span className="font-mono text-3xs text-slate-300 font-bold" title={lang === "ml" ? "CSV ഐഡി ലഭ്യമല്ല" : "No CSV ID"}>—</span>
-                                    )}
-                                  </td>
-
-                                  {/* Student Name */}
-                                  <td className="p-2.5 font-semibold text-slate-900">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span>{s.name}</span>
-                                      {isPlaceholderStudent(s) && (
-                                        <span className="text-[9px] bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded-full font-bold border border-indigo-200 shadow-2xs">
-                                          {lang === "ml" ? "ഓട്ടോ റോൾ" : "Auto Roll"}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-
-                                  {/* Arabic Name */}
-                                  <td className="p-2.5 text-right text-emerald-800 font-bold font-display text-xs" dir="rtl">
-                                    ""
-                                  </td>
-
-                                  {/* Gender */}
-                                  <td className="p-2.5">
-                                    <span className={`px-2 py-0.5 rounded text-3xs font-extrabold ${
-                                      s.gender === "Male" ? "bg-blue-50 text-blue-700 border border-blue-100" : "bg-pink-50 text-pink-700 border border-pink-100"
-                                    }`}>
-                                      {s.gender === "Male" ? t("boys") : t("girls")}
-                                    </span>
-                                  </td>
-
-                                  {/* Class */}
-                                  <td className="p-2.5 font-extrabold text-slate-800">{formatClassLabel(s.classLevel, lang)}</td>
-
-                                  {/* Division */}
-                                  <td className="p-2.5">
-                                    <span className="bg-slate-100 text-slate-800 px-2 py-0.5 rounded text-3xs font-extrabold border border-slate-200">
-                                      Div {s.division || "A"}
-                                    </span>
-                                  </td>
-
-                                  {/* Shift */}
-                                  {shiftsCount > 1 && (
-                                    <td className="p-2.5">
-                                      <span className={`px-2 py-0.5 rounded text-3xs font-bold ${
-                                        s.shift === "Shift 1" ? "bg-amber-50 text-amber-800 border border-amber-200" : (s.shift === "Shift 3" ? "bg-teal-50 text-teal-800 border border-teal-200" : "bg-purple-50 text-purple-800 border border-purple-200")
-                                      }`}>
-                                        {formatShiftLabel(s.shift, lang)}
-                                      </span>
-                                    </td>
-                                  )}
-
-                                  {/* Guardian & Phone */}
-                                  <td className="p-2.5">
-                                    {s.phone || s.fatherName ? (
-                                      <div className="space-y-0.5">
-                                        {s.phone && (
-                                          <div className="font-mono text-xs font-bold text-slate-800">{s.phone}</div>
-                                        )}
-                                        {s.fatherName && (
-                                          <div className="text-[10px] text-slate-500 truncate max-w-[120px]" title={s.fatherName}>
-                                            👤 {s.fatherName}
-                                          </div>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <span className="text-slate-300 font-mono text-xs">—</span>
-                                    )}
-                                  </td>
-
-                                  {/* Custom PIN */}
-                                  <td className="p-2.5">
-                                    {s.customPin ? (
-                                      <span className="bg-indigo-50 text-indigo-800 px-2 py-0.5 rounded text-3xs font-mono font-black border border-indigo-200">
-                                        🔑 {s.customPin}
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingStudent(s)}
-                                        className="text-[10px] font-bold text-slate-400 hover:text-indigo-600 underline cursor-pointer"
-                                      >
-                                        {lang === "ml" ? "+ കസ്റ്റം PIN" : "+ Set PIN"}
-                                      </button>
-                                    )}
-                                  </td>
-
-                                  {/* Actions */}
-                                  <td className="p-2.5 text-center">
-                                    <div className="flex items-center justify-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingStudent(s)}
-                                        className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                                        title={t("edit")}
-                                      >
-                                        <Edit className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteStudent(s.id)}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
-                                        title={t("delete")}
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Bulk edit row addition & save footer */}
-                  {isBulkEditing && (
-                    <div className="mt-4 pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 bg-amber-50/40 p-3 rounded-xl border border-amber-200/60">
-                      <button
-                        type="button"
-                        onClick={handleAddBulkRow}
-                        className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-                      >
-                        <Plus className="w-4 h-4 text-emerald-400" /> {lang === "ml" ? "പുതിയ വിദ്യാർത്ഥിയെ ചേർക്കുക" : "Add New Row"}
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleSaveBulkEdit}
-                          className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-lg transition shadow-md cursor-pointer"
-                        >
-                          💾 Save All {bulkStudents.length} Students
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                </div>
-
-              </div>
-
-              {/* STEP 2 COMPLETION BANNER (Full 12-column width at bottom of Students tab) */}
-              <div className="lg:col-span-12 bg-gradient-to-r from-emerald-900 to-teal-900 border border-emerald-700 text-white p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center text-base shrink-0">
-                    ✓
-                  </div>
-                  <div>
-                    <h4 className="font-extrabold text-sm text-white">
-                      {lang === "ml" ? "സ്റ്റെപ്പ് 2 പൂർത്തിയായി: വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ രേഖപ്പെടുത്തി" : "Step 2 Complete: Student Directory Enrolled"}
-                    </h4>
-                    <p className="text-xs text-emerald-200 mt-0.5">
-                      {lang === "ml"
-                        ? `${students.length} വിദ്യാർത്ഥികളെ ചേർത്തു. അടുത്തതായി പരീക്ഷാ ഹാളുകളും ബെഞ്ചുകളും ക്രമീകരിക്കാം.`
-                        : `${students.length} Students enrolled. Next step is to configure Exam Halls & Bench layouts.`}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                  <button
-                    onClick={() => {
-                      setActiveTab("portal");
-                    }}
-                    className="px-3 py-2 bg-slate-800/80 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 font-bold rounded-xl text-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <span>{lang === "ml" ? "← സ്റ്റെപ്പ് 1: പ്രൊഫൈൽ" : "← Step 1: Profile"}</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveTab("halls");
-                    }}
-                    className="w-full sm:w-auto px-5 py-2.5 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black rounded-xl text-xs transition shadow-md flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <User className="w-4 h-4" />
-                    <span>{lang === "ml" ? "സ്റ്റെപ്പ് 3: പരീക്ഷാ ഹാളുകൾ ക്രമീകരിക്കുക →" : "Proceed to Step 3: Exam Halls →"}</span>
-                  </button>
-                </div>
-              </div>
-
+              <Step2StudentsTab
+                lang={lang}
+                t={t}
+                madrasaName={madrasaName}
+                students={students}
+                sortedStudents={sortedStudents}
+                filteredStudents={filteredStudents}
+                totalStudents={totalStudents}
+                boysCount={boysCount}
+                girlsCount={girlsCount}
+                shiftsCount={shiftsCount}
+                shift1Count={shift1Count}
+                shift2Count={shift2Count}
+                shift3Count={shift3Count}
+                studentEntryMode={studentEntryMode}
+                setStudentEntryMode={setStudentEntryMode}
+                onOpenSamasthaModal={() => setIsSamasthaModalOpen(true)}
+                onOpenCentralHub={() => {
+                  sessionStorage.setItem("madrasa_active_view", "central_hub");
+                  setActiveAppView("central_hub");
+                  window.history.pushState({}, "", "?view=hub");
+                }}
+                onOpenVerificationPrint={() => {
+                  setSelectedPrintTargets(["studentVerification"]);
+                  setPrintTarget("studentVerification");
+                  setActiveTab("printing");
+                  showToast(
+                    lang === "ml"
+                      ? "📑 ക്ലാസ് വെരിഫിക്കേഷൻ രജിസ്റ്റർ പ്രിന്റ് ലേഔട്ടിലേക്ക് മാറ്റി."
+                      : "Switched to Student Verification Register print view.",
+                    "success"
+                  );
+                }}
+                onOpenAutoRollModal={() => setIsAutoRollModalOpen(true)}
+                countGenSuccessMsg={countGenSuccessMsg}
+                onViewSeatingFromMsg={() => {
+                  setActiveTab("seating");
+                  triggerAllocation();
+                }}
+                batchClass={batchClass}
+                setBatchClass={setBatchClass}
+                batchGender={batchGender}
+                setBatchGender={setBatchGender}
+                batchDivision={batchDivision}
+                setBatchDivision={setBatchDivision}
+                batchNamesText={batchNamesText}
+                setBatchNamesText={setBatchNamesText}
+                batchStartAdm={batchStartAdm}
+                batchSuccessMsg={batchSuccessMsg}
+                replacePlaceholderMode={replacePlaceholderMode}
+                setReplacePlaceholderMode={setReplacePlaceholderMode}
+                matchingCohortPlaceholders={matchingCohortPlaceholders}
+                classDivisionsMap={classDivisionsMap}
+                setClassDivisionsMap={setClassDivisionsMap}
+                onSaveBatchStudents={handleSaveBatchStudents}
+                onLoadCohortNames={handleLoadCohortNames}
+                onRemovePlaceholderIds={(ids) =>
+                  setStudents((prev) => prev.filter((s) => !ids.has(s.id)))
+                }
+                newStudent={newStudent}
+                setNewStudent={setNewStudent}
+                onAddStudent={handleAddStudent}
+                isBulkEditing={isBulkEditing}
+                bulkStudents={bulkStudents}
+                onStartBulkEdit={handleStartBulkEdit}
+                onSaveBulkEdit={handleSaveBulkEdit}
+                onCancelBulkEdit={handleCancelBulkEdit}
+                onAddBulkRow={handleAddBulkRow}
+                onUpdateBulkField={handleUpdateBulkField}
+                onDeleteBulkRow={handleDeleteBulkRow}
+                onClearAllStudents={handleClearAllStudents}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                filterClass={filterClass}
+                setFilterClass={setFilterClass}
+                filterDivision={filterDivision}
+                setFilterDivision={setFilterDivision}
+                filterShift={filterShift}
+                setFilterShift={setFilterShift}
+                filterGender={filterGender}
+                setFilterGender={setFilterGender}
+                availableClassLevels={availableClassLevels}
+                allUniqueDivisions={allUniqueDivisions}
+                defaultClasses={DEFAULT_CLASSES}
+                defaultDivisions={DEFAULT_DIVISIONS}
+                studentSortField={studentSortField}
+                studentSortDirection={studentSortDirection}
+                onStudentSort={handleStudentSort}
+                quickAddRollNo={quickAddRollNo}
+                setQuickAddRollNo={setQuickAddRollNo}
+                quickAddAdmNo={quickAddAdmNo}
+                setQuickAddAdmNo={setQuickAddAdmNo}
+                quickAddSamasthaId={quickAddSamasthaId}
+                setQuickAddSamasthaId={setQuickAddSamasthaId}
+                quickAddName={quickAddName}
+                setQuickAddName={setQuickAddName}
+                quickAddGender={quickAddGender}
+                setQuickAddGender={setQuickAddGender}
+                quickAddClass={quickAddClass}
+                setQuickAddClass={setQuickAddClass}
+                quickAddDiv={quickAddDiv}
+                setQuickAddDiv={setQuickAddDiv}
+                quickAddShift={quickAddShift}
+                setQuickAddShift={setQuickAddShift}
+                quickAddPhone={quickAddPhone}
+                setQuickAddPhone={setQuickAddPhone}
+                quickAddCustomPin={quickAddCustomPin}
+                setQuickAddCustomPin={setQuickAddCustomPin}
+                computeNextRoll={computeNextRoll}
+                onInlineQuickAddStudent={handleInlineQuickAddStudent}
+                isPlaceholderStudent={isPlaceholderStudent}
+                onUpdateStudentRollInline={handleUpdateStudentRollInline}
+                onEditStudent={(s) => setEditingStudent(s)}
+                onDeleteStudent={handleDeleteStudent}
+                onShowToast={showToast}
+                onBackToStep1={() => setActiveTab("portal")}
+                onProceedToStep3={() => setActiveTab("halls")}
+              />
             </motion.div>
           )}
 
-          {/* TAB 2: HALLS CONFIGURATION */}
+          {/* TAB 2: HALLS CONFIGURATION (STEP 3) */}
           {activeTab === "halls" && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="space-y-5"
             >
-              
-              {/* TOP HEADER & SHIFT CONTROL PANEL */}
-              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-                
-                {/* Title & Quick Stats */}
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <div className="p-1.5 bg-emerald-100 text-emerald-800 rounded-lg">
-                        <Building2 className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h2 className="font-display font-black text-slate-800 text-base sm:text-lg">
-                          {lang === "ml" ? "ഹാളുകളുടെ ക്രമീകരണം" : "Exam Halls Management"}
-                        </h2>
-                        <p className="text-2xs text-slate-500">
-                          {lang === "ml" 
-                            ? "പരീക്ഷ ഹാളുകൾ, ബെഞ്ചുകളുടെ എണ്ണം, പ്രത്യേക ക്ലാസ്സ് / ഡിവിഷൻ / ജെൻഡർ തിരിവുകൾ ലളിതമായി സജ്ജീകരിക്കുക."
-                            : "Configure exam halls, bench counts, class/division allocations, and gender targeting effortlessly."}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Quick Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleQuickAddHall}
-                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>{lang === "ml" ? "പുതിയ ഹാൾ ചേർക്കുക" : "Add New Hall"}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowHallPlannerModal(true)}
-                        className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                      >
-                        <CalendarDays className="w-4 h-4" />
-                        <span>{lang === "ml" ? "ഹാൾ പ്ലാനർ" : "Hall Planner"}</span>
-                      </button>
-
-
-
-                    {halls.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={expandedHallIds.length > 0 ? collapseAllHalls : expandAllHalls}
-                        className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-                      >
-                        {expandedHallIds.length > 0 ? (
-                          <>
-                            <ChevronUp className="w-3.5 h-3.5" />
-                            <span>{lang === "ml" ? "എല്ലാം ചുരുക്കുക" : "Collapse All"}</span>
-                          </>
-                        ) : (
-                          <>
-                            <ChevronDown className="w-3.5 h-3.5" />
-                            <span>{lang === "ml" ? "എല്ലാം കാണുക" : "Expand All"}</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* SMART VALIDATION WARNINGS BANNER */}
-                {hallValidationWarnings.length > 0 && (
-                  <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 space-y-1">
-                    <div className="text-2xs font-black text-amber-900 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                      <span>{lang === "ml" ? "സ്മാർട്ട് വാണിംഗ് സിസ്റ്റം (Smart Hall Diagnostics):" : "Smart Hall Diagnostics Warnings:"}</span>
-                    </div>
-                    <div className="space-y-1">
-                      {hallValidationWarnings.map((w) => (
-                        <p key={w.id} className="text-3xs text-amber-800 leading-relaxed">
-                          {w.msg}
-                        </p>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              </div>
-
-              {/* HALLS LIST / GRID */}
-              {halls.length === 0 ? (
-                <div className="text-center py-12 px-4 bg-white rounded-2xl border border-dashed border-slate-300 shadow-xs">
-                  <Building2 className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-                  <h3 className="text-sm font-extrabold text-slate-800">
-                    {lang === "ml" ? "ഹാളുകളൊന്നും ചേർത്തിട്ടില്ല" : "No exam halls configured yet"}
-                  </h3>
-                  <p className="text-2xs text-slate-500 mt-1 max-w-sm mx-auto">
-                    {lang === "ml"
-                      ? "മുകളിലെ 'പുതിയ ഹാൾ ചേർക്കുക' ബട്ടൺ വഴിയോ അല്ലെങ്കിൽ താഴെ 1-ക്ലിക്ക് പ്രിസെറ്റ് വഴിയോ ഹാളുകൾ തയ്യാറാക്കുക."
-                      : "Click 'Add New Hall' or choose a quick 1-click preset below to start."}
-                  </p>
-                  <div className="mt-4 flex items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleQuickAddHall}
-                      className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 shadow-xs cursor-pointer hover:bg-emerald-700 transition"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>{lang === "ml" ? "ഹാൾ ചേർക്കുക" : "Add Hall"}</span>
-                    </button>
-
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {halls.map((hall, hIndex) => {
-                    const isExpanded = isHallExpanded(hall.id);
-                    const defaultHallName = lang === "ml" ? `ഹാൾ ${hIndex + 1}` : `Hall ${hIndex + 1}`;
-                    const displayName = hall.name.trim() || defaultHallName;
-                    const hasExplicitCapacity = Boolean(hall.benchCapacity && hall.benchCapacity > 0);
-                    
-                    const isReservedForCohorts = hall.reservedClasses && hall.reservedClasses.length > 0;
-
-                    return (
-                      <div
-                        key={`${hall.id}-${hIndex}`}
-                        className={`bg-white rounded-2xl border transition-all duration-200 shadow-xs overflow-hidden ${
-                          isExpanded 
-                            ? "border-emerald-400 ring-2 ring-emerald-500/10 shadow-md" 
-                            : "border-slate-200 hover:border-slate-300"
-                        }`}
-                      >
-                        {/* 1. COLLAPSED VIEW (Clean, compact summary to prevent accidental edits) */}
-                        {!isExpanded ? (
-                          <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/40 hover:bg-slate-50/80 transition">
-                            <div className="flex items-center gap-3 flex-1 min-w-0">
-                              <span className="w-7 h-7 rounded-xl bg-emerald-100 text-emerald-800 font-mono font-black text-xs flex items-center justify-center shrink-0">
-                                {hIndex + 1}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <h3 className="font-display font-black text-slate-800 text-sm sm:text-base truncate">
-                                    {displayName}
-                                  </h3>
-                                  <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200/60 rounded-md text-3xs font-black font-mono">
-                                    🪑 {hall.benchesCount} {lang === "ml" ? "ബെഞ്ചുകൾ" : "benches"}
-                                    {hasExplicitCapacity ? (
-                                      <> • <strong className="text-emerald-900 font-black">{hall.benchesCount * hall.benchCapacity}</strong> {lang === "ml" ? "സീറ്റുകൾ" : "seats"} ({hall.benchCapacity}/bench)</>
-                                    ) : (
-                                      <> • {lang === "ml" ? "ഓട്ടോമാറ്റിക് ക്രമീകരണം" : "Auto Dynamic"}</>
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5 flex-wrap mt-1 text-3xs">
-                                  {/* Gender Pill */}
-                                  <span className={`px-1.5 py-0.5 rounded-md font-bold ${
-                                    hall.reservedGender === "Male"
-                                      ? "bg-blue-50 text-blue-700 border border-blue-200"
-                                      : hall.reservedGender === "Female"
-                                      ? "bg-pink-50 text-pink-700 border border-pink-200"
-                                      : "bg-slate-100 text-slate-600"
-                                  }`}>
-                                    {hall.reservedGender === "Male" ? "👦 ആൺകുട്ടികൾ" : hall.reservedGender === "Female" ? "👧 പെൺകുട്ടികൾ" : "👥 എല്ലാവരും"}
-                                  </span>
-
-                                  {/* Shift Pill */}
-                                  {shiftsCount > 1 && (
-                                    <span className={`px-1.5 py-0.5 rounded-md font-bold border text-[10px] ${
-                                      !hall.reservedShift || hall.reservedShift === "None"
-                                        ? "bg-purple-100/90 text-purple-900 border-purple-300"
-                                        : "bg-indigo-50 text-indigo-800 border-indigo-200"
-                                    }`}>
-                                      ⏰ {!hall.reservedShift || hall.reservedShift === "None" 
-                                        ? (lang === "ml" ? (shiftsCount >= 3 ? "✨ എല്ലാ ഷിഫ്റ്റിലും (Shared Hall)" : "✨ രണ്ട് ഷിഫ്റ്റിലും (Shared Hall)") : (shiftsCount >= 3 ? "✨ Shared (All Shifts)" : "✨ Shared (Shift 1 & 2)"))
-                                        : `${hall.reservedShift} ${lang === "ml" ? "മാത്രം" : "Only"}`}
-                                    </span>
-                                  )}
-
-                                  {/* Cohorts Pill */}
-                                  <span className={`px-1.5 py-0.5 rounded-md font-bold ${
-                                    isReservedForCohorts
-                                      ? "bg-amber-50 text-amber-800 border border-amber-200"
-                                      : "bg-emerald-50 text-emerald-700"
-                                  }`}>
-                                    🎯 {isReservedForCohorts 
-                                      ? `${hall.reservedClasses?.length} ${lang === "ml" ? "ക്ലാസ്സുകൾ നിശ്ചയിച്ചു" : "classes assigned"}` 
-                                      : (lang === "ml" ? "എല്ലാ ക്ലാസ്സുകളും" : "All Classes")}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Actions on Collapsed Card */}
-                            <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => toggleHallExpanded(hall.id)}
-                                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-black transition flex items-center gap-1 cursor-pointer"
-                              >
-                                <Edit className="w-3.5 h-3.5" />
-                                <span>{lang === "ml" ? "എഡിറ്റ് ചെയ്യുക" : "Edit / Expand"}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicateHall(hall.id)}
-                                className="p-2 text-slate-400 hover:text-emerald-700 hover:bg-slate-100 rounded-xl transition cursor-pointer"
-                                title={lang === "ml" ? "ഈ ഹാൾ കോപ്പി ചെയ്യുക" : "Duplicate Hall"}
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteHall(hall.id)}
-                                className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition cursor-pointer"
-                                title={lang === "ml" ? "ഹാൾ ഡിലീറ്റ് ചെയ്യുക" : "Delete Hall"}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          /* 2. EXPANDED VIEW (Active 3-Section Configuration Card) */
-                          <div className="p-4 sm:p-5 space-y-4 bg-slate-50/50">
-                            {/* Header Bar */}
-                            <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                              <div className="flex items-center gap-3 flex-1 min-w-0">
-                                <span className="w-8 h-8 rounded-xl bg-emerald-600 text-white font-mono font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
-                                  {hIndex + 1}
-                                </span>
-                                <div className="flex-1 min-w-0">
-                                  <label className="block text-3xs font-extrabold text-emerald-800 uppercase tracking-wider mb-1">
-                                    {lang === "ml" ? "ഹാളിന്റെ പേര് (Hall Name):" : "Hall Name / Identifier:"}
-                                  </label>
-                                  <input
-                                    id={"hall-name-input-" + hall.id}
-                                    type="text"
-                                    value={hall.name || ""}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, name: val } : h));
-                                    }}
-                                    className="font-display font-black text-slate-900 text-sm sm:text-base bg-white focus:ring-2 focus:ring-emerald-500 rounded-xl px-3 py-1.5 border border-emerald-300 transition w-full outline-none shadow-2xs"
-                                    placeholder={lang === "ml" ? `ഹാളിന്റെ പേര് നൽകുക (ഉദാ: Main Hall, Room 1) - നൽകിയില്ലെങ്കിൽ ${defaultHallName} എന്ന് സ്വയം എടുക്കും` : `Enter hall name (Default: ${defaultHallName})`}
-                                  />
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => toggleHallExpanded(hall.id)}
-                                className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shrink-0"
-                              >
-                                ✕ {lang === "ml" ? "ചുരുക്കുക" : "Collapse"}
-                              </button>
-                            </div>
-
-                            {/* SECTION 1: BASIC DETAILS & CAPACITY */}
-                            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                              <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
-                                <span className="text-base">🏢</span>
-                                <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                                  {lang === "ml" ? "സെക്ഷൻ 1: ബെഞ്ചുകളും സീറ്റിംഗ് ശേഷിയും" : "Section 1: Benches & Capacity"}
-                                </h4>
-                              </div>
-
-                              <div className="bg-slate-50 p-3 sm:p-4 rounded-xl border border-slate-200">
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
-                                  {/* Left Box: Bench Count Stepper */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between gap-1">
-                                      <label className="block text-3xs font-extrabold text-slate-700">
-                                        🪑 {lang === "ml" ? "ബെഞ്ചുകളുടെ എണ്ണം:" : "Total Benches:"}
-                                      </label>
-                                      {peakExamStudents > 0 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const smartCalc = Math.max(1, Math.ceil(peakExamStudents / 3));
-                                            setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, benchesCount: smartCalc } : h));
-                                            showToast(
-                                              lang === "ml"
-                                                ? `⚡ ${smartCalc} ബെഞ്ചുകൾ ക്രമീകരിച്ചു (3 പേർ/ബെഞ്ച് കണക്കാക്കി).`
-                                                : `⚡ Set to ${smartCalc} benches (3 students/bench calculation).`,
-                                              "success"
-                                            );
-                                          }}
-                                          className="text-[10px] text-emerald-700 hover:text-emerald-800 font-bold underline cursor-pointer"
-                                          title="3 students per bench calculation"
-                                        >
-                                          {lang === "ml" ? "⚡ സ്മാർട്ട് പ്രീഫിൽ (3/ബെഞ്ച്)" : "⚡ Smart Prefill (3/bench)"}
-                                        </button>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleUpdateHallBenches(hall.id, -1)}
-                                        className="w-8 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-black flex items-center justify-center cursor-pointer shadow-2xs text-sm shrink-0"
-                                      >
-                                        -
-                                      </button>
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        max={500}
-                                        value={hall.benchesCount === 0 || isNaN(hall.benchesCount) ? "" : hall.benchesCount}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          if (val === "") {
-                                            setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, benchesCount: "" as any } : h));
-                                            return;
-                                          }
-                                          const num = parseInt(val, 10);
-                                          if (!isNaN(num)) {
-                                            setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, benchesCount: num } : h));
-                                          }
-                                        }}
-                                        onBlur={() => {
-                                          const num = parseInt(String(hall.benchesCount), 10);
-                                          const safeNum = isNaN(num) || num < 1 ? 1 : Math.min(500, num);
-                                          setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, benchesCount: safeNum } : h));
-                                        }}
-                                        className="flex-1 text-center font-mono font-black text-sm bg-white border border-slate-300 rounded-lg py-1 text-slate-800 shadow-2xs min-w-0"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => handleUpdateHallBenches(hall.id, 1)}
-                                        className="w-8 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-black flex items-center justify-center cursor-pointer shadow-2xs text-sm shrink-0"
-                                      >
-                                        +
-                                      </button>
-                                    </div>
-                                    <div className="text-3xs text-slate-500 font-mono text-center pt-0.5">
-                                      {hasExplicitCapacity ? (
-                                        <span>
-                                          {lang === "ml" ? "സീറ്റിംഗ് ശേഷി:" : "Total Capacity:"}{" "}
-                                          <strong className="text-emerald-700 font-black">
-                                            {(hall.benchesCount || 0) * hall.benchCapacity} {lang === "ml" ? "സീറ്റുകൾ" : "Seats"}
-                                          </strong>{" "}
-                                          ({hall.benchesCount} × {hall.benchCapacity})
-                                        </span>
-                                      ) : (
-                                        <span>
-                                          {lang === "ml" ? "ഡൈനാമിക് ശേഷി:" : "Dynamic Capacity:"}{" "}
-                                          <strong className="text-emerald-700 font-black">
-                                            {(hall.benchesCount || 0) * 2} - {(hall.benchesCount || 0) * 4} {lang === "ml" ? "സീറ്റുകൾ" : "Seats"}
-                                          </strong>{" "}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Right Box: Bench Capacity Mode */}
-                                  <div className="space-y-1.5 sm:border-l sm:border-slate-200 sm:pl-3.5 pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-200">
-                                    <label className="block text-3xs font-extrabold text-slate-700">
-                                      💺 {lang === "ml" ? "ഒരു ബെഞ്ചിൽ കുത്തിയിരുത്തേണ്ട കുട്ടികൾ (Capacity):" : "Bench Capacity:"}
-                                    </label>
-                                    <select
-                                      value={hall.benchCapacity}
-                                      onChange={(e) => {
-                                        const val = Number(e.target.value);
-                                        setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, benchCapacity: val, isAutomaticCapacity: val === 0 } : h));
-                                      }}
-                                      className="w-full py-2 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 cursor-pointer shadow-2xs outline-none"
-                                    >
-                                      <option value={0}>✨ Auto (Dynamic) - ഓട്ടോമാറ്റിക് ക്രമീകരണം (2, 3, 4, 5, 6 പേർ)</option>
-                                      <option value={2}>2 Seater (2 Seats/Bench)</option>
-                                      <option value={3}>3 Seater (3 Seats/Bench)</option>
-                                      <option value={1}>1 Seater (Single Student per Bench)</option>
-                                      <option value={4}>4 Seater (4 Seats/Bench)</option>
-                                      <option value={5}>5 Seater (5 Seats/Bench)</option>
-                                      <option value={6}>6 Seater (6 Seats/Bench)</option>
-                                    </select>
-                                    <div className="text-3xs text-slate-500 pt-0.5">
-                                      {hall.benchCapacity === 0 
-                                        ? (lang === "ml" ? "✨ കുട്ടികളുടെ എണ്ണത്തിനനുസരിച്ച് ബെഞ്ചുകളിൽ ക്രമീകരിക്കുന്നു" : "✨ Automatically adapts to student strength") 
-                                        : `${hall.benchCapacity} ${lang === "ml" ? "സീറ്റുകൾ വീതം ഒരു ബെഞ്ചിൽ" : "seats per bench"}`}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* SECTION 2: GENDER TARGET & ZONE BENCH DISTRIBUTION */}
-                            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-base">🚻</span>
-                                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                                    {lang === "ml" ? "സെക്ഷൻ 2: ലിംഗഭേദവും ആൺ/പെൺ സോൺ വിഭജനവും" : "Section 2: Gender & Zone Bench Distribution"}
-                                  </h4>
-                                </div>
-                              </div>
-
-                              <div className="space-y-3">
-                                <div>
-                                  <label className="block text-3xs font-extrabold text-slate-700 mb-1.5">
-                                    {lang === "ml" ? "ലിംഗഭേദം (Gender Target):" : "Gender Target:"}
-                                  </label>
-                                  <div className="grid grid-cols-3 gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedGender: "None" } : h))}
-                                      className={`py-1.5 px-2 rounded-xl text-xs font-black transition cursor-pointer text-center ${
-                                        hall.reservedGender === "None"
-                                          ? "bg-slate-900 text-white shadow-2xs"
-                                          : "bg-slate-100 border border-slate-200 text-slate-700 hover:bg-slate-200"
-                                      }`}
-                                    >
-                                      👥 {lang === "ml" ? "എല്ലാവരും (All)" : "All"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedGender: "Male" } : h))}
-                                      className={`py-1.5 px-2 rounded-xl text-xs font-black transition cursor-pointer text-center ${
-                                        hall.reservedGender === "Male"
-                                          ? "bg-blue-600 text-white shadow-2xs"
-                                          : "bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100"
-                                      }`}
-                                    >
-                                      👦 {lang === "ml" ? "ആൺകുട്ടികൾ" : "Boys Only"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedGender: "Female" } : h))}
-                                      className={`py-1.5 px-2 rounded-xl text-xs font-black transition cursor-pointer text-center ${
-                                        hall.reservedGender === "Female"
-                                          ? "bg-pink-600 text-white shadow-2xs"
-                                          : "bg-pink-50 border border-pink-200 text-pink-800 hover:bg-pink-100"
-                                      }`}
-                                    >
-                                      👧 {lang === "ml" ? "പെൺകുട്ടികൾ" : "Girls Only"}
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* BOYS & GIRLS ZONE BENCH STEPPER (STRICT SIDE-BY-SIDE 2 COLUMNS ON ALL SCREENS) */}
-                                {hall.reservedGender === "None" && (
-                                  <div className="bg-gradient-to-r from-blue-50/80 via-purple-50/40 to-pink-50/80 p-3 rounded-xl border border-slate-200 space-y-2.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <div>
-                                        <label className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                                          <span>🚻 {lang === "ml" ? "ബോയ്സ് & ഗേൾസ് സോൺ ബെഞ്ചുകൾ:" : "Boys & Girls Zone Bench Distribution:"}</span>
-                                        </label>
-                                        <p className="text-[10.5px] text-slate-600 mt-0.5">
-                                          {lang === "ml"
-                                            ? `ആകെ ${hall.benchesCount} ബെഞ്ചുകളിൽ ആൺകുട്ടികൾക്കും പെൺകുട്ടികൾക്കും ബെഞ്ചുകൾ തിരിക്കാം.`
-                                            : `Allocate ${hall.benchesCount} total benches between Boys and Girls sides.`}
-                                        </p>
-                                      </div>
-
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                        {/* SWAP SIDES TOGGLE BUTTON */}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const currentSide = hall.zoneSideAssignment || "BoysLeft_GirlsRight";
-                                            const newSide = currentSide === "BoysLeft_GirlsRight" ? "BoysRight_GirlsLeft" : "BoysLeft_GirlsRight";
-                                            setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, zoneSideAssignment: newSide } : h));
-                                            showToast(
-                                              lang === "ml"
-                                                ? (newSide === "BoysRight_GirlsLeft" ? "🔄 ഗേൾസ് ഇടതും ബോയ്സ് വലതുമാക്കി മാറ്റി." : "🔄 ബോയ്സ് ഇടതും ഗേൾസ് വലതുമാക്കി മാറ്റി.")
-                                                : (newSide === "BoysRight_GirlsLeft" ? "🔄 Swapped: Girls on Left, Boys on Right" : "🔄 Swapped: Boys on Left, Girls on Right"),
-                                              "success"
-                                            );
-                                          }}
-                                          className="px-2.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-3xs sm:text-xs font-extrabold transition cursor-pointer shadow-2xs flex items-center gap-1"
-                                          title={lang === "ml" ? "ലെഫ്റ്റ്/റൈറ്റ് സൈഡുകൾ മാറ്റുക" : "Swap Left and Right side positioning"}
-                                        >
-                                          <span>🔄</span>
-                                          <span>{lang === "ml" ? "സോണുകൾ മാറ്റുക (Swap Sides)" : "Swap Sides"}</span>
-                                        </button>
-
-                                        {/* AUTO FIT BUTTON */}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const totalBoys = students.filter(s => s.gender === "Male").length;
-                                            const totalGirls = students.filter(s => s.gender === "Female").length;
-                                            handleAutoFitHallBenches(hall.id, totalBoys, totalGirls);
-                                          }}
-                                          className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-3xs sm:text-xs font-extrabold transition cursor-pointer shadow-2xs flex items-center gap-1"
-                                        >
-                                          <span>⚡</span>
-                                          <span>{lang === "ml" ? "ഓട്ടോ-ഫിറ്റ്" : "Auto-Fit"}</span>
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    {/* Orientation Status Banner */}
-                                    <div className="flex items-center justify-between px-2.5 py-1 bg-white/90 rounded-lg border border-purple-200 text-3xs font-mono font-bold text-slate-700 flex-wrap gap-1">
-                                      <span className="text-slate-500">
-                                        📍 {lang === "ml" ? "ഇപ്പോഴത്തെ ബോയ്സ്/ഗേൾസ് സൈഡ്:" : "Current Orientation:"}
-                                      </span>
-                                      <span className="text-purple-900 font-black">
-                                        {hall.zoneSideAssignment === "BoysRight_GirlsLeft"
-                                          ? (lang === "ml" ? "⬅️ ഗേൾസ് സോൺ (ഇടത്) | ➡️ ബോയ്സ് സോൺ (വലത്)" : "⬅️ Girls Zone (Left) | ➡️ Boys Zone (Right)")
-                                          : (lang === "ml" ? "⬅️ ബോയ്സ് സോൺ (ഇടത്) | ➡️ ഗേൾസ് സോൺ (വലത്)" : "⬅️ Boys Zone (Left) | ➡️ Girls Zone (Right)")}
-                                      </span>
-                                    </div>
-
-                                    {/* Strict 2-Column Side-by-Side Left & Right Zone Cards on ALL devices */}
-                                    {(() => {
-                                      const isSwapped = hall.zoneSideAssignment === "BoysRight_GirlsLeft";
-
-                                      const boysCard = (
-                                        <div key="boys-card" className="bg-white p-2.5 sm:p-3 rounded-xl border border-blue-200 flex flex-col justify-between gap-1.5 shadow-2xs">
-                                          <div>
-                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5">
-                                              <span className="text-xs font-black text-blue-900">👦 {lang === "ml" ? "ബോയ്സ് സോൺ" : "Boys Zone"}</span>
-                                              <span className="text-[8.5px] sm:text-[9px] px-1.5 py-0.2 rounded-md bg-blue-100 text-blue-800 font-extrabold font-mono w-fit">
-                                                {isSwapped ? (lang === "ml" ? "വലത് (Right)" : "Right Side") : (lang === "ml" ? "ഇടത് (Left)" : "Left Side")}
-                                              </span>
-                                            </div>
-                                            <span className="text-[9.5px] text-slate-500 font-mono">Boys Benches</span>
-                                          </div>
-                                          <div className="flex items-center justify-between gap-1 pt-0.5">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleAdjustZoneBenches(hall.id, "boys", -1)}
-                                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-800 font-black border border-slate-300 flex items-center justify-center cursor-pointer text-xs sm:text-sm shadow-3xs shrink-0"
-                                            >
-                                              -
-                                            </button>
-                                            <span className="font-mono font-black text-sm sm:text-base text-blue-950 text-center flex-1">
-                                              {typeof hall.boysBenchesCount === "number" ? hall.boysBenchesCount : Math.ceil(hall.benchesCount / 2)}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleAdjustZoneBenches(hall.id, "boys", 1)}
-                                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-800 font-black border border-slate-300 flex items-center justify-center cursor-pointer text-xs sm:text-sm shadow-3xs shrink-0"
-                                            >
-                                              +
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-
-                                      const girlsCard = (
-                                        <div key="girls-card" className="bg-white p-2.5 sm:p-3 rounded-xl border border-pink-200 flex flex-col justify-between gap-1.5 shadow-2xs">
-                                          <div>
-                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5">
-                                              <span className="text-xs font-black text-pink-900">👧 {lang === "ml" ? "ഗേൾസ് സോൺ" : "Girls Zone"}</span>
-                                              <span className="text-[8.5px] sm:text-[9px] px-1.5 py-0.2 rounded-md bg-pink-100 text-pink-800 font-extrabold font-mono w-fit">
-                                                {isSwapped ? (lang === "ml" ? "ഇടത് (Left)" : "Left Side") : (lang === "ml" ? "വലത് (Right)" : "Right Side")}
-                                              </span>
-                                            </div>
-                                            <span className="text-[9.5px] text-slate-500 font-mono">Girls Benches</span>
-                                          </div>
-                                          <div className="flex items-center justify-between gap-1 pt-0.5">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleAdjustZoneBenches(hall.id, "girls", -1)}
-                                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-100 hover:bg-pink-100 text-slate-800 font-black border border-slate-300 flex items-center justify-center cursor-pointer text-xs sm:text-sm shadow-3xs shrink-0"
-                                            >
-                                              -
-                                            </button>
-                                            <span className="font-mono font-black text-sm sm:text-base text-pink-950 text-center flex-1">
-                                              {typeof hall.girlsBenchesCount === "number" ? hall.girlsBenchesCount : Math.floor(hall.benchesCount / 2)}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() => handleAdjustZoneBenches(hall.id, "girls", 1)}
-                                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-100 hover:bg-pink-100 text-slate-800 font-black border border-slate-300 flex items-center justify-center cursor-pointer text-xs sm:text-sm shadow-3xs shrink-0"
-                                            >
-                                              +
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-
-                                      return (
-                                        <div className="grid grid-cols-2 gap-2 sm:gap-3 pt-1">
-                                          {isSwapped ? [girlsCard, boysCard] : [boysCard, girlsCard]}
-                                        </div>
-                                      );
-                                    })()}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* SECTION 3: SHIFT AVAILABILITY & CLASS RESTRICTIONS */}
-                            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                              <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
-                                <span className="text-base">⏰</span>
-                                <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                                  {lang === "ml" ? "സെക്ഷൻ 3: ഷിഫ്റ്റുകളും അലോട്ട് ചെയ്ത ക്ലാസ്സുകളും" : "Section 3: Shifts & Allowed Classes"}
-                                </h4>
-                              </div>
-
-                               {/* ADVANCED COLLAPSIBLE ACCORDION: PER-HALL DAY AVAILABILITY */}
-                               <details className="group bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                                 <summary className="text-xs font-black text-slate-800 hover:text-emerald-700 cursor-pointer select-none flex items-center justify-between">
-                                   <div className="flex items-center gap-2">
-                                     <span>📅</span>
-                                     <span>{lang === "ml" ? "ഈ ഹാൾ ലഭ്യമായ ദിവസങ്ങൾ (Day Availability)" : "Exam Day Availability Schedule"}</span>
-                                   </div>
-                                   <div className="flex items-center gap-1.5">
-                                     <span className="text-[10px] font-mono font-bold text-slate-500">
-                                       {(!hall.availableDayNums || hall.availableDayNums.length === 0) 
-                                         ? (lang === "ml" ? "എല്ലാ ദിവസവും (All Days)" : "All Days Default") 
-                                         : `${hall.availableDayNums.length} ${lang === "ml" ? "ദിവസങ്ങൾ മാത്രം" : "Days Selected"}`}
-                                     </span>
-                                     <span className="text-slate-400 group-open:rotate-180 transition-transform text-xs">▼</span>
-                                   </div>
-                                 </summary>
-
-                                 <div className="pt-3 mt-2 border-t border-slate-200 space-y-2">
-                                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                                     {lang === "ml"
-                                       ? "ഈ പരീക്ഷാ ഹാൾ ഏതെല്ലാം ദിവസങ്ങളിൽ ലഭ്യമാകണം എന്ന് തിരഞ്ഞെടുക്കുക. (ഡിഫോൾട്ട് ആയി എല്ലാ ദിവസവും ലഭ്യമാണ്)."
-                                       : "Select which exam days this particular hall should be available. (Defaults to all days if none checked)."}
-                                   </p>
-
-                                   <div className="flex items-center gap-2 flex-wrap pt-1">
-                                     <button
-                                       type="button"
-                                       onClick={() => {
-                                         setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, availableDayNums: undefined } : h));
-                                         showToast(lang === "ml" ? "എല്ലാ ദിവസവും ലഭ്യമാക്കി (Reset to All Days)." : "Reset to all days available.", "success");
-                                       }}
-                                       className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                                         !hall.availableDayNums || hall.availableDayNums.length === 0
-                                           ? "bg-emerald-600 text-white"
-                                           : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
-                                       }`}
-                                     >
-                                       ✨ {lang === "ml" ? "എല്ലാ ദിവസവും (All Days)" : "All Days (Default)"}
-                                     </button>
-
-                                     {[1, 2, 3, 4, 5, 6, 7].map(dNum => {
-                                       return (
-                                         <button
-                                           key={dNum}
-                                           type="button"
-                                           onClick={() => {
-                                             let updated: number[];
-                                             const cur = hall.availableDayNums || [1, 2, 3, 4, 5, 6, 7];
-                                             if (cur.includes(dNum)) {
-                                               updated = cur.filter(d => d !== dNum);
-                                             } else {
-                                               updated = [...cur, dNum].sort((a, b) => a - b);
-                                             }
-                                             if (updated.length >= 7) updated = [];
-                                             setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, availableDayNums: updated } : h));
-                                           }}
-                                           className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1 ${
-                                             (hall.availableDayNums || []).includes(dNum)
-                                               ? "bg-purple-700 text-white shadow-2xs"
-                                               : "bg-white border border-slate-300 text-slate-500 hover:bg-slate-100"
-                                           }`}
-                                         >
-                                           <span>Day {dNum}</span>
-                                         </button>
-                                       );
-                                     })}
-                                   </div>
-                                 </div>
-                               </details>
-
-                              {/* Multi-Shift Hall Assignment (If shiftsCount > 1) */}
-                              {shiftsCount > 1 && (
-                                <div className="bg-purple-50/70 p-3 rounded-xl border border-purple-200 space-y-2">
-                                  <div className="flex items-center justify-between">
-                                    <label className="block text-3xs font-extrabold text-purple-900">
-                                      ⏰ {lang === "ml" ? "ഈ ഹാൾ ലഭ്യമാകുന്ന ഷിഫ്റ്റ് (Shift Availability):" : "Hall Shift Availability:"}
-                                    </label>
-                                  </div>
-                                  <div className="flex gap-2 flex-wrap">
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedShift: "None" } : h))}
-                                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                        !hall.reservedShift || hall.reservedShift === "None"
-                                          ? "bg-purple-700 text-white shadow-2xs"
-                                          : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
-                                      }`}
-                                    >
-                                      <span>✨</span>
-                                      <span>{lang === "ml" ? (shiftsCount >= 3 ? "എല്ലാ ഷിഫ്റ്റിലും (Shared)" : "രണ്ട് ഷിഫ്റ്റിലും (Shared Hall)") : (shiftsCount >= 3 ? "All Shifts (Shared)" : "Both Shifts (Shared)")}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedShift: "Shift 1" } : h))}
-                                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                        hall.reservedShift === "Shift 1"
-                                          ? "bg-amber-500 text-white shadow-2xs"
-                                          : "bg-white border border-amber-200 text-amber-800 hover:bg-amber-50"
-                                      }`}
-                                    >
-                                      <span>🌅</span>
-                                      <span>Shift 1 {lang === "ml" ? "മാത്രം" : "Only"}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedShift: "Shift 2" } : h))}
-                                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                        hall.reservedShift === "Shift 2"
-                                          ? "bg-purple-600 text-white shadow-2xs"
-                                          : "bg-white border border-purple-200 text-purple-800 hover:bg-purple-50"
-                                      }`}
-                                    >
-                                      <span>🌇</span>
-                                      <span>Shift 2 {lang === "ml" ? "മാത്രം" : "Only"}</span>
-                                    </button>
-                                    {shiftsCount >= 3 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setHalls(prev => prev.map(h => h.id === hall.id ? { ...h, reservedShift: "Shift 3" } : h))}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                          hall.reservedShift === "Shift 3"
-                                            ? "bg-teal-600 text-white shadow-2xs"
-                                            : "bg-white border border-teal-200 text-teal-800 hover:bg-teal-50"
-                                        }`}
-                                      >
-                                        <span>🌙</span>
-                                        <span>Shift 3 {lang === "ml" ? "മാത്രം" : "Only"}</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* OPTIONAL CLASS & DIVISION RESTRICTIONS */}
-                              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5">
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                  <div>
-                                    <label className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                                      <span>🎯 {lang === "ml" ? "ഹാളിലെ ക്ലാസ്സുകൾ (Class Assignment):" : "Classes allowed in this Hall:"}</span>
-                                    </label>
-                                    <p className="text-3xs text-slate-500 mt-0.5">
-                                      {!isReservedForCohorts
-                                        ? (lang === "ml" ? "✨ ഡിഫോൾട്ട്: ഈ ഷിഫ്റ്റിലെ എല്ലാ ക്ലാസ്സുകളിലെയും കുട്ടികൾക്ക് ഈ ഹാളിൽ പ്രവേശനമുണ്ട്." : "✨ Default: Open to all classes writing exams in this shift.")
-                                        : (lang === "ml" ? "⚠️ പ്രത്യേകമായി തെരഞ്ഞെടുത്ത ക്ലാസ്സുകൾ/ഡിവിഷനുകൾ മാത്രം ഈ ഹാളിൽ പരീക്ഷ എഴുതും." : "⚠️ Restricted to selected classes/divisions only.")}
-                                    </p>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    {isReservedForCohorts ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSetHallAllCohorts(hall.id)}
-                                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-3xs font-black transition cursor-pointer shadow-xs"
-                                      >
-                                        👥 {lang === "ml" ? "എല്ലാ ക്ലാസ്സുകൾക്കുമായി തുറക്കുക (Reset to All)" : "Reset to All Classes"}
-                                      </button>
-                                    ) : (
-                                      <span className="px-2.5 py-1 bg-emerald-100/80 text-emerald-800 border border-emerald-300 rounded-lg text-3xs font-black">
-                                        ✓ {lang === "ml" ? "എല്ലാ ക്ലാസ്സുകളും (ഓട്ടോമാറ്റിക്)" : "All Classes (Automatic)"}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Collapsible Class Restrictor */}
-                                <details className="group mt-1 pt-1 border-t border-slate-200" open={isReservedForCohorts}>
-                                  <summary className="text-3xs font-bold text-slate-600 hover:text-emerald-700 cursor-pointer select-none py-1 flex items-center justify-between">
-                                    <span>
-                                      {isReservedForCohorts 
-                                        ? (lang === "ml" ? "⚙️ തെരഞ്ഞെടുത്ത ക്ലാസ്സുകൾ മാറ്റാൻ ക്ലിക്ക് ചെയ്യുക" : "⚙️ Edit Selected Classes")
-                                        : (lang === "ml" ? "⚙️ ഓപ്ഷണൽ: ഈ ഹാൾ പ്രത്യേക ക്ലാസ്സുകൾക്ക് മാത്രമായി മാറ്റിവെക്കണോ? (ഇവിടെ ക്ലിക്ക് ചെയ്യുക)" : "⚙️ Optional: Restrict this hall to specific classes/divisions (Click here)")}
-                                    </span>
-                                    <span className="text-slate-400 group-open:rotate-180 transition-transform">▼</span>
-                                  </summary>
-                                  <div className="p-2.5 bg-white rounded-xl border border-slate-200 max-h-56 overflow-y-auto space-y-2 mt-2">
-                                    {groupedClassDivisions.map((grp) => {
-                                      const isClassAllSelected = (hall.reservedClasses || []).some(
-                                        c => c.toLowerCase().trim() === grp.classLevel.toLowerCase().trim()
-                                      );
-
-                                      return (
-                                        <div
-                                          key={grp.classLevel}
-                                          className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-50/80 hover:bg-slate-50 rounded-xl border border-slate-200/80 transition"
-                                        >
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleToggleHallClass(hall.id, grp.classLevel)}
-                                              className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                                                isClassAllSelected
-                                                  ? "bg-emerald-600 text-white shadow-2xs font-black"
-                                                  : "bg-white border border-slate-300 text-slate-800 hover:bg-slate-100"
-                                              }`}
-                                            >
-                                              <span>{grp.classLevel}</span>
-                                              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-                                                isClassAllSelected ? "bg-emerald-800 text-emerald-100" : "bg-slate-200 text-slate-600"
-                                              }`}>
-                                                {grp.totalStudents > 0 ? grp.totalStudents : (lang === "ml" ? "എല്ലാം" : "All")}
-                                              </span>
-                                            </button>
-
-                                            <div className="flex items-center gap-1 flex-wrap pl-1 border-l border-slate-200">
-                                              {grp.divisions.map((divCohort) => {
-                                                const isDivSelected = isClassAllSelected || (hall.reservedClasses || []).some(
-                                                  c => c.toLowerCase().trim() === divCohort.key.toLowerCase().trim()
-                                                );
-
-                                                return (
-                                                  <button
-                                                    key={divCohort.key}
-                                                    type="button"
-                                                    onClick={() => handleToggleHallCohort(hall.id, divCohort.key)}
-                                                    className={`px-2 py-0.5 rounded-md text-3xs font-bold transition cursor-pointer flex items-center gap-1 ${
-                                                      isDivSelected
-                                                        ? "bg-teal-600 text-white shadow-2xs font-black"
-                                                        : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
-                                                    }`}
-                                                  >
-                                                    <span>{divCohort.division ? `${lang === "ml" ? "ഡിവി." : "Div"} ${divCohort.division}` : divCohort.displayName}</span>
-                                                    {divCohort.studentCount > 0 && (
-                                                      <span className={`text-[9px] px-1 rounded-full font-mono ${
-                                                        isDivSelected ? "bg-teal-800 text-white" : "bg-slate-100 text-slate-500"
-                                                      }`}>
-                                                        {divCohort.studentCount}
-                                                      </span>
-                                                    )}
-                                                  </button>
-                                                );
-                                              })}
-                                            </div>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </details>
-                              </div>
-                            </div>
-
-                            {/* Card Bottom Actions */}
-                            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                              <div className="flex items-center gap-2 w-full sm:w-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteHall(hall.id)}
-                                  className="flex-1 sm:flex-none px-3.5 py-2 text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-3xs"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                  <span>{lang === "ml" ? "ഡിലീറ്റ് (Delete)" : "Delete"}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDuplicateHall(hall.id)}
-                                  className="flex-1 sm:flex-none px-3.5 py-2 text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-3xs"
-                                >
-                                  <Copy className="w-4 h-4" />
-                                  <span>{lang === "ml" ? "കോപ്പി (Duplicate)" : "Duplicate"}</span>
-                                </button>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => handleFinishHallConfig(hall.id, defaultHallName)}
-                                className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                              >
-                                <Check className="w-4 h-4" />
-                                <span>{lang === "ml" ? "✓ ഈ ഹാളിന്റെ ക്രമീകരണം പൂർത്തിയായി (ചുരുക്കുക)" : "✓ Save & Collapse Hall"}</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* HALL CONFIGURATION VERIFICATION & CAPACITY SUMMARY DASHBOARD */}
-              {halls.length > 0 && (
-                <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <div className="p-1.5 bg-teal-100 text-teal-800 rounded-lg">
-                        <ShieldCheck className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h3 className="font-display font-black text-slate-800 text-sm sm:text-base">
-                          {lang === "ml" ? "ഹാൾ ക്രമീകരണ സ്ഥിരീകരണം & കപ്പാസിറ്റി സംഗ്രഹം" : "Hall Configuration Verification & Capacity Summary"}
-                        </h3>
-                        <p className="text-3xs text-slate-500">
-                          {lang === "ml" ? "അടുത്ത സ്റ്റെപ്പിലേക്ക് കടക്കുന്നതിന് മുൻപ് സീറ്റുകളുടെ എണ്ണവും ഹാളുകളും ഒത്തുനോക്കുക" : "Verify seating capacities and hall assignments before proceeding"}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 4 Metric Summary Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                      <span className="text-3xs font-extrabold text-slate-500 block uppercase tracking-wider">{lang === "ml" ? "ആകെ ഹാളുകൾ" : "Total Halls"}</span>
-                      <span className="text-lg sm:text-xl font-display font-black text-slate-800 mt-0.5 block">{halls.length}</span>
-                    </div>
-
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                      <span className="text-3xs font-extrabold text-slate-500 block uppercase tracking-wider">{lang === "ml" ? "ആകെ ബെഞ്ചുകൾ" : "Total Benches"}</span>
-                      <span className="text-lg sm:text-xl font-display font-black text-slate-800 mt-0.5 block">{totalBenches}</span>
-                    </div>
-
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                      <span className="text-3xs font-extrabold text-slate-500 block uppercase tracking-wider">{lang === "ml" ? "ലഭ്യമായ സീറ്റുകൾ" : "Available Seats"}</span>
-                      <span className="text-lg sm:text-xl font-display font-black text-emerald-700 mt-0.5 block">
-                        {hasAutoDynamicHalls ? `${totalSeatsMin} - ${totalSeatsMax}` : totalSeatsCapacity}
-                      </span>
-                      <span className="text-[10px] text-slate-500 block">
-                        {hasAutoDynamicHalls ? (lang === "ml" ? "2 - 3 പേർ/ബെഞ്ച് (Auto)" : "2–3 seats/bench") : (lang === "ml" ? "സ്ഥിര ശേഷി" : "Fixed capacity")}
-                      </span>
-                    </div>
-
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                      <span className="text-3xs font-extrabold text-slate-500 block uppercase tracking-wider">{lang === "ml" ? "ആകെ വിദ്യാർത്ഥികൾ" : "Total Students"}</span>
-                      <span className="text-lg sm:text-xl font-display font-black text-blue-700 mt-0.5 block">{totalStudents}</span>
-                      {shiftsMode === "two" && (
-                        <span className="text-[10px] text-purple-700 block font-bold">
-                          {lang === "ml" ? `ഷിഫ്റ്റിൽ: ${peakExamStudents} പേർ` : `Peak shift: ${peakExamStudents}`}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Real-time Seating Status Alert */}
-                  {totalStudents > 0 && (
-                    <div className={`p-3.5 rounded-xl border flex items-start gap-2.5 ${
-                      totalSeatsCapacity >= peakExamStudents
-                        ? "bg-emerald-50/90 border-emerald-200 text-emerald-900"
-                        : "bg-amber-50/90 border-amber-200 text-amber-900"
-                    }`}>
-                      <div className="shrink-0 mt-0.5">
-                        {totalSeatsCapacity >= peakExamStudents ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                        ) : (
-                          <AlertTriangle className="w-5 h-5 text-amber-600" />
-                        )}
-                      </div>
-                      <div className="text-xs space-y-0.5">
-                        <strong className="font-extrabold text-xs sm:text-sm">
-                          {totalSeatsCapacity >= peakExamStudents
-                            ? (lang === "ml" ? "✅ ആവശ്യത്തിന് സീറ്റുകൾ ലഭ്യമാണ് (Capacity OK)" : "✅ Sufficient Seating Capacity Available")
-                            : (lang === "ml" ? "⚠️ കൂടുതൽ ബെഞ്ചുകളോ ഹാളുകളോ ആവശ്യമാണ് (Capacity Deficit)" : "⚠️ Additional Benches or Halls Required")}
-                        </strong>
-                        <p className="text-2xs text-slate-700 leading-relaxed">
-                          {totalSeatsCapacity >= peakExamStudents
-                            ? (lang === "ml" 
-                                ? (shiftsMode === "two"
-                                    ? `ആകെ ${totalStudents} കുട്ടികൾ 2 ഷിഫ്റ്റുകളിലായി പരീക്ഷ എഴുതുന്നു (ഒരു ഷിഫ്റ്റിൽ പരമാവധി ${peakExamStudents} കുട്ടികൾ). ${totalBenches} ബെഞ്ചുകളിലായി ${totalSeatsMin} മുതൽ ${totalSeatsMax} വരെ സീറ്റുകൾ ലഭ്യമാണ് (ഒരു ബെഞ്ചിൽ 2-3 കുട്ടികൾ വീതം). ശേഷി പൂർണ്ണമായും പര്യാപ്തമാണ്.`
-                                    : `ആകെ ${totalStudents} വിദ്യാർത്ഥികൾക്ക് ${totalBenches} ബെഞ്ചുകളിലായി ${hasAutoDynamicHalls ? `${totalSeatsMin} മുതൽ ${totalSeatsMax} വരെ സീറ്റുകൾ ലഭ്യമാണ് (ഒരു ബെഞ്ചിൽ 2 മുതൽ 3 വരെ കുട്ടികൾ വീതം ഇരുത്താം).` : `${totalSeatsCapacity} സീറ്റുകൾ സജ്ജമാണ്.`} സീറ്റിംഗ് ക്രമീകരണത്തിന് ആവശ്യത്തിന് ശേഷിയുണ്ട്.`)
-                                : (shiftsMode === "two"
-                                    ? `Total ${totalStudents} students write across 2 shifts (Peak ${peakExamStudents} per shift). Configured ${totalBenches} benches provide ${totalSeatsMin}–${totalSeatsMax} dynamic seats (2–3 students/bench), which is sufficient.`
-                                    : `Configured ${totalBenches} benches provide ${hasAutoDynamicHalls ? `${totalSeatsMin}–${totalSeatsMax} seats (2–3 per bench)` : `${totalSeatsCapacity} seats`} for ${totalStudents} students. Seating capacity is sufficient.`))
-                            : (lang === "ml"
-                                ? `ആകെ ${peakExamStudents} വിദ്യാർത്ഥികൾക്ക് ഒരു ബെഞ്ചിൽ 3 പേരെ വീതം ഇരുത്തിയാൽ പോലും ചുരുങ്ങിയത് ${Math.ceil(peakExamStudents / 3)} ബെഞ്ചുകൾ ആവശ്യമാണ്. നിലവിൽ ${totalBenches} ബെഞ്ചുകൾ മാത്രമേയുള്ളൂ (${Math.ceil(peakExamStudents / 3) - totalBenches} ബെഞ്ചുകൾ കൂടി കുറവുണ്ട്). കൂടുതൽ ഹാളുകളോ ബെഞ്ചുകളോ ചേർക്കുക.`
-                                : `For ${peakExamStudents} students, at least ${Math.ceil(peakExamStudents / 3)} benches (at 3/bench) are needed. You currently have ${totalBenches} benches (Short by ${Math.ceil(peakExamStudents / 3) - totalBenches} benches). Please add more benches or halls.`)}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Multi-Shift Quick Breakdown */}
-                  {shiftsCount > 1 && (
-                    <div className="p-3 bg-purple-50/50 rounded-xl border border-purple-100 flex flex-wrap items-center justify-between gap-2 text-2xs">
-                      <div className="font-bold text-purple-900">⏰ {lang === "ml" ? "ഷിഫ്റ്റ് തിരിച്ചുള്ള വിദ്യാർത്ഥികൾ:" : "Shift-wise Student Breakdown:"}</div>
-                      <div className="flex gap-2 font-mono font-black text-purple-800">
-                        <span className="bg-white px-2 py-0.5 rounded-md border border-purple-200">Shift 1: {shift1Count} കുട്ടികൾ</span>
-                        <span className="bg-white px-2 py-0.5 rounded-md border border-purple-200">Shift 2: {shift2Count} കുട്ടികൾ</span>
-                        {shiftsCount >= 3 && <span className="bg-white px-2 py-0.5 rounded-md border border-purple-200">Shift 3: {shift3Count} കുട്ടികൾ</span>}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* STEP 3 COMPLETION BANNER */}
-              <div className="bg-gradient-to-r from-emerald-900 to-teal-900 border border-emerald-700 text-white p-3.5 sm:p-4 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3 shadow-md">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-500 text-slate-950 font-black flex items-center justify-center text-sm shrink-0">
-                    ✓
-                  </div>
-                  <div>
-                    <h4 className="font-extrabold text-xs sm:text-sm text-white">
-                      {lang === "ml" ? "സ്റ്റെപ്പ് 3 പൂർത്തിയായി: ഹാൾ വിവരങ്ങൾ ക്രമീകരിച്ചു" : "Step 3 Complete: Hall Details Configured"}
-                    </h4>
-                    <p className="text-2xs text-emerald-200 mt-0.5">
-                      {lang === "ml"
-                        ? `${halls.length} ഹാളുകൾ ക്രമീകരിച്ചു (${totalSeatsCapacity} മൊത്തം സീറ്റിംഗ് കപ്പാസിറ്റി).`
-                        : `${halls.length} Halls configured (${totalSeatsCapacity} total seat capacity).`}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-                  <button
-                    onClick={() => {
-                      setActiveTab("students");
-                    }}
-                    className="px-3 py-2 bg-slate-800/80 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 font-bold rounded-lg text-xs transition flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <span>{lang === "ml" ? "← സ്റ്റെപ്പ് 2: വിദ്യാർത്ഥികൾ" : "← Step 2: Students"}</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveTab("seating");
-                    }}
-                    className="flex-1 sm:flex-initial px-4 py-2 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black rounded-lg text-xs transition shadow flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <UserCheck className="w-4 h-4 text-slate-950" />
-                    <span>{lang === "ml" ? "സ്റ്റെപ്പ് 4: സീറ്റിംഗ് മാട്രിക്സ് കാണുക →" : "Proceed to Step 4: Seating Matrix →"}</span>
-                  </button>
-                </div>
-              </div>
-
+              <Step3HallsTab
+                lang={lang}
+                halls={halls}
+                setHalls={setHalls}
+                students={students}
+                expandedHallIds={expandedHallIds}
+                isHallExpanded={isHallExpanded}
+                toggleHallExpanded={toggleHallExpanded}
+                expandAllHalls={expandAllHalls}
+                collapseAllHalls={collapseAllHalls}
+                onQuickAddHall={handleQuickAddHall}
+                onOpenHallPlannerModal={() => setShowHallPlannerModal(true)}
+                hallValidationWarnings={hallValidationWarnings}
+                onUpdateHallBenches={handleUpdateHallBenches}
+                onAdjustZoneBenches={handleAdjustZoneBenches}
+                onAutoFitHallBenches={handleAutoFitHallBenches}
+                onDuplicateHall={handleDuplicateHall}
+                onDeleteHall={handleDeleteHall}
+                onFinishHallConfig={handleFinishHallConfig}
+                onSetHallAllCohorts={handleSetHallAllCohorts}
+                onToggleHallClass={handleToggleHallClass}
+                onToggleHallCohort={handleToggleHallCohort}
+                groupedClassDivisions={groupedClassDivisions}
+                shiftsCount={shiftsCount}
+                shiftsMode={shiftsMode}
+                shift1Count={shift1Count}
+                shift2Count={shift2Count}
+                shift3Count={shift3Count}
+                totalBenches={totalBenches}
+                totalSeatsMin={totalSeatsMin}
+                totalSeatsMax={totalSeatsMax}
+                totalSeatsCapacity={totalSeatsCapacity}
+                hasAutoDynamicHalls={hasAutoDynamicHalls}
+                totalStudents={totalStudents}
+                peakExamStudents={peakExamStudents}
+                onShowToast={showToast}
+                onBackToStep2={() => setActiveTab("students")}
+                onProceedToStep4={() => setActiveTab("seating")}
+              />
             </motion.div>
           )}
 
@@ -9820,1749 +9194,110 @@ export default function App() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="space-y-6"
             >
-              
-
-
-              {/* Allocation Top Bar */}
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-                <div>
-                  <h3 className="font-display font-extrabold text-slate-800 text-xl flex items-center gap-2">
-                    <UserCheck className="w-6 h-6 text-emerald-600 animate-pulse" />
-                    {lang === "ml" ? "സീറ്റിംഗ് ക്രമീകരണവും അലോക്കേഷനും" : "Seating Matrix & Allocations"}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {lang === "ml"
-                      ? "ആൺ-പെൺ വേർതിരിവ്, ക്ലാസുകൾ മാറിയുള്ള വിന്യാസം, ആവശ്യമായ ശാരീരിക അകലം എന്നിവ ഉറപ്പാക്കിക്കൊണ്ട് സീറ്റുകൾ ക്രമീകരിക്കുന്നു."
-                      : "Calculate seat maps per shift ensuring Gender Separation, Multi-Class Interleaving, and Dynamic Distancing spacing on benches."}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowTimetableModal(true)}
-                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Calendar className="w-4 h-4 text-slate-600" />
-                    <span>{lang === "ml" ? "പരീക്ഷാ ടൈംടേബിൾ" : "Exam Timetable"}</span>
-                  </button>
-
-                  {/* SEATING LOCK TOGGLE BUTTON (SAFEGUARD PRINTED STICKERS) */}
-                  <button
-                    type="button"
-                    onClick={handleToggleSeatingLock}
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs border ${
-                      isSeatingLocked
-                        ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-950 border-amber-300 ring-2 ring-amber-300/40"
-                        : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
-                    }`}
-                    title={isSeatingLocked ? (lang === "ml" ? "അൺലോക്ക് ചെയ്യാൻ ക്ലിക്ക് ചെയ്യുക" : "Click to unlock seating") : (lang === "ml" ? "പ്രിന്റുകൾ സുരക്ഷിതമാക്കാൻ ലോക്ക് ചെയ്യുക" : "Click to lock seating")}
-                  >
-                    {isSeatingLocked ? (
-                      <>
-                        <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                        <span>{lang === "ml" ? "🔒 സീറ്റിംഗ് ലോക്ക്ഡ്" : "🔒 Seating Locked"}</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
-                        <span>{lang === "ml" ? "🔓 സീറ്റിംഗ് ലോക്ക് ചെയ്യുക" : "🔓 Lock Seating"}</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* RECALCULATE & SHUFFLE SEATS WITH DROPDOWN */}
-                  <div className="relative">
-                    <div className="flex items-center shadow-md rounded-xl overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isSeatingLocked) {
-                            showToast(
-                              lang === "ml"
-                                ? "🔒 സീറ്റിംഗ് ഇപ്പോൾ ലോക്ക് ചെയ്തിരിക്കുകയാണ്! പ്രിന്റ് എടുത്തവ പാഴാകാതിരിക്കാൻ ഷഫിൾ തടഞ്ഞിരിക്കുന്നു. റീ-ഷഫിൾ ചെയ്യാൻ ആദ്യം ലോക്ക് ബട്ടൺ ക്ലിക്ക് ചെയ്ത് അൺലോക്ക് ചെയ്യുക."
-                                : "🔒 Seating is currently locked to safeguard printed arrangements! Unlock first to re-shuffle.",
-                              "warning",
-                              lang === "ml" ? "സീറ്റിംഗ് ലോക്ക്ഡ് ആണ്" : "Seating Is Locked"
-                            );
-                            return;
-                          }
-                          setShowShuffleWarningModal(true);
-                        }}
-                        disabled={isRecalculating}
-                        className={`px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black transition flex items-center gap-2 cursor-pointer ${
-                          isRecalculating ? "opacity-80 cursor-wait" : ""
-                        }`}
-                      >
-                        <RefreshCw className={`w-4 h-4 ${isRecalculating ? "animate-spin text-white" : ""}`} />
-                        <Shuffle className="w-3.5 h-3.5" />
-                        <span>
-                          {isRecalculating 
-                            ? (lang === "ml" ? "ക്രമീകരിക്കുന്നു..." : "Optimizing & Shuffling...") 
-                            : (lang === "ml" ? "റീ-കാൽക്കുലേറ്റ് & ഷഫിൾ" : "Recalculate & Shuffle")}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowRecalculateDropdown(prev => !prev)}
-                        className="px-2.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition flex items-center justify-center cursor-pointer border-l border-emerald-500/40"
-                        title={lang === "ml" ? "കൂടുതൽ ഷഫിളിംഗ് ഓപ്ഷനുകൾ" : "More Shuffling & Batch Options"}
-                      >
-                        <ChevronDown className={`w-4 h-4 transition-transform ${showRecalculateDropdown ? "rotate-180" : ""}`} />
-                      </button>
-                    </div>
-
-                    {/* DROPDOWN MENU */}
-                    {showRecalculateDropdown && (
-                      <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 p-2 space-y-1 animate-in fade-in zoom-in-95 duration-150">
-                        <div className="px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100">
-                          {lang === "ml" ? "സീറ്റിംഗ് ഷഫിൾ ഓപ്ഷനുകൾ" : "Seating & Shuffling Options"}
-                        </div>
-
-                        {/* FULL MADRASA RE-SHUFFLE */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowRecalculateDropdown(false);
-                            if (isSeatingLocked) {
-                              showToast(lang === "ml" ? "സീറ്റിംഗ് ലോക്ക് ചെയ്തിരിക്കുന്നു." : "Seating is locked.", "warning");
-                              return;
-                            }
-                            setShowShuffleWarningModal(true);
-                          }}
-                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-emerald-50 text-slate-800 text-xs font-bold flex items-center gap-2.5 transition cursor-pointer"
-                        >
-                          <div className="p-1.5 bg-emerald-100 text-emerald-800 rounded-lg">
-                            <Shuffle className="w-3.5 h-3.5" />
-                          </div>
-                          <div>
-                            <div>{lang === "ml" ? "മുഴുവൻ കുട്ടികളുടെ ഫുൾ ഷഫിൾ" : "Full Madrasa Re-shuffle"}</div>
-                            <div className="text-[10px] text-slate-500">{lang === "ml" ? "എല്ലാ ക്ലാസുകളും ഒന്നിച്ച് ഷഫിൾ ചെയ്യുക" : "Shuffle all classes together"}</div>
-                          </div>
-                        </button>
-
-                        {/* GENERATE ALL DAYS */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowRecalculateDropdown(false);
-                            setShowBatchModal(true);
-                          }}
-                          className={`w-full text-left px-3 py-2.5 rounded-xl hover:bg-purple-50 text-slate-800 text-xs font-bold flex items-center gap-2.5 transition cursor-pointer relative ${
-                            (totalStudents > totalSeatsCapacity * 0.9) ? "bg-purple-50/50" : ""
-                          }`}
-                        >
-                          <div className="p-1.5 bg-purple-100 text-purple-800 rounded-lg">
-                            <CalendarDays className="w-3.5 h-3.5" />
-                          </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              {lang === "ml" ? "എല്ലാ ദിവസവും ജനറേറ്റ് ചെയ്യുക" : "Generate All Days"}
-                              {(totalStudents > totalSeatsCapacity * 0.9) && (
-                                <span className="bg-purple-600 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-full">
-                                    {lang === "ml" ? "റെക്കമെൻഡഡ്" : "Recommended"}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-500">{lang === "ml" ? "എല്ലാ ദിവസത്തേക്കും സീറ്റിംഗ് തയ്യാറാക്കുക" : "Generate seating for all exam days"}</div>
-                          </div>
-                        </button>
-
-                        {/* HALL PLANNER */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowRecalculateDropdown(false);
-                            setShowHallPlannerModal(true);
-                          }}
-                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-2.5 transition cursor-pointer"
-                        >
-                          <div className="p-1.5 bg-slate-100 text-slate-800 rounded-lg">
-                            <MapPin className="w-3.5 h-3.5" />
-                          </div>
-                          <div>
-                            <div>{lang === "ml" ? "ഹാൾ പ്ലാനർ" : "Hall Planner"}</div>
-                            <div className="text-[10px] text-slate-500">{lang === "ml" ? "ഹാൾ ക്രമീകരണങ്ങൾ മാറ്റുക" : "Configure hall usage per day"}</div>
-                          </div>
-                        </button>
-
-
-                        {/* Button Removed */}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {dailyShufflingResult && (
-                <div className="p-4 bg-indigo-50 border-2 border-indigo-300 rounded-2xl flex flex-col gap-3 no-print mb-4">
-                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-sm shadow-sm shrink-0">
-                        Day {dailyShufflingResult.dayNum}
-                      </div>
-                      <div>
-                        <div className="font-display font-black text-indigo-950 text-sm">
-                          {lang === "ml" ? `📅 ഡെയ്‌ലി ഷഫിൾ മോഡ് സജീവമാണ് (Day ${dailyShufflingResult.dayNum} Exam Seating)` : `📅 Daily Exam-Day Shuffling Active (Day ${dailyShufflingResult.dayNum})`}
-                        </div>
-                        <div className="text-xs text-indigo-800">
-                          {lang === "ml" 
-                            ? `ഈ ദിവസത്തെ പരീക്ഷയുള്ള ${dailyShufflingResult.studentCount} കുട്ടികൾ മാത്രം (${dailyShufflingResult.activeClasses.join(", ")}) ഹാളുകളിൽ ക്രമീകരിച്ചിരിക്കുന്നു.`
-                            : `Seating active for ${dailyShufflingResult.studentCount} students having exams on Day ${dailyShufflingResult.dayNum}.`}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDailyShufflingResult(null);
-                        triggerAllocation();
-                        showToast(lang === "ml" ? "എല്ലാ കുട്ടികളും ഉൾപ്പെടുന്ന സാധാരണ സീറ്റിംഗിലേക്ക് മടങ്ങി." : "Restored full madrasa student seating view.", "info");
-                      }}
-                      className="px-4 py-2 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer shrink-0"
-                    >
-                      {lang === "ml" ? "🔄 മുഴുവൻ കുട്ടികളുടെ സീറ്റിംഗിലേക്ക് മാറുക (Reset to Full)" : "🔄 Reset to Full Madrasa Seating"}
-                    </button>
-                  </div>
-
-                  {/* QUICK DAY SWITCHER TABS (DAY 1 TO 7) */}
-                  <div className="flex items-center gap-1.5 pt-2 border-t border-indigo-200 overflow-x-auto pb-1">
-                    <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider shrink-0 mr-1">
-                      {lang === "ml" ? "ദിവസം മാറ്റുക:" : "Switch Day:"}
-                    </span>
-                    {[1, 2, 3, 4, 5, 6, 7].map(dNum => {
-                      const filteredStus = getFilteredStudentsForDay(dNum);
-                      const isCurrent = dailyShufflingResult.dayNum === dNum;
-                      const hasResult = batchResults[dNum];
-                      return (
-                        <button
-                          key={dNum}
-                          type="button"
-                          onClick={() => {
-                            if (filteredStus.length === 0) {
-                              showToast(lang === "ml" ? `⚠️ Day ${dNum}-ലേക്ക് പരീക്ഷകൾ ഒന്നുമില്ല!` : `⚠️ No exams scheduled for Day ${dNum}!`, "warning");
-                              return;
-                            }
-                            const res = hasResult ? hasResult : runSeatingAllocation(filteredStus, halls, activeShift, variationSeed + dNum, lang, dailyAllocationStrategy);
-                            if (!hasResult) {
-                              setBatchResults(prev => ({ ...prev, [dNum]: res }));
-                            }
-                            setSeatingResult(res);
-                            setDailyShufflingResult({
-                              dayNum: dNum,
-                              result: res,
-                              activeClasses: Array.from(new Set(filteredStus.map(s => s.classLevel))),
-                              studentCount: filteredStus.length
-                            });
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1 shrink-0 ${
-                            isCurrent
-                              ? "bg-indigo-600 text-white shadow-xs"
-                              : filteredStus.length === 0
-                              ? "bg-slate-200 text-slate-400 cursor-not-allowed opacity-60"
-                              : "bg-white text-indigo-900 hover:bg-indigo-100 border border-indigo-200"
-                          }`}
-                        >
-                          <span>Day {dNum}</span>
-                          <span className="text-[10px] font-mono opacity-85">({filteredStus.length})</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* SEATING MATRIX VIEW SWITCHER: HALL VIEW VS CLASS & DIVISION MATRIX */}
-              <div className="bg-slate-100 p-1.5 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSeatingMatrixViewMode("halls")}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 w-full sm:w-auto ${
-                    seatingMatrixViewMode === "halls"
-                      ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-300"
-                      : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/50"
-                  }`}
-                >
-                  <Building2 className={`w-4 h-4 ${seatingMatrixViewMode === "halls" ? "text-emerald-600" : "text-slate-500"}`} />
-                  <span>{lang === "ml" ? "🏢 ഹാൾ തിരിച്ചുള്ള മാട്രിക്സ് (Hall Grid View)" : "🏢 Hall-wise Visual Grid View"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSeatingMatrixViewMode("classes")}
-                  className={`flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 w-full sm:w-auto ${
-                    seatingMatrixViewMode === "classes"
-                      ? "bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-300"
-                      : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/50"
-                  }`}
-                >
-                  <GraduationCap className={`w-4 h-4 ${seatingMatrixViewMode === "classes" ? "text-white" : "text-slate-500"}`} />
-                  <span>{lang === "ml" ? "📚 ക്ലാസ്സ് & ഡിവിഷൻ മാട്രിക്സ് (Class & Division Matrix)" : "📚 Class & Division Wise Matrix"}</span>
-                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                    seatingMatrixViewMode === "classes" ? "bg-indigo-800 text-indigo-100" : "bg-indigo-100 text-indigo-900"
-                  }`}>
-                    {lang === "ml" ? "പുതിയത്" : "NEW"}
-                  </span>
-                </button>
-              </div>
-
-              {seatingMatrixViewMode === "classes" ? (
-                <ClassDivisionMatrix
-                  studentsWithMappedShifts={studentsWithMappedShifts}
-                  halls={halls}
-                  seatingResult={seatingResult}
-                  activeShift={activeShift}
-                  setActiveShift={setActiveShift}
-                  shiftsCount={shiftsCount}
-                  lang={lang}
-                  madrasaName={madrasaName}
-                  madrasaRegNo={madrasaRegNo}
-                  madrasaPlace={madrasaPlace}
-                  getClassColor={getClassColor}
-                  onNavigateToHalls={() => {
-                    setActiveTab("halls");
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
-              ) : (
-                <>
-                  {/* UNALLOCATED STUDENTS HAZARD WARNING BANNER */}
-              {seatingResult && seatingResult.unallocatedStudents && seatingResult.unallocatedStudents.length > 0 && (
-                <div className="bg-rose-50 border-2 border-rose-400 p-4 sm:p-5 rounded-2xl shadow-sm space-y-3">
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center font-black text-lg shadow-sm shrink-0 animate-bounce">
-                      ⚠️
-                    </div>
-                    <div className="flex-1">
-                      <h4 className="font-display font-black text-rose-950 text-sm sm:text-base flex items-center gap-2">
-                        <span>{lang === "ml" ? "മുന്നറിയിപ്പ്: സീറ്റ് ലഭിക്കാത്ത കുട്ടികൾ ഉണ്ട്!" : "HAZARD WARNING: Unallocated Students Found!"}</span>
-                        <span className="bg-rose-600 text-white text-xs px-2 py-0.5 rounded-full font-mono">
-                          {seatingResult.unallocatedStudents.length} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                        </span>
-                      </h4>
-                      <p className="text-xs text-rose-800 mt-1">
-                        {lang === "ml"
-                          ? "ഹാളുകളുടെ ശേഷി (Hall Capacity / Bench count) തികയാത്തത് കാരണം താഴെ പറയുന്ന കുട്ടികൾക്ക് സീറ്റ് അലോക്കേറ്റ് ചെയ്യാൻ കഴിഞ്ഞിട്ടില്ല. ദയവായി ഹാളുകളുടെ എണ്ണമോ ബെഞ്ചുകളുടെ എണ്ണമോ വർദ്ധിപ്പിക്കുക."
-                          : "Due to insufficient hall capacity or bench limits, the following students could not be seated. Please increase hall capacity or add more benches."}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5 mt-3 pt-2 border-t border-rose-200">
-                        {seatingResult.unallocatedStudents.map((st, sIdx) => (
-                          <span key={sIdx} className="bg-white text-rose-950 border border-rose-300 px-2 py-1 rounded-lg text-xs font-bold font-mono shadow-xs flex items-center gap-1">
-                            <span>👤 {st.name}</span>
-                            <span className="text-rose-600">({st.classLevel} {st.division})</span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              
-
-              {/* MULTI-SHIFT SELECTOR & SHARED HALL NAVIGATOR (Visible when shiftsCount > 1) */}
-              {shiftsCount > 1 && (
-                <div className="bg-white rounded-2xl border-2 border-purple-200 p-4 sm:p-5 shadow-sm space-y-3">
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-purple-100 pb-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-xl bg-purple-100 text-purple-900 flex items-center justify-center shrink-0 font-black text-base shadow-2xs">
-                        ⏰
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-extrabold text-sm sm:text-base text-slate-900 font-display">
-                            {lang === "ml" ? "ഷിഫ്റ്റ് തിരിച്ചുള്ള സീറ്റിംഗ് പ്ലാൻ (Shift Seating View)" : "Shift-wise Seating Allocation"}
-                          </h4>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-black border border-purple-200">
-                            {activeShift} {lang === "ml" ? "സജീവം" : "Active"}
-                          </span>
-                        </div>
-                        <p className="text-2xs text-slate-500 mt-0.5">
-                          {lang === "ml"
-                            ? "ഒരു ഹാൾ രണ്ട് ഷിഫ്റ്റിലും (Shift 1 & 2) ഉപയോഗിക്കുമ്പോൾ, ഓരോ ഷിഫ്റ്റിലെയും സീറ്റിംഗ് കാണാൻ താഴെയുള്ള ബട്ടണുകളിൽ ക്ലിക്ക് ചെയ്യുക."
-                            : "When halls are shared across both shifts, toggle these buttons to view each shift's seating arrangement."}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Interactive Shift Selector Buttons */}
-                    <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setActiveShift("Shift 1")}
-                        className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-2 ${
-                          activeShift === "Shift 1"
-                            ? "bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300"
-                            : "text-slate-700 hover:text-slate-900 hover:bg-slate-200/60"
-                        }`}
-                      >
-                        <span>{lang === "ml" ? "ഷിഫ്റ്റ് 1" : "Shift 1"}</span>
-                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-                          activeShift === "Shift 1" ? "bg-emerald-800 text-emerald-100" : "bg-white text-slate-700 border border-slate-200"
-                        }`}>
-                          {shift1Count}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setActiveShift("Shift 2")}
-                        className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-2 ${
-                          activeShift === "Shift 2"
-                            ? "bg-purple-600 text-white shadow-sm ring-2 ring-purple-300"
-                            : "text-slate-700 hover:text-slate-900 hover:bg-slate-200/60"
-                        }`}
-                      >
-                        <span>{lang === "ml" ? "ഷിഫ്റ്റ് 2" : "Shift 2"}</span>
-                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-                          activeShift === "Shift 2" ? "bg-purple-800 text-purple-100" : "bg-white text-slate-700 border border-slate-200"
-                        }`}>
-                          {shift2Count}
-                        </span>
-                      </button>
-
-                      {shiftsCount >= 3 && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveShift("Shift 3")}
-                          className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-2 ${
-                            activeShift === "Shift 3"
-                              ? "bg-blue-600 text-white shadow-sm ring-2 ring-blue-300"
-                              : "text-slate-700 hover:text-slate-900 hover:bg-slate-200/60"
-                          }`}
-                        >
-                          <span>{lang === "ml" ? "ഷിഫ്റ്റ് 3" : "Shift 3"}</span>
-                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
-                            activeShift === "Shift 3" ? "bg-blue-800 text-blue-100" : "bg-white text-slate-700 border border-slate-200"
-                          }`}>
-                            {shift3Count}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Shared Hall Helpful Explanation Banner */}
-                  <div className="p-3 bg-purple-50/70 border border-purple-200/70 rounded-xl flex items-start gap-2.5 text-xs text-purple-950">
-                    <span className="text-base shrink-0">🏛️</span>
-                    <div className="leading-relaxed">
-                      <strong>{lang === "ml" ? "ഷെയേർഡ് ഹാൾ സീറ്റിംഗ് സിസ്റ്റം (Shared Hall Seating System):" : "Shared Hall Seating System:"}</strong>{" "}
-                      {lang === "ml"
-                        ? "ഒരു ഹാൾ രണ്ട് ഷിഫ്റ്റിലും ഉപയോഗിക്കുമ്പോൾ (Shared Hall), Shift 1-ലെ കുട്ടികൾക്കും Shift 2-ലെ കുട്ടികൾക്കുമായി ഒരേ ഹാളിലെ ബെഞ്ചുകളിൽ വ്യത്യസ്ത സീറ്റുകളാണ് ലഭിക്കുന്നത്. മുകളിലെ Shift 1, Shift 2 ബട്ടണുകൾ മാറി മാറി ക്ലിക്ക് ചെയ്ത് ഓരോ ഷിഫ്റ്റിലെയും ഈ ഹാളിന്റെ സീറ്റിംഗ് പ്ലാൻ പരിശോധിക്കാം."
-                        : "When a hall is shared across both shifts, Shift 1 students and Shift 2 students receive independent seat allocations in that hall. Click Shift 1 or Shift 2 above to inspect each shift's seating layout."}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ACTIVE SWAP MODE BANNER */}
-              {selectedSwapSeat && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  className="bg-gradient-to-r from-indigo-700 via-indigo-600 to-blue-700 text-white p-4 sm:p-5 rounded-2xl border-2 border-indigo-400/80 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3.5"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-xl bg-white/20 text-white flex items-center justify-center font-black shrink-0 shadow-inner ring-1 ring-white/30">
-                      <ArrowLeftRight className="w-5 h-5 animate-pulse text-indigo-100" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="bg-white/20 text-white text-[9px] uppercase font-black px-2 py-0.5 rounded-full border border-white/30">
-                          {lang === "ml" ? "സീറ്റ് മാറ്റാം" : "Interactive Swap"}
-                        </span>
-                        <p className="text-xs font-black uppercase tracking-wider text-indigo-100">
-                          {lang === "ml" ? "🔄 സീറ്റ് സ്വാപ്പ് മോഡ് സജീവം" : "🔄 Seat Swap Mode Active"}
-                        </p>
-                      </div>
-                      <p className="text-xs font-medium mt-1 text-indigo-50 leading-relaxed">
-                        {lang === "ml" ? (
-                          <>
-                            തിരഞ്ഞെടുത്ത കുട്ടി: <strong className="bg-white text-indigo-950 px-2 py-0.5 rounded-md font-black shadow-2xs mx-1">{selectedSwapSeat.seat.studentName}</strong> (ക്ലാസ്സ്: {selectedSwapSeat.seat.studentClass}, റോൾ: #{selectedSwapSeat.seat.studentAdmissionNo}) — മാറ്റാൻ ആഗ്രഹിക്കുന്ന രണ്ടാമത്തെ സീറ്റിൽ ക്ലിക്ക് ചെയ്യുക.
-                          </>
-                        ) : (
-                          <>
-                            Selected: <strong className="bg-white text-indigo-950 px-2 py-0.5 rounded-md font-black shadow-2xs mx-1">{selectedSwapSeat.seat.studentName}</strong> ({selectedSwapSeat.seat.studentClass}, Roll #{selectedSwapSeat.seat.studentAdmissionNo}) — Click another seat to swap!
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSwapSeat(null)}
-                    className="px-4 py-2.5 bg-indigo-950/90 hover:bg-black text-white rounded-xl text-xs font-black cursor-pointer shadow-lg transition shrink-0 border border-indigo-300/40 active:scale-95"
-                  >
-                    {lang === "ml" ? "റദ്ദാക്കുക (Cancel)" : "Cancel Swap"}
-                  </button>
-                </motion.div>
-              )}
-
-              {/* SWAP NOTIFICATION TOAST */}
-              {swapNotification && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs font-bold shadow-md ${
-                    swapNotification.type === "success"
-                      ? "bg-emerald-50 text-emerald-950 border-emerald-300 ring-2 ring-emerald-400/20"
-                      : swapNotification.type === "warning"
-                      ? "bg-rose-50 text-rose-950 border-rose-300 ring-2 ring-rose-400/30"
-                      : "bg-indigo-50 text-indigo-950 border-indigo-300 ring-2 ring-indigo-400/20"
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-base">
-                      {swapNotification.type === "warning" ? "🚨" : swapNotification.type === "success" ? "⚡" : "💡"}
-                    </span>
-                    <span>{swapNotification.msg}</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {lastSwapBackup && (
-                      <button
-                        type="button"
-                        onClick={handleUndoLastSwap}
-                        className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-2xs font-extrabold border border-slate-300 shadow-2xs cursor-pointer flex items-center gap-1 transition active:scale-95"
-                      >
-                        <RotateCcw className="w-3 h-3 text-indigo-600" />
-                        <span>{lang === "ml" ? "റദ്ദാക്കുക (Undo)" : "Undo Swap"}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setSwapNotification(null)}
-                      className="text-slate-400 hover:text-slate-700 cursor-pointer p-1"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-              {/* CLASS COLOR CODES LEGEND */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                  <span className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5 font-display">
-                    <Layers className="w-4 h-4 text-emerald-600" />
-                    {lang === "ml" ? "ക്ലാസ്സ് കളർ കോഡുകൾ (Class Color Codes):" : "Class Color Codes & Identification:"}
-                  </span>
-                  <span className="text-3xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md font-mono font-bold flex items-center gap-1">
-                    <ArrowLeftRight className="w-3 h-3 text-emerald-600" />
-                    {lang === "ml" ? "സീറ്റുകൾ പരസ്പരം മാറ്റാൻ ഏതെങ്കിലും സീറ്റിൽ ക്ലിക്ക് ചെയ്യുക" : "Click any seat to swap students interactively"}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {(Array.from(new Set(studentsWithMappedShifts.map(s => s.classLevel))) as string[]).sort((a, b) => {
-                    const countA = studentsWithMappedShifts.filter(s => s.classLevel === a && (shiftsMode === "single" || s.shift === activeShift)).length;
-                    const countB = studentsWithMappedShifts.filter(s => s.classLevel === b && (shiftsMode === "single" || s.shift === activeShift)).length;
-                    if (countA > 0 && countB === 0) return -1;
-                    if (countA === 0 && countB > 0) return 1;
-                    const numA = parseInt(a.replace(/\D/g, "")) || 0;
-                    const numB = parseInt(b.replace(/\D/g, "")) || 0;
-                    return numA - numB;
-                  }).map(cl => {
-                    const color = getClassColor(cl);
-                    const count = studentsWithMappedShifts.filter(s => s.classLevel === cl && (shiftsMode === "single" || s.shift === activeShift)).length;
-                    const assignedShift = (classShiftMap[cl] as string) || "Shift 1";
-                    const isCurrentShift = shiftsMode === "single" || count > 0;
-                    return (
-                      <div
-                        key={cl}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold shadow-2xs transition ${
-                          isCurrentShift ? color.card : "bg-slate-50 border-slate-200 text-slate-400 opacity-60"
-                        }`}
-                        title={isCurrentShift ? `${cl}: ${count} ${lang === "ml" ? "വിദ്യാർത്ഥികൾ" : "students"} (${activeShift})` : `${cl}: ${assignedShift}`}
-                      >
-                        <span className={`w-3 h-3 rounded-full ${isCurrentShift ? color.dot : "bg-slate-300"} shrink-0 ring-2 ring-white shadow-2xs`}></span>
-                        <span className="font-extrabold">{cl}</span>
-                        {isCurrentShift ? (
-                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-black ${color.pill}`}>
-                            {count}
-                          </span>
-                        ) : (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded-md font-mono font-semibold bg-slate-200/80 text-slate-500">
-                            {assignedShift}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Warnings/Success Summary */}
-              {seatingResult && (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                  <div className="md:col-span-3 bg-white p-5 rounded-xl border border-slate-200 shadow-2xs">
-                    <p className="text-3xs uppercase font-extrabold tracking-wider text-slate-400">
-                      {lang === "ml" ? "നിലവിലെ ഷിഫ്റ്റ്" : "Active Shift"}
-                    </p>
-                    <div className="flex items-center gap-2 mt-1">
-                      <p className="text-2xl font-display font-black text-emerald-800">
-                        {lang === "ml"
-                          ? (seatingResult.shift === "Shift 1" ? "ഷിഫ്റ്റ് 1" : (seatingResult.shift === "Shift 2" ? "ഷിഫ്റ്റ് 2" : seatingResult.shift))
-                          : seatingResult.shift}
-                      </p>
-                    </div>
-                    <p className="text-2xs text-slate-500 mt-2">
-                      {lang === "ml" ? "ഈ ഷിഫ്റ്റിലെ ആകെ കുട്ടികൾ:" : "Total students in shift:"} <strong>{studentsWithMappedShifts.filter(s => s.shift === seatingResult.shift).length}</strong>
-                    </p>
-                  </div>
-
-                  <div className="md:col-span-9 bg-white p-5 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-center">
-                    <h4 className="font-display font-bold text-xs text-slate-700 mb-2">
-                      {lang === "ml" ? "അലോക്കേഷൻ സ്റ്റാറ്റസ് & വിവരങ്ങൾ:" : "Allocation Engine Status Logs:"}
-                    </h4>
-                    {seatingResult.warnings.length === 0 ? (
-                      <div className="p-3 bg-emerald-50 text-emerald-800 rounded-lg border border-emerald-100 flex items-center gap-2 text-xs">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>
-                          {lang === "ml"
-                            ? "എല്ലാ വിദ്യാർത്ഥികൾക്കും കൃത്യമായ മാനദണ്ഡങ്ങളോടെ സീറ്റുകൾ വിജയകരമായി നൽകിയിട്ടുണ്ട്!"
-                            : "All students successfully allocated under perfect distancing constraints with zero warnings!"}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                        {seatingResult.warnings.map((w, i) => (
-                          <div key={i} className="p-2.5 bg-amber-50 text-amber-800 rounded-lg border border-amber-200 flex items-start gap-2 text-2xs leading-relaxed">
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                            <span>{w}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* CRITICAL STRICT OVERCROWDED WARNING BANNER (> 4 STUDENTS PER BENCH) */}
-              {(() => {
-                const ocBenches = getOvercrowdedBenches();
-                if (ocBenches.length === 0) return null;
-
-                return (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.98 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="p-4 sm:p-6 bg-red-50/95 border-2 border-red-500 rounded-2xl shadow-xl space-y-4"
-                  >
-                    {/* Top Header with Master Solve Button */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-red-200 pb-3.5">
-                      <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-md">
-                          <AlertTriangle className="w-6 h-6 animate-bounce" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="px-2.5 py-0.5 bg-red-600 text-white text-[10px] font-black uppercase rounded-full tracking-wider animate-pulse">
-                              🚨 {lang === "ml" ? "അതീവ ശ്രദ്ധയ്ക്ക് (Strict Warning)" : "STRICT WARNING"}
-                            </span>
-                            <h3 className="font-display font-black text-red-950 text-base sm:text-lg">
-                              {lang === "ml"
-                                ? "ഒരു ബെഞ്ചിൽ 4-ൽ കൂടുതൽ വിദ്യാർത്ഥികൾ! (Overcrowded Benches)"
-                                : "More than 4 students seated per bench!"}
-                            </h3>
-                          </div>
-                          <p className="text-xs text-red-900 font-medium mt-1">
-                            {lang === "ml"
-                              ? `ആകെ ${ocBenches.length} ബെഞ്ചുകളിൽ 4-ൽ കൂടുതൽ കുട്ടികൾ ഇരിക്കുന്നുണ്ട്. ഇത് പരീക്ഷാ സുതാര്യതയെയും എഴുതാനുള്ള സൗകര്യത്തെയും ബാധിക്കാം.`
-                              : `${ocBenches.length} benches have more than 4 students seated. Please add more benches to solve overcrowding.`}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Master Solve Button */}
-                      <button
-                        type="button"
-                        onClick={handleSolveAllOvercrowdedHalls}
-                        className="shrink-0 px-4 py-2.5 bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Zap className="w-4 h-4 text-amber-300" />
-                        <span>{lang === "ml" ? "⚡ എല്ലാം ഉടൻ പരിഹരിക്കുക (Solve All Now)" : "⚡ Auto-Solve All Now"}</span>
-                      </button>
-                    </div>
-
-                    {/* Affected Halls, Benches & Seats Breakdown */}
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-black uppercase text-red-900 tracking-wider flex items-center gap-1.5">
-                          <span>📍</span>
-                          <span>{lang === "ml" ? "പരിശോധിക്കേണ്ട ഹാളുകളും ബെഞ്ചുകളും സീറ്റുകളും:" : "Affected Halls, Benches & Overcrowded Seats:"}</span>
-                        </h4>
-                        <span className="text-[11px] font-mono text-red-700 font-bold">
-                          {ocBenches.length} {lang === "ml" ? "ബെഞ്ചുകൾ ബാധിച്ചു" : "Benches affected"}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {ocBenches.map((ob, idx) => (
-                          <div key={idx} className="bg-white p-3.5 rounded-xl border border-red-200 shadow-2xs space-y-2.5">
-                            <div className="flex items-center justify-between gap-2 border-b border-red-100 pb-2">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-extrabold text-xs text-slate-800 bg-slate-100 px-2 py-0.5 rounded flex items-center gap-1">
-                                  🏛️ {ob.hallName}
-                                </span>
-                                <span className="font-black text-xs text-red-700 bg-red-100 px-2 py-0.5 rounded flex items-center gap-1">
-                                  🪑 {lang === "ml" ? `ബെഞ്ച് #${ob.benchNum}` : `Bench #${ob.benchNum}`}
-                                </span>
-                              </div>
-                              <span className="text-[11px] font-black text-red-600 bg-red-50 border border-red-200 px-2 py-0.5 rounded-md">
-                                {ob.seatedCount} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                              </span>
-                            </div>
-
-                            {/* Overcrowded Seats List */}
-                            <div className="space-y-1">
-                              <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">
-                                {lang === "ml" ? "4-ൽ കൂടുതലായ അധിക സീറ്റുകൾ (Seats > 4):" : "Overcrowded Seats (> 4):"}
-                              </span>
-                              <div className="flex flex-wrap gap-1.5">
-                                {ob.overcrowdedSeats.map((os, osIdx) => (
-                                  <div key={osIdx} className="bg-amber-50 border border-amber-300 px-2 py-1 rounded-lg text-2xs flex items-center gap-1.5 text-amber-900 font-bold">
-                                    <span className="bg-amber-200 text-amber-950 px-1 rounded font-mono text-[9px]">
-                                      S{os.seatNum}
-                                    </span>
-                                    <span className="break-words leading-tight">{os.student.studentName}</span>
-                                    <span className="text-amber-700 font-mono text-[9px]">({os.student.studentClass})</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* Direct Solve Button for this specific Hall */}
-                            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-[10px] text-slate-600 font-medium">
-                                {lang === "ml"
-                                  ? `ഈ ഹാളിലേക്ക് +${ob.extraBenchesNeededForHall} ബെഞ്ചുകൾ കൂടി ആവശ്യമാണ്`
-                                  : `Needs +${ob.extraBenchesNeededForHall} benches in this hall`}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleSolveOvercrowdedHall(ob.hallId, ob.extraBenchesNeededForHall)}
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-2xs font-black shadow-2xs transition flex items-center gap-1 cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>
-                                  {lang === "ml"
-                                    ? `+${ob.extraBenchesNeededForHall} ബെഞ്ച് ചേർത്തു പരിഹരിക്കുക`
-                                    : `Add +${ob.extraBenchesNeededForHall} Benches & Solve`}
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Actionable Solve Tip Box */}
-                    <div className="p-3.5 bg-amber-100/80 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
-                      <div className="p-1 bg-amber-200 text-amber-800 rounded-lg shrink-0 mt-0.5">
-                        <Sparkles className="w-4 h-4" />
-                      </div>
-                      <div className="space-y-0.5">
-                        <strong className="font-black text-xs block">
-                          💡 {lang === "ml" ? "പരിഹാര നിർദ്ദേശം (Solve Tip):" : "Solve Tip:"}
-                        </strong>
-                        <p className="text-[11px] leading-relaxed text-amber-900">
-                          {lang === "ml"
-                            ? "ഒരു ബെഞ്ചിൽ പരമാവധി 2 മുതൽ 4 കുട്ടികൾ വരെ ഇരിക്കുന്നതാണ് പരീക്ഷാ നടത്തിപ്പിനും കോപ്പിയടി തടയുന്നതിനും ഏറ്റവും അനുയോജ്യം. മുകളിലുള്ള 'എല്ലാം ഉടൻ പരിഹരിക്കുക' ബട്ടൺ അല്ലെങ്കിൽ ഓരോ ഹാളിന്റെയും '+ബെഞ്ച് ചേർത്തു പരിഹരിക്കുക' ബട്ടൺ ക്ലിക്ക് ചെയ്താൽ, സിസ്റ്റം സ്വയം ആവശ്യമായ ബെഞ്ചുകൾ ഹാളിലേക്ക് ചേർക്കുകയും കുട്ടികളുടെ എണ്ണം 4 അല്ലെങ്കിൽ അതിൽ താഴെയായി പുനഃക്രമീകരിക്കുകയും ചെയ്യും. അല്ലെങ്കിൽ 'ഹാളുകൾ' ടാബിൽ പോയി പുതിയൊരു ഹാൾ കൂടി ചേർക്കാവുന്നതാണ്."
-                            : "For fair exam conduct and writing comfort, a maximum of 2 to 4 students per bench is recommended. Click 'Solve All Now' or the individual bench button above to automatically add the required benches and redistribute students to 4 or fewer per bench. Alternatively, add an additional hall under the Halls tab."}
-                        </p>
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })()}
-
-              {/* CRITICAL CAPACITY OVERFLOW ALERT BANNER */}
-              {seatingResult && seatingResult.warnings.some(w => w.includes("കപ്പാസിറ്റി മുന്നറിയിപ്പ്") || w.includes("Capacity Warning") || w.includes("അധിക ബെഞ്ചുകൾ") || w.includes("Extra benches") || w.includes("Extra Benches")) && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="p-4 sm:p-5 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 rounded-2xl border-2 border-amber-500/70 shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm mt-0.5">
-                      <AlertTriangle className="w-6 h-6 animate-pulse text-amber-950" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="font-display font-black text-amber-950 text-sm sm:text-base">
-                          {lang === "ml" ? "⚠️ അതീവ ശ്രദ്ധയ്ക്ക്: കപ്പാസിറ്റി മുന്നറിയിപ്പും അധിക സീറ്റുകളും" : "⚠️ High Priority: Hall Capacity Exceeded & Extra Benches Arranged"}
-                        </h4>
-                        <span className="text-[10px] uppercase font-mono px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded font-black">
-                          {lang === "ml" ? "100% കുട്ടികൾക്കും സീറ്റ് ഉറപ്പാക്കി" : "100% Students Seated"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-amber-900 mt-1.5 leading-relaxed max-w-3xl font-medium">
-                        {lang === "ml" ? (
-                          <>
-                            ഹാളുകളിൽ നിശ്ചയിച്ചിരുന്ന സീറ്റുകളേക്കാൾ കൂടുതൽ കുട്ടികൾ ഈ ഷിഫ്റ്റിൽ ഉള്ളതിനാൽ, <strong>ആർക്കും പരീക്ഷ നഷ്ടപ്പെടാതിരിക്കാൻ ഹാളുകളിൽ അധിക ബെഞ്ചുകൾ (Extra Benches) ക്രമീകരിച്ച് 100% കുട്ടികൾക്കും സീറ്റ് നൽകിയിട്ടുണ്ട്.</strong> എല്ലാ കുട്ടികൾക്കും ഡെസ്ക് ലേബലും ഹാൾ ടിക്കറ്റും ലഭ്യമാണ്. ആവശ്യമെങ്കിൽ കൂടുതൽ ഹാളുകൾ ചേർത്തോ ബെഞ്ചുകളുടെ എണ്ണം കൂട്ടിയോ നിങ്ങൾക്ക് ഇത് കൂടുതൽ ക്രമീകരിക്കാം.
-                          </>
-                        ) : (
-                          <>
-                            The number of students in this shift exceeded the declared hall capacity. To ensure no student misses the exam, <strong>extra benches have been automatically arranged so that 100% of students are accommodated!</strong> All desk labels and hall tickets are ready. You can also add more halls or increase bench capacity.
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 self-stretch md:self-auto shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab("halls");
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-black text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Building2 className="w-3.5 h-3.5" />
-                      <span>{lang === "ml" ? "ഹാളുകൾ ക്രമീകരിക്കുക" : "Manage Halls"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab("printing");
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{lang === "ml" ? "പ്രിന്റ് ലേബലുകൾ" : "Print Labels"}</span>
-                    </button>
-                  </div>
-                </motion.div>
-              )}
-
-              {/* HALL-WISE PHYSICAL BENCHES SUMMARY (ESSENTIAL PRE-EXAM & PRE-PRINT CHECK) */}
-              {(() => {
-                const benchSummary = getHallBenchSummaryList();
-                const totalMadrasaPhysicalBenches = benchSummary.reduce((acc, h) => acc + h.physicalBenches, 0);
-                const totalStudentsAllocated = benchSummary.reduce((acc, h) => acc + h.totalStudentsInHall, 0);
-                const hasAnyOvercrowded = benchSummary.some(h => h.isOvercrowded);
-
-                return (
-                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden mb-8">
-                    {/* Header */}
-                    <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                          <Building2 className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-display font-black text-sm sm:text-base">
-                              {lang === "ml"
-                                ? "🏛️ ഹാൾ തിരിച്ചുള്ള ഭൗതിക ബെഞ്ചുകളുടെ കണക്ക് (Physical Benches Summary)"
-                                : "🏛️ Physical Benches Setup Summary by Hall"}
-                            </h3>
-                            <span className="px-2.5 py-0.5 bg-emerald-500 text-slate-950 text-2xs font-mono font-black rounded-full shadow-2xs">
-                              {totalMadrasaPhysicalBenches} {lang === "ml" ? "ആകെ ബെഞ്ചുകൾ" : "Total Benches"}
-                            </span>
-                          </div>
-                          <p className="text-2xs text-slate-300 mt-1 leading-relaxed">
-                            {lang === "ml"
-                              ? "പരീക്ഷയ്ക്ക് മുൻപായി ഓരോ ഹാളിലും താഴെ കാണിച്ച കൃത്യം എണ്ണം ബെഞ്ചുകൾ ഇട്ടിട്ടുണ്ടെന്ന് ഉറപ്പുവരുത്തുക. അല്ലെങ്കിൽ പ്രിന്റ് എടുത്ത ശേഷം ബെഞ്ച് തികയാതെ വരും."
-                              : "Verify that the exact number of physical benches below are placed in each hall to prevent bench shortages on exam day."}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Quick Actions */}
-                      <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-                        {hasAnyOvercrowded && (
-                          <button
-                            type="button"
-                            onClick={handleSolveAllOvercrowdedHalls}
-                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer animate-pulse"
-                          >
-                            <Zap className="w-3.5 h-3.5" />
-                            <span>{lang === "ml" ? "⚡ ബെഞ്ചുകൾ ശരിയാക്കുക" : "⚡ Fix Benches"}</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPrintTargets(["benchSummary" as any]);
-                            setPrintTarget("benchSummary" as any);
-                            setActiveTab("printing");
-                            window.scrollTo({ top: 0, behavior: "smooth" });
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs border border-slate-600 transition flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Printer className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>{lang === "ml" ? "ലിസ്റ്റ് പ്രിന്റ് ചെയ്യുക" : "Print Bench List"}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Bench Table / Cards */}
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead>
-                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
-                            <th className="py-3 px-4">{lang === "ml" ? "ഹാളിന്റെ പേര്" : "Hall Name"}</th>
-                            <th className="py-3 px-3 text-center">{lang === "ml" ? "വിദ്യാർത്ഥികൾ" : "Students"}</th>
-                            <th className="py-3 px-4 text-center">
-                              <span className="bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded-md font-black">
-                                {lang === "ml" ? "ആകെ ബെഞ്ചുകൾ" : "Total Benches"}
-                              </span>
-                            </th>
-                            <th className="py-3 px-3 text-center">
-                              <span className="bg-blue-100 text-blue-900 px-2 py-0.5 rounded-md font-black">
-                                {lang === "ml" ? "👦 ബോയ്സ് സൈഡ്" : "👦 Boys Side"}
-                              </span>
-                            </th>
-                            <th className="py-3 px-3 text-center">
-                              <span className="bg-pink-100 text-pink-900 px-2 py-0.5 rounded-md font-black">
-                                {lang === "ml" ? "👧 ഗേൾസ് സൈഡ്" : "👧 Girls Side"}
-                              </span>
-                            </th>
-                            <th className="py-3 px-3 text-center hidden md:table-cell">{lang === "ml" ? "ബെഞ്ച് നമ്പറിംഗ്" : "Bench Range"}</th>
-                            <th className="py-3 px-3 text-center">{lang === "ml" ? "ഒരു ബെഞ്ചിൽ" : "Students/Bench"}</th>
-                            <th className="py-3 px-3 text-center">{lang === "ml" ? "അവസ്ഥ" : "Status"}</th>
-                            <th className="py-3 px-3 text-center">{lang === "ml" ? "നടപടി" : "Action"}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 font-sans">
-                          {benchSummary.map((hall, hIdx) => (
-                            <tr key={`${hall.hallId}-${hIdx}`} className="hover:bg-slate-50/80 transition-colors">
-                              <td className="py-3 px-4 font-display font-extrabold text-slate-900 text-xs sm:text-sm">
-                                {hall.hallName}
-                              </td>
-                              <td className="py-3 px-3 text-center font-mono font-bold text-slate-700">
-                                <div>{hall.totalStudentsInHall} {lang === "ml" ? "പേർ" : "std"}</div>
-                                <div className="text-[10px] text-slate-400">({hall.boysCount}👦 + {hall.girlsCount}👧)</div>
-                              </td>
-                              <td className="py-3 px-4 text-center">
-                                <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-600 text-white font-mono font-black text-sm rounded-xl shadow-xs">
-                                  <span>{hall.physicalBenches}</span>
-                                  <span className="text-[10px] font-bold text-emerald-100">{lang === "ml" ? "ബെഞ്ച്" : "benches"}</span>
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-center">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 border border-blue-200 text-blue-900 font-mono font-black text-xs rounded-xl shadow-2xs">
-                                  <span>{hall.boysBenches}</span>
-                                  <span className="text-[9.5px] font-bold text-blue-700">{lang === "ml" ? "ബെഞ്ച്" : "benches"}</span>
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-center">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-pink-50 border border-pink-200 text-pink-900 font-mono font-black text-xs rounded-xl shadow-2xs">
-                                  <span>{hall.girlsBenches}</span>
-                                  <span className="text-[9.5px] font-bold text-pink-700">{lang === "ml" ? "ബെഞ്ച്" : "benches"}</span>
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-center font-mono text-2xs text-slate-500 hidden md:table-cell">
-                                {lang === "ml" ? hall.benchRange : hall.benchRangeEn}
-                              </td>
-                              <td className="py-3 px-3 text-center font-mono text-xs">
-                                <span className="text-slate-800 font-bold">{hall.avgDensity}</span>{" "}
-                                <span className="text-slate-400 text-3xs">({lang === "ml" ? `പരമാവധി ${hall.maxDensity}` : `max ${hall.maxDensity}`})</span>
-                              </td>
-                              <td className="py-3 px-3 text-center">
-                                {hall.isOvercrowded ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-3xs font-black bg-rose-100 text-rose-800 border border-rose-200">
-                                    🚨 {lang === "ml" ? "അമിതഭാരം" : "Overcrowded"}
-                                  </span>
-                                ) : hall.isTight ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-3xs font-black bg-amber-100 text-amber-900 border border-amber-200">
-                                    ⚠️ {lang === "ml" ? "കഷ്ടിച്ച് (5 പേർ)" : "Compact (5/bench)"}
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-3xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                    ✅ {lang === "ml" ? "സുഖകരം" : "Comfortable"}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-3 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSolveOvercrowdedHall(hall.hallId)}
-                                  className={`px-2.5 py-1 rounded-lg text-3xs font-black transition cursor-pointer border shadow-2xs ${
-                                    hall.isOvercrowded
-                                      ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse"
-                                      : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300"
-                                  }`}
-                                  title={lang === "ml" ? "ബെഞ്ചുകൾ മാറ്റുക" : "Adjust benches"}
-                                >
-                                  {hall.isOvercrowded
-                                    ? (lang === "ml" ? "⚡ പരിഹരിക്കുക" : "⚡ Fix")
-                                    : (lang === "ml" ? "✏️ മാറ്റുക" : "✏️ Adjust")}
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                        {/* Total Row */}
-                        <tfoot>
-                          <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-300 text-slate-900">
-                            <td className="py-3 px-4 font-black">
-                              {lang === "ml" ? "ആകെ (മദ്റസ മുഴുവൻ)" : "Total (All Halls)"}
-                            </td>
-                            <td className="py-3 px-3 text-center font-mono font-black text-emerald-800">
-                              {totalStudentsAllocated} {lang === "ml" ? "കുട്ടികൾ" : "students"}
-                            </td>
-                            <td className="py-3 px-4 text-center">
-                              <span className="inline-flex items-center gap-1 px-3.5 py-1 bg-slate-900 text-white font-mono font-black text-sm rounded-xl shadow-xs">
-                                <span>{totalMadrasaPhysicalBenches}</span>
-                                <span className="text-[10px] font-bold text-slate-300">{lang === "ml" ? "ബെഞ്ചുകൾ" : "benches"}</span>
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-900 font-mono font-black text-xs rounded-xl shadow-2xs">
-                                <span>{benchSummary.reduce((acc, h) => acc + (h.boysBenches || 0), 0)}</span>
-                                <span className="text-[9.5px] font-bold text-blue-700">{lang === "ml" ? "ബെഞ്ച്" : "b"}</span>
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-pink-100 text-pink-900 font-mono font-black text-xs rounded-xl shadow-2xs">
-                                <span>{benchSummary.reduce((acc, h) => acc + (h.girlsBenches || 0), 0)}</span>
-                                <span className="text-[9.5px] font-bold text-pink-700">{lang === "ml" ? "ബെഞ്ച്" : "b"}</span>
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 text-center text-3xs font-mono text-slate-500 hidden md:table-cell">
-                              {benchSummary.length} {lang === "ml" ? "ഹാളുകൾ" : "halls"}
-                            </td>
-                            <td className="py-3 px-3 text-center font-mono text-xs text-slate-600">
-                              {totalMadrasaPhysicalBenches > 0 ? (totalStudentsAllocated / totalMadrasaPhysicalBenches).toFixed(1) : "0"}{" "}
-                              <span className="text-3xs text-slate-400">{lang === "ml" ? "ശരാശരി" : "avg"}</span>
-                            </td>
-                            <td colSpan={2} className="py-3 px-3 text-right">
-                              <span className="text-2xs text-slate-500 font-medium">
-                                {lang === "ml" ? "പരീക്ഷയ്ക്ക് മുൻപ് ഹാളുകളിൽ ഉറപ്പാക്കുക" : "Verify before exams"}
-                              </span>
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                    </div>
-
-                    {/* Bottom Guidance Alert */}
-                    <div className="p-3 bg-amber-50/80 border-t border-amber-200 text-amber-900 text-2xs flex items-center gap-2">
-                      <span className="text-base shrink-0">⚠️</span>
-                      <span className="leading-relaxed">
-                        {lang === "ml"
-                          ? <strong>പ്രധാന അറിയിപ്പ്: പരീക്ഷയ്ക്ക് മുൻപായി മുകളിൽ കാണിച്ച കൃത്യം എണ്ണം ഭൗതിക ബെഞ്ചുകൾ അതാത് ഹാളുകളിൽ നിരത്തിയിട്ടുണ്ടെന്ന് ഉറപ്പുവരുത്തുക. ഓരോ ബെഞ്ചിലും ഒട്ടിക്കാൻ പോകുന്ന ലേബലുകളുടെ എണ്ണവും ബെഞ്ചുകളുടെ എണ്ണവും തമ്മിൽ വ്യത്യാസം വരാൻ പാടില്ല.</strong>
-                          : <strong>Important: Please ensure the exact number of benches indicated above are physically placed in each hall before applying desk labels to avoid room shortages.</strong>}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Visual Grid Layout per Exam Hall */}
-              <div className="space-y-8">
-                {seatingResult?.allocations.map((alloc, allocIdx) => {
-                  const hallDetail = halls.find(h => h.id === alloc.hallId);
-                  const N = alloc.benches.length;
-                  const benchOccupancies = alloc.benches.map(row => row.filter(s => s.studentId).length);
-                  const maxDensity = benchOccupancies.length > 0 ? Math.max(...benchOccupancies) : 0;
-                  const avgDensity = N > 0 ? (alloc.totalStudents / N).toFixed(1) : "0.0";
-                  const emptyBenchesCount = benchOccupancies.filter(count => count === 0).length;
-
-                  // Spacing Assessment
-                  let spacingRating = lang === "ml" ? "🟢 മികച്ച അകലം" : "🟢 Perfect spacing";
-                  let spacingColor = "text-emerald-700 bg-emerald-50 border-emerald-100";
-                  if (maxDensity >= 3) {
-                    spacingRating = lang === "ml" ? "🟡 കുറഞ്ഞ അകലം" : "🟡 Moderate spacing";
-                    spacingColor = "text-amber-700 bg-amber-50 border-amber-100";
+              <Step4SeatingTab
+                lang={lang}
+                madrasaName={madrasaName}
+                madrasaRegNo={madrasaRegNo}
+                madrasaPlace={madrasaPlace}
+                students={students}
+                studentsWithMappedShifts={studentsWithMappedShifts}
+                halls={halls}
+                seatingResult={seatingResult}
+                setSeatingResult={setSeatingResult}
+                activeShift={activeShift}
+                setActiveShift={setActiveShift}
+                shiftsCount={shiftsCount}
+                shiftsMode={shiftsMode}
+                shift1Count={shift1Count}
+                shift2Count={shift2Count}
+                shift3Count={shift3Count}
+                totalStudents={totalStudents}
+                totalSeatsCapacity={totalSeatsCapacity}
+                classShiftMap={classShiftMap}
+                isSeatingLocked={isSeatingLocked}
+                onToggleSeatingLock={handleToggleSeatingLock}
+                isRecalculating={isRecalculating}
+                showRecalculateDropdown={showRecalculateDropdown}
+                setShowRecalculateDropdown={setShowRecalculateDropdown}
+                onOpenTimetableModal={() => setShowTimetableModal(true)}
+                onOpenShuffleWarningModal={() => setShowShuffleWarningModal(true)}
+                onOpenBatchModal={() => setShowBatchModal(true)}
+                onOpenHallPlannerModal={() => setShowHallPlannerModal(true)}
+                dailyShufflingResult={dailyShufflingResult}
+                setDailyShufflingResult={setDailyShufflingResult}
+                batchResults={batchResults}
+                setBatchResults={setBatchResults}
+                getFilteredStudentsForDay={getFilteredStudentsForDay}
+                variationSeed={variationSeed}
+                dailyAllocationStrategy={dailyAllocationStrategy}
+                triggerAllocation={triggerAllocation}
+                seatingPublished={seatingPublished}
+                onToggleSeatingPublished={() => {
+                  const next = !seatingPublished;
+                  setSeatingPublished(next);
+                  showToast(next ? "✓ പരീക്ഷാ സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+                }}
+                timetablePublished={timetablePublished}
+                onToggleTimetablePublished={() => {
+                  const next = !timetablePublished;
+                  setTimetablePublished(next);
+                  showToast(next ? "✓ പരീക്ഷാ ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+                }}
+                seatingMode={seatingMode}
+                onChangeSeatingMode={setSeatingMode}
+                seatingMatrixViewMode={seatingMatrixViewMode}
+                setSeatingMatrixViewMode={setSeatingMatrixViewMode}
+                matrixZoneViewMode={matrixZoneViewMode}
+                setMatrixZoneViewMode={setMatrixZoneViewMode}
+                deskMapNumberingMode={deskMapNumberingMode}
+                setDeskMapNumberingMode={setDeskMapNumberingMode}
+                selectedSwapSeat={selectedSwapSeat}
+                setSelectedSwapSeat={setSelectedSwapSeat}
+                swapNotification={swapNotification}
+                setSwapNotification={setSwapNotification}
+                lastSwapBackup={lastSwapBackup}
+                onUndoLastSwap={handleUndoLastSwap}
+                onSeatClickForSwap={handleSeatClickForSwap}
+                onUpdateBenchCapacity={handleUpdateBenchCapacity}
+                getOvercrowdedBenches={getOvercrowdedBenches}
+                onSolveOvercrowdedHall={handleSolveOvercrowdedHall}
+                onSolveAllOvercrowdedHalls={handleSolveAllOvercrowdedHalls}
+                getHallBenchSummaryList={getHallBenchSummaryList}
+                getClassColor={getClassColor}
+                onShowToast={showToast}
+                onNavigateToHalls={() => {
+                  setActiveTab("halls");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                onNavigateToPrinting={(opts) => {
+                  if (opts?.target) {
+                    setSelectedPrintTargets([opts.target as any]);
+                    setPrintTarget(opts.target as any);
                   }
-                  if (maxDensity >= 5) {
-                    spacingRating = lang === "ml" ? "🔴 അകലം വളരെ കുറവ്" : "🔴 High Density";
-                    spacingColor = "text-red-700 bg-red-50 border-red-100";
+                  if (opts?.hallId) {
+                    setSelectedPrintHall(opts.hallId);
                   }
-
-                  return (
-                    <div key={`${alloc.hallId}-${alloc.shift || ""}-${allocIdx}`} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                      {/* Hall Header */}
-                      <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h4 className="font-display font-extrabold text-slate-800 text-base">{alloc.hallName}</h4>
-                            <span className="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
-                              {alloc.totalStudents} {lang === "ml" ? "കുട്ടികൾ" : "Allocated"}
-                            </span>
-                            {/* Shift Badge */}
-                            <span className={`text-[11px] px-2.5 py-0.5 rounded-lg font-black border flex items-center gap-1 ${
-                              seatingResult?.shift === "Shift 1"
-                                ? "bg-emerald-50 text-emerald-800 border-emerald-300"
-                                : "bg-purple-50 text-purple-800 border-purple-300"
-                            }`}>
-                              {seatingResult?.shift === "Shift 1" ? (lang === "ml" ? "ഷിഫ്റ്റ് 1" : "Shift 1") : (lang === "ml" ? "ഷിഫ്റ്റ് 2" : "Shift 2")}
-                            </span>
-                            {/* Shared Hall Badge */}
-                            {(!hallDetail?.reservedShift || hallDetail.reservedShift === "None") && shiftsCount > 1 && (
-                              <span className="text-[11px] bg-blue-50 text-blue-900 border border-blue-200 px-2 py-0.5 rounded-lg font-extrabold flex items-center gap-1">
-                                ✨ {lang === "ml" ? "ഷെയേർഡ് ഹാൾ (രണ്ട് ഷിഫ്റ്റിലും ഉപയോഗിക്കുന്നു)" : "Shared Hall (Shift 1 & 2)"}
-                              </span>
-                            )}
-                          </div>
-                          {hallDetail && (
-                            <p className="text-3xs text-slate-400 mt-1 font-mono">
-                              {lang === "ml" ? "ബെഞ്ചുകൾ:" : "Benches:"} {hallDetail.benchesCount} | {lang === "ml" ? "ബെഞ്ച് കപ്പാസിറ്റി:" : "Bench Capacity:"} {hallDetail.isAutomaticCapacity || hallDetail.benchCapacity === 0 ? (lang === "ml" ? "ഓട്ടോമാറ്റിക്" : "Auto (Dynamic)") : `${hallDetail.benchCapacity} ${lang === "ml" ? "സീറ്റുകൾ" : "seats"}`} | {lang === "ml" ? "ആകെ കപ്പാസിറ്റി:" : "Gross Capacity:"} {hallDetail.isAutomaticCapacity || hallDetail.benchCapacity === 0 ? (lang === "ml" ? "ഡൈനാമിക്" : "Dynamic (Evenly Split)") : `${hallDetail.benchesCount * hallDetail.benchCapacity} ${lang === "ml" ? "സീറ്റുകൾ" : "seats"}`}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Top Right: Hall Actions & Gender separation banner */}
-                        <div className="flex flex-wrap items-center gap-2">
-                          {shiftsCount > 1 && (!hallDetail?.reservedShift || hallDetail.reservedShift === "None") && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveShift(activeShift === "Shift 1" ? "Shift 2" : "Shift 1")}
-                              className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-black flex items-center gap-1.5 transition cursor-pointer shadow-2xs active:scale-95"
-                              title={lang === "ml" ? "ഈ ഹാളിന്റെ അടുത്ത ഷിഫ്റ്റ് സീറ്റിംഗ് കാണുക" : "View other shift seating"}
-                            >
-                              <ArrowLeftRight className="w-3.5 h-3.5 text-purple-600" />
-                              <span>
-                                {activeShift === "Shift 1"
-                                  ? (lang === "ml" ? "ഈ ഹാളിന്റെ Shift 2 കാണുക ➔" : "View Shift 2 Seating ➔")
-                                  : (lang === "ml" ? "ഈ ഹാളിന്റെ Shift 1 കാണുക ➔" : "View Shift 1 Seating ➔")}
-                              </span>
-                            </button>
-                          )}
-
-                          {/* 1-Click Visual Desk Map Print Button for this specific Hall */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPrintTargets(["visualSeatingMap"]);
-                              setPrintTarget("visualSeatingMap");
-                              setSelectedPrintHall(alloc.hallId);
-                              setActiveTab("printing");
-                              window.scrollTo({ top: 0, behavior: "smooth" });
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
-                            title={lang === "ml" ? "ഈ ഹാളിന്റെ വിഷ്വൽ ഡെസ്ക് മാപ്പ് പ്രിന്റ് ചെയ്യുക" : "Print Visual Desk Map for this hall"}
-                          >
-                            <Printer className="w-3.5 h-3.5 text-indigo-200" />
-                            <span>{lang === "ml" ? "🪑 ഡെസ്ക് മാപ്പ് പ്രിന്റ്" : "Print Desk Map"}</span>
-                          </button>
-
-                        {/* Gender separation banner - Dynamic and Localized */}
-                        {alloc.benches.some(row => row.some(s => s.studentId)) && (() => {
-                          const hasBoys = alloc.benches.some(row => row.some(s => s.studentGender === "Male"));
-                          const hasGirls = alloc.benches.some(row => row.some(s => s.studentGender === "Female"));
-
-                          let zoneLabel = "";
-                          let zoneBadgeClass = "";
-                          if (hasBoys && !hasGirls) {
-                            zoneLabel = lang === "ml" ? "👦 ആൺകുട്ടികളുടെ സോൺ (Boys-Only)" : "👦 Boys-Only Zone";
-                            zoneBadgeClass = "bg-blue-100 text-blue-800 border-blue-200";
-                          } else if (hasGirls && !hasBoys) {
-                            zoneLabel = lang === "ml" ? "👧 പെൺകുട്ടികളുടെ സോൺ (Girls-Only)" : "👧 Girls-Only Zone";
-                            zoneBadgeClass = "bg-pink-100 text-pink-800 border-pink-200";
-                          } else {
-                            zoneLabel = lang === "ml" ? "👥 ആൺകുട്ടികളും പെൺകുട്ടികളും (പ്രത്യേകം ബെഞ്ചുകൾ)" : "👥 Boys & Girls (Separate Benches)";
-                            zoneBadgeClass = "bg-purple-100 text-purple-800 border-purple-200";
-                          }
-
-                          return (
-                            <div className="flex flex-wrap items-center gap-1.5 max-w-full">
-                              <span className="text-2xs font-bold text-slate-500 uppercase shrink-0">
-                                {lang === "ml" ? "ഹാൾ സോൺ ക്രമീകരണം:" : "Hall Zone Assignment:"}
-                              </span>
-                              <span className={`px-2.5 py-1 rounded-lg sm:rounded-full text-3xs font-black tracking-wide uppercase border shadow-2xs leading-snug break-words max-w-full ${zoneBadgeClass}`}>
-                                {zoneLabel}
-                              </span>
-                            </div>
-                          );
-                        })()}
-                        </div>
-                      </div>
-
-                      {/* Dynamic Bench Spacing & Density Report */}
-                      <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/20 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                          <span className="text-[10px] text-slate-400 uppercase font-extrabold font-mono tracking-wide block">{lang === "ml" ? "ഒരു ബെഞ്ചിൽ പരമാവധി" : "Max Seated on a Bench"}</span>
-                          <div className="flex items-baseline gap-1 mt-1">
-                            <span className="text-lg font-black text-slate-800">{maxDensity}</span>
-                            <span className="text-[10px] text-slate-500 font-medium">{lang === "ml" ? "പരമാവധി കുട്ടികൾ" : "students max"}</span>
-                          </div>
-                        </div>
-
-                        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                          <span className="text-[10px] text-slate-400 uppercase font-extrabold font-mono tracking-wide block">{lang === "ml" ? "ശരാശരി സീറ്റുകൾ" : "Average Seats Filled"}</span>
-                          <div className="flex items-baseline gap-1 mt-1">
-                            <span className="text-lg font-black text-slate-800">{avgDensity}</span>
-                            <span className="text-[10px] text-slate-500 font-medium">{lang === "ml" ? "കുട്ടികൾ / ബെഞ്ച്" : "students / bench"}</span>
-                          </div>
-                        </div>
-
-                        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-                          <span className="text-[10px] text-slate-400 uppercase font-extrabold font-mono tracking-wide block">{lang === "ml" ? "ഒഴിവുള്ള ബെഞ്ചുകൾ" : "Empty Benches"}</span>
-                          <div className="flex items-baseline gap-1 mt-1">
-                            <span className="text-lg font-black text-slate-800">{emptyBenchesCount}</span>
-                            <span className="text-[10px] text-slate-500 font-medium">{lang === "ml" ? `ഒഴിവുണ്ട് (${N - emptyBenchesCount} ഉപയോഗത്തിൽ)` : `benches empty (${N - emptyBenchesCount} active)`}</span>
-                          </div>
-                        </div>
-
-                        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-center">
-                          <span className="text-[10px] text-slate-400 uppercase font-extrabold font-mono tracking-wide block mb-1">
-                            {lang === "ml" ? "അകലം പരിശോധന" : "Perfect Spacing Assessment"}
-                          </span>
-                          <span className={`px-2.5 py-1 rounded-lg text-2xs font-extrabold border text-center ${spacingColor}`}>
-                            {spacingRating}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Seat Layout Grid */}
-                      <div className="p-3 sm:p-6 overflow-x-auto">
-                        <div className="w-full min-w-0 space-y-3 sm:space-y-4">
-                          
-                          {/* Top Visual Front Board indicator & View Mode Controls */}
-                          <div className="w-full flex flex-col md:flex-row items-center justify-between gap-3 border-b border-dashed border-slate-200 pb-3 mb-4">
-                            <span className="text-[10px] sm:text-2xs font-bold font-mono tracking-widest text-slate-500 uppercase bg-slate-100 px-3.5 py-1.5 rounded-full border border-slate-200 inline-block shadow-2xs">
-                              {lang === "ml" 
-                                ? "◀◀ പരീക്ഷാ ഹാളിന്റെ മുൻഭാഗം / സൂപ്രണ്ട് ബോർഡ് (FRONT) ◀◀" 
-                                : "◀◀ FRONT OF EXAM HALL / CHIEF SUPERINTENDENT BOARD ◀◀"}
-                            </span>
-
-                            {/* View Mode & Numbering Mode Switches */}
-                            <div className="flex flex-wrap items-center gap-2">
-                              {/* Side-by-Side vs Continuous */}
-                              <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 text-3xs font-bold">
-                                <button
-                                  type="button"
-                                  onClick={() => setMatrixZoneViewMode("zones")}
-                                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                                    matrixZoneViewMode === "zones"
-                                      ? "bg-slate-900 text-white font-black shadow-xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                  title={lang === "ml" ? "ആൺകുട്ടികളും പെൺകുട്ടികളും വെവ്വേറെ കോളങ്ങളിൽ" : "Side-by-Side Boys and Girls Columns"}
-                                >
-                                  <span>👦|👧</span>
-                                  <span>{lang === "ml" ? "സോൺ വ്യൂ (Side-by-Side)" : "Side-by-Side Zones"}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setMatrixZoneViewMode("continuous")}
-                                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-                                    matrixZoneViewMode === "continuous"
-                                      ? "bg-slate-900 text-white font-black shadow-xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                  title={lang === "ml" ? "എല്ലാ ബെഞ്ചുകളും തുടർച്ചയായ നിരയിൽ" : "Continuous Flow"}
-                                >
-                                  <span>🔢</span>
-                                  <span>{lang === "ml" ? "ഒരൊറ്റ നിര (Continuous)" : "Continuous Flow"}</span>
-                                </button>
-                              </div>
-
-                              {/* 2 Series vs 1 Series */}
-                              <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 text-3xs font-bold">
-                                <button
-                                  type="button"
-                                  onClick={() => setDeskMapNumberingMode("zone_series")}
-                                  className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-                                    deskMapNumberingMode === "zone_series"
-                                      ? "bg-emerald-700 text-white font-black shadow-xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                  title={lang === "ml" ? "2 സീരീസ്: ആൺ #1.. പെൺ #1.." : "2 Series: Boys #1.., Girls #1.."}
-                                >
-                                  {lang === "ml" ? "2 സീരീസ്" : "2 Series"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeskMapNumberingMode("continuous")}
-                                  className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-                                    deskMapNumberingMode === "continuous"
-                                      ? "bg-emerald-700 text-white font-black shadow-xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                  title={lang === "ml" ? "1 സീരീസ്: ബെഞ്ച് #1..#N" : "1 Series: Bench #1..#N"}
-                                >
-                                  {lang === "ml" ? "1 സീരീസ്" : "1 Series"}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-
-                          {(() => {
-                            // Define bench card renderer supporting zone numbering and continuous flow
-                            const renderBenchCard = (
-                              row: typeof alloc.benches[0],
-                              bIdx: number,
-                              zoneBenchNum: number,
-                              zoneType: "boys" | "girls" | "continuous"
-                            ) => {
-                              const emptyCount = row.filter(s => !s.studentId).length;
-                              const isBenchSpaced = emptyCount > 0 && emptyCount < row.length;
-                              const seatedStudents = row.filter(s => s.studentId !== null);
-                              const isBenchOvercrowded = seatedStudents.length > 4;
-                              const extraBenchesNeeded = Math.max(1, Math.ceil(alloc.totalStudents / 4) - alloc.benches.length);
-
-                              // Gender Conflict check on the bench:
-                              const benchGenderAnalysis = evaluateBenchGender(row, students);
-
-                              // Bench Density Analyzer (e.g. ideal 2/bench, safe 1/bench, high 4/bench)
-                              const benchDensity = evaluateBenchDensity(row, row.length);
-
-                              // Smart Proximity & Gap Analyzer for Same-Class Seating
-                              const benchAnalysis = evaluateBenchSameClass(row);
-
-                              // Formulate bench number label according to deskMapNumberingMode
-                              const isZoneSeries = deskMapNumberingMode === "zone_series";
-                              const benchMainNumber = isZoneSeries && zoneType === "boys"
-                                ? `👦 #${zoneBenchNum}`
-                                : isZoneSeries && zoneType === "girls"
-                                ? `👧 #${zoneBenchNum}`
-                                : `#${bIdx + 1}`;
-                              const benchSubLabel = isZoneSeries && (zoneType === "boys" || zoneType === "girls")
-                                ? `(#B${bIdx + 1})`
-                                : (lang === "ml" ? "ബെഞ്ച്" : "Bench");
-
-                              return (
-                                <div
-                                  key={`bench-${alloc.hallId}-${bIdx}`}
-                                  className={`p-2.5 sm:p-3.5 rounded-xl border flex items-center justify-between gap-2 sm:gap-3 transition-all duration-200 ${
-                                    benchGenderAnalysis.hasGenderConflict
-                                      ? "bg-rose-50/80 border-2 border-rose-600 ring-2 ring-rose-400/90 shadow-md"
-                                      : isBenchOvercrowded
-                                      ? "bg-red-50/60 border-2 border-red-400 ring-1 ring-red-300 shadow-sm"
-                                      : benchAnalysis.isAdjacentConflict
-                                      ? "bg-rose-50/70 border-2 border-rose-500 ring-2 ring-rose-300/80 shadow-sm"
-                                      : benchAnalysis.isSafeSpaced
-                                      ? "bg-slate-50/50 border-slate-200"
-                                      : benchAnalysis.isMildCaution
-                                      ? "bg-amber-50/50 border-2 border-amber-400/80 ring-1 ring-amber-300"
-                                      : isBenchSpaced 
-                                      ? "bg-slate-50/40 border-dashed border-slate-200" 
-                                      : "bg-slate-50/50 border-slate-150"
-                                  }`}
-                                >
-                                  {/* Bench Info */}
-                                  <div className="w-16 sm:w-22 shrink-0 border-r border-slate-200/60 pr-1.5 sm:pr-2 text-center">
-                                    <span className="text-[9px] sm:text-3xs uppercase font-extrabold tracking-wider text-slate-400 block font-mono">
-                                      {benchSubLabel}
-                                    </span>
-                                    <strong className={`text-xs sm:text-sm font-display font-extrabold ${benchGenderAnalysis.hasGenderConflict ? "text-rose-950" : isBenchOvercrowded ? "text-red-950" : "text-slate-700"}`}>
-                                      {benchMainNumber}
-                                    </strong>
-
-                                    {/* Bench Capacity Adjuster */}
-                                    <div className="inline-flex items-center justify-center gap-0.5 mt-1 bg-white px-1 py-0.5 rounded border border-slate-300 text-[10px]">
-                                      <button 
-                                        type="button" 
-                                        onClick={() => handleUpdateBenchCapacity(alloc.hallId, bIdx, row.length - 1)}
-                                        disabled={row.length <= 1 || isSeatingLocked}
-                                        className="hover:bg-slate-200 px-1 font-bold disabled:opacity-30 cursor-pointer"
-                                        title="Decrease capacity"
-                                      >-</button>
-                                      <span className="font-mono font-bold text-slate-800">{row.length}p</span>
-                                      <button 
-                                        type="button" 
-                                        onClick={() => handleUpdateBenchCapacity(alloc.hallId, bIdx, row.length + 1)}
-                                        disabled={row.length >= 7 || isSeatingLocked}
-                                        className="hover:bg-slate-200 px-1 font-bold disabled:opacity-30 cursor-pointer"
-                                        title="Increase capacity"
-                                      >+</button>
-                                    </div>
-
-                                    {/* Bench Status Badge */}
-                                    {benchGenderAnalysis.hasGenderConflict ? (
-                                      <div className="space-y-0.5 mt-0.5">
-                                        <span className="text-[7.5px] sm:text-4xs uppercase bg-rose-700 text-white font-black px-1.5 py-0.5 rounded block tracking-tighter shadow-2xs animate-pulse">
-                                          🚨 {lang === "ml" ? "ആൺ/പെൺ കലർന്നു!" : "Gender Mixed!"}
-                                        </span>
-                                        <span className="text-[7px] text-rose-800 font-extrabold block">
-                                          {benchGenderAnalysis.boysCount}♂ + {benchGenderAnalysis.girlsCount}♀
-                                        </span>
-                                      </div>
-                                    ) : isBenchOvercrowded ? (
-                                      <div className="space-y-1 mt-1">
-                                        <span className="text-[8px] sm:text-4xs uppercase bg-red-600 text-white font-black px-1.5 py-0.5 rounded block tracking-tighter shadow-2xs animate-pulse">
-                                          {lang === "ml" ? `🚨 4-ൽ കൂടുതൽ (${seatedStudents.length})` : `🚨 Overcrowded (${seatedStudents.length})`}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSolveOvercrowdedHall(alloc.hallId, extraBenchesNeeded)}
-                                          className="w-full text-[8px] sm:text-4xs bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black px-1 py-0.5 rounded shadow-2xs flex items-center justify-center gap-0.5 cursor-pointer"
-                                          title={lang === "ml" ? "ഈ ഹാളിലേക്ക് അധിക ബെഞ്ച് ചേർത്തു പരിഹരിക്കുക" : "Add extra benches to fix"}
-                                        >
-                                          <Zap className="w-2.5 h-2.5 text-amber-300" />
-                                          <span>{lang === "ml" ? "പരിഹരിക്കുക" : "Fix"}</span>
-                                        </button>
-                                      </div>
-                                    ) : benchAnalysis.isAdjacentConflict ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-rose-600 text-white font-black px-1.5 py-0.5 rounded block mt-0.5 tracking-tighter shadow-2xs animate-pulse">
-                                        🚨 {lang === "ml" ? `അടുത്തടുത്ത് ഒരേ ക്ലാസ്സ്` : `Adjacent Same Class`}
-                                      </span>
-                                    ) : benchAnalysis.isSafeSpaced ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-slate-200 text-slate-700 font-bold px-1.5 py-0.5 rounded block mt-0.5 tracking-tighter">
-                                        🛡️ {lang === "ml" ? `അകലം പാലിച്ചിരിക്കുന്നു` : `Safe Spaced Ends`}
-                                      </span>
-                                    ) : benchAnalysis.isMildCaution ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-amber-500 text-amber-950 font-black px-1.5 py-0.5 rounded block mt-0.5 tracking-tighter shadow-2xs">
-                                        ⚠️ {lang === "ml" ? `ഒരേ ക്ലാസ്സ് (${benchAnalysis.conflictingClass})` : `Same Class (${benchAnalysis.conflictingClass})`}
-                                      </span>
-                                    ) : benchDensity.level === "ideal" ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-emerald-100 text-emerald-900 font-extrabold px-1.5 py-0.5 rounded block mt-0.5 border border-emerald-300/80 tracking-tight shadow-2xs">
-                                        ✨ {lang === "ml" ? "2 കുട്ടികൾ (ഉത്തമം)" : "2 Students (Ideal)"}
-                                      </span>
-                                    ) : benchDensity.level === "safe" ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-sky-100 text-sky-900 font-bold px-1.5 py-0.5 rounded block mt-0.5 border border-sky-200 tracking-tight">
-                                        🛡️ {lang === "ml" ? "1 കുട്ടി (അകലം)" : "1 Student (Spaced)"}
-                                      </span>
-                                    ) : benchDensity.level === "moderate" ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-indigo-50 text-indigo-900 font-bold px-1.5 py-0.5 rounded block mt-0.5 border border-indigo-200 tracking-tight">
-                                        3 {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                                      </span>
-                                    ) : benchDensity.level === "high" ? (
-                                      <span className="text-[7.5px] sm:text-4xs uppercase bg-amber-100 text-amber-950 font-bold px-1.5 py-0.5 rounded block mt-0.5 border border-amber-300 tracking-tight">
-                                        4 {lang === "ml" ? "കുട്ടികൾ (പരമാവധി)" : "4 Students (Max)"}
-                                      </span>
-                                    ) : isBenchSpaced ? (
-                                      <span className="text-[8px] sm:text-4xs uppercase bg-slate-200 text-slate-700 font-bold px-1 sm:px-1.5 py-0.5 rounded block mt-0.5 sm:mt-1 tracking-tighter">
-                                        {lang === "ml" ? "അകലമുണ്ട്" : "Spaced"}
-                                      </span>
-                                    ) : (
-                                      <span className="text-[8px] sm:text-4xs uppercase text-slate-400 font-bold block mt-0.5">
-                                        {seatedStudents.length > 0 ? `${seatedStudents.length} ${lang === "ml" ? "കുട്ടികൾ" : "Seats"}` : (lang === "ml" ? "ഒഴിവ്" : "Empty")}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {/* Seats */}
-                                  <div className="flex-1 min-w-0 overflow-x-auto pb-1 scrollbar-thin">
-                                    <div
-                                      className="grid gap-1.5 sm:gap-2.5 min-w-0"
-                                      style={{
-                                        gridTemplateColumns: `repeat(${row.length}, minmax(${row.length > 4 ? "68px" : "0"}, 1fr))`,
-                                      }}
-                                    >
-                                      {row.map((seat, sIdx) => {
-                                      const allocated = seat.studentId !== null;
-                                      const classColor = getClassColor(seat.studentClass);
-                                      const seatKey = `${alloc.hallId}-${bIdx}-${sIdx}`;
-                                      const isSelectedForSwap = selectedSwapSeat &&
-                                        selectedSwapSeat.hallId === alloc.hallId &&
-                                        selectedSwapSeat.benchIdx === bIdx &&
-                                        selectedSwapSeat.seatIdx === sIdx;
-                                      const isSeatOvercrowded = allocated && sIdx >= 4;
-                                      const isGenderConflictSeat = allocated && benchGenderAnalysis.hasGenderConflict;
-                                      const isAdjacentConflict = allocated && benchAnalysis.adjacentPairIndices.includes(sIdx);
-                                      const isMildCaution = allocated && benchAnalysis.isMildCaution && seat.studentClass === benchAnalysis.conflictingClass;
-
-                                      return (
-                                        <motion.div
-                                          key={`slot-${alloc.hallId}-${bIdx}-${sIdx}`}
-                                          layout
-                                          initial={false}
-                                          animate={
-                                            isSelectedForSwap
-                                              ? {
-                                                  scale: [1, 1.05, 1],
-                                                  boxShadow: [
-                                                    "0 0 0 2px rgba(79, 70, 229, 0.4)",
-                                                    "0 0 0 7px rgba(79, 70, 229, 0.8)",
-                                                    "0 0 0 2px rgba(79, 70, 229, 0.4)",
-                                                  ],
-                                                }
-                                              : isGenderConflictSeat
-                                              ? {
-                                                  x: [0, -3, 3, -2, 2, 0],
-                                                  boxShadow: [
-                                                    "0 0 0 2px rgba(225, 29, 72, 0.6)",
-                                                    "0 0 0 6px rgba(225, 29, 72, 0.8)",
-                                                  ],
-                                                }
-                                              : isAdjacentConflict
-                                              ? {
-                                                  x: [0, -3, 3, -2, 2, 0],
-                                                  boxShadow: [
-                                                    "0 0 0 2px rgba(244, 63, 94, 0.5)",
-                                                    "0 0 0 5px rgba(244, 63, 94, 0.7)",
-                                                  ],
-                                                }
-                                              : {
-                                                  scale: 1,
-                                                  rotate: 0,
-                                                  x: 0,
-                                                  boxShadow: "0 0 0 0px transparent",
-                                                }
-                                          }
-                                          transition={{
-                                            duration: isSelectedForSwap ? 1.0 : (isGenderConflictSeat || isAdjacentConflict) ? 0.5 : 0.2,
-                                            repeat: isSelectedForSwap ? Infinity : 0,
-                                            ease: "easeOut",
-                                          }}
-                                          onClick={() => handleSeatClickForSwap(alloc.hallId, bIdx, sIdx, seat)}
-                                          title={
-                                            allocated 
-                                              ? (lang === "ml" ? `${seat.studentName} (${seat.studentClass}) - സീറ്റ് മാറ്റാൻ ക്ലിക്ക് ചെയ്യുക` : `${seat.studentName} (${seat.studentClass}) - Click to swap seat`) 
-                                              : (lang === "ml" ? "ഒഴിവുള്ള സീറ്റ് - കുട്ടിയെ ഇവിടെ ഇരുത്താൻ ക്ലിക്ക് ചെയ്യുക" : "Empty seat - Click to place selected student here")
-                                          }
-                                          className={`relative p-1.5 sm:p-2.5 rounded-xl border text-center transition-all duration-150 flex flex-col justify-center min-h-[76px] sm:min-h-[88px] cursor-pointer select-none group min-w-0 overflow-hidden ${
-                                            isSelectedForSwap
-                                              ? "bg-indigo-50/95 border-2 border-indigo-600 ring-4 ring-indigo-400/80 z-20 shadow-xl scale-[1.04]"
-                                              : isGenderConflictSeat
-                                              ? "bg-rose-50/95 border-2 border-rose-600 ring-2 ring-rose-400/80 shadow-md"
-                                              : isAdjacentConflict
-                                              ? "bg-rose-50/95 border-2 border-rose-500 ring-2 ring-rose-400/80 shadow-md"
-                                              : isMildCaution
-                                              ? "bg-amber-50/95 border-amber-400 ring-1 ring-amber-300 hover:shadow-md"
-                                              : isSeatOvercrowded
-                                              ? "bg-amber-50/90 border-amber-300 ring-1 ring-amber-200 hover:shadow-md hover:scale-[1.01]"
-                                              : allocated
-                                              ? `${classColor.card} hover:shadow-md hover:scale-[1.01] border-slate-300/80`
-                                              : "bg-white border-dashed border-slate-300/90 text-slate-400 hover:border-indigo-400 hover:bg-indigo-50/20"
-                                          }`}
-                                        >
-                                          {isSelectedForSwap && (
-                                            <motion.span
-                                              animate={{ scale: [0.95, 1.08, 0.95] }}
-                                              transition={{ repeat: Infinity, duration: 0.9 }}
-                                              className="absolute -top-1.5 -right-1.5 bg-indigo-600 text-white text-[8px] sm:text-[9px] font-black px-2 py-0.5 rounded-full shadow-lg z-30 flex items-center gap-1 pointer-events-none ring-2 ring-white"
-                                            >
-                                              <ArrowLeftRight className="w-2.5 h-2.5 text-indigo-200" />
-                                              <span>{lang === "ml" ? "മാറ്റുക" : "Selected"}</span>
-                                            </motion.span>
-                                          )}
-
-                                          {/* Hover Swap Indicator */}
-                                          <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none hidden sm:block">
-                                            <span className="p-0.5 sm:p-1 rounded bg-white/90 shadow-2xs border border-slate-200 text-slate-600 block text-[9px]">
-                                              <ArrowLeftRight className="w-2.5 h-2.5 text-indigo-600" />
-                                            </span>
-                                          </div>
-
-                                          {/* Inner Animated Seat Content */}
-                                          <motion.div
-                                            key={seat.studentId ? `student-${seat.studentId}` : `empty-slot-${seatKey}`}
-                                            initial={{ scale: 0.88, opacity: 0.6, y: -3 }}
-                                            animate={{ scale: 1, opacity: 1, y: 0 }}
-                                            transition={{ duration: 0.2, ease: "easeOut" }}
-                                            className="w-full flex flex-col justify-center"
-                                          >
-                                            {allocated ? (
-                                              <>
-                                                <div className="font-mono text-[8px] sm:text-3xs font-black tracking-wide flex items-center justify-between text-slate-500 gap-0.5 shrink-0">
-                                                  <span className="bg-white/80 px-1 rounded border border-slate-200/60 font-mono shrink-0">
-                                                    S{sIdx + 1}
-                                                  </span>
-                                                  <span className="font-mono font-extrabold text-slate-700 whitespace-nowrap text-right shrink-0">
-                                                    #{seat.studentAdmissionNo}
-                                                  </span>
-                                                </div>
-
-                                                <div 
-                                                  title={seat.studentName}
-                                                  className="font-display font-extrabold text-[10.5px] sm:text-xs text-slate-900 break-words line-clamp-2 mt-0.5 leading-tight text-center"
-                                                >
-                                                  {seat.studentName}
-                                                </div>
-
-                                                <div className="flex items-center justify-center flex-wrap gap-0.5 sm:gap-1 mt-1">
-                                                  {/* Class Color Badge */}
-                                                  <span className={`px-1 sm:px-2 py-0.2 sm:py-0.5 rounded font-mono font-black text-[8px] sm:text-[10px] shadow-2xs ${classColor.pill}`}>
-                                                    {seat.studentClass}
-                                                  </span>
-                                                  <span className="bg-white/90 text-slate-800 border border-slate-200 px-1 py-0.2 sm:py-0.5 rounded font-bold text-[8px] sm:text-4xs">
-                                                    D-{seat.studentDivision}
-                                                  </span>
-                                                  {seat.studentGender === "Female" ? (
-                                                    <span className="text-[9px] sm:text-[10px] bg-pink-100 text-pink-700 px-0.5 sm:px-1 rounded font-bold">♀</span>
-                                                  ) : (
-                                                    <span className="text-[9px] sm:text-[10px] bg-blue-100 text-blue-700 px-0.5 sm:px-1 rounded font-bold">♂</span>
-                                                  )}
-                                                </div>
-
-                                                {/* Critical Gender Separation Violation Badge */}
-                                                {isGenderConflictSeat && (
-                                                  <span className="text-[7px] sm:text-4xs uppercase bg-rose-700 text-white font-black px-1.5 py-0.2 rounded block mt-0.5 shadow-2xs tracking-tight animate-pulse">
-                                                    🚨 {lang === "ml" ? (seat.studentGender === "Female" ? "പെൺകുട്ടി (ആൺ ബെഞ്ച്)" : "ആൺകുട്ടി (പെൺ ബെഞ്ച്)") : "Gender Mixed"}
-                                                  </span>
-                                                )}
-
-                                                {/* Overcrowded Seat Indicator (Seat > 4) */}
-                                                {isSeatOvercrowded && (
-                                                  <span className="text-[7px] sm:text-4xs uppercase bg-amber-500 text-amber-950 font-black px-1 py-0.2 rounded block mt-0.5 shadow-2xs tracking-tight">
-                                                    ⚠️ {lang === "ml" ? `അധിക സീറ്റ് S${sIdx + 1}` : `Extra S${sIdx + 1}`}
-                                                  </span>
-                                                )}
-
-                                                {/* Adjacent Conflict Warning (No gap, same class together) */}
-                                                {isAdjacentConflict && !isGenderConflictSeat && (
-                                                  <span className="text-[7px] sm:text-4xs uppercase bg-rose-600 text-white font-black px-1.5 py-0.2 rounded block mt-0.5 shadow-2xs tracking-tight animate-pulse">
-                                                    🚨 {lang === "ml" ? "തൊട്ടടുത്ത് ഒരേ ക്ലാസ്സ്!" : "Adjacent Same Class!"}
-                                                  </span>
-                                                )}
-
-                                                {/* Mild Caution (3+ on bench with duplicate class) */}
-                                                {isMildCaution && !isAdjacentConflict && !isGenderConflictSeat && (
-                                                  <span className="text-[7px] sm:text-4xs uppercase bg-amber-500 text-amber-950 font-black px-1 py-0.2 rounded block mt-0.5 shadow-2xs tracking-tight">
-                                                    ⚠️ {lang === "ml" ? "ഒരേ ക്ലാസ്സ്" : "Same Class"}
-                                                  </span>
-                                                )}
-                                              </>
-                                            ) : (
-                                              <>
-                                                <span className="text-[8px] sm:text-4xs uppercase tracking-wider font-extrabold font-mono text-slate-400 block">
-                                                  {lang === "ml" ? `സീറ്റ് ${sIdx + 1}` : `Seat ${sIdx + 1}`}
-                                                </span>
-                                                <span className="text-[9px] sm:text-3xs font-semibold text-slate-400 block mt-0.5">
-                                                  {lang === "ml" ? "ഒഴിവുള്ള സീറ്റ്" : "Empty (Spaced)"}
-                                                </span>
-                                                {selectedSwapSeat && (
-                                                  <span className="text-[7px] sm:text-4xs uppercase bg-indigo-100 text-indigo-800 font-bold px-1 py-0.5 rounded block mt-0.5">
-                                                    {lang === "ml" ? "ഇവിടെ മാറ്റുക" : "Place here"}
-                                                  </span>
-                                                )}
-                                              </>
-                                            )}
-                                          </motion.div>
-                                        </motion.div>
-                                      );
-                                    })}
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            };
-
-                            // Partition benches into boys & girls lists
-                            const boysBenchList: { row: typeof alloc.benches[0]; bIdx: number }[] = [];
-                            const girlsBenchList: { row: typeof alloc.benches[0]; bIdx: number }[] = [];
-
-                            alloc.benches.forEach((row, bIdx) => {
-                              const hasBoys = row.some(s => s.studentId && (s.studentGender === "Male" || (s.studentGender as any) === "Boy"));
-                              const hasGirls = row.some(s => s.studentId && (s.studentGender === "Female" || (s.studentGender as any) === "Girl"));
-                              if (hasBoys && !hasGirls) {
-                                boysBenchList.push({ row, bIdx });
-                              } else if (hasGirls && !hasBoys) {
-                                girlsBenchList.push({ row, bIdx });
-                              } else if (hasBoys && hasGirls) {
-                                const bCount = row.filter(s => s.studentGender === "Male").length;
-                                const gCount = row.filter(s => s.studentGender === "Female").length;
-                                if (bCount >= gCount) boysBenchList.push({ row, bIdx });
-                                else girlsBenchList.push({ row, bIdx });
-                              } else {
-                                if (boysBenchList.length <= girlsBenchList.length) {
-                                  boysBenchList.push({ row, bIdx });
-                                } else {
-                                  girlsBenchList.push({ row, bIdx });
-                                }
-                              }
-                            });
-
-                            if (matrixZoneViewMode === "zones") {
-                              return (
-                                <div className={`grid grid-cols-1 lg:grid-cols-2 gap-4 transition-all duration-300 ${isRecalculating ? "opacity-30 scale-[0.99] filter blur-[0.5px]" : "opacity-100 scale-100"}`}>
-                                  {/* Left Column: Boys Zone */}
-                                  <div className="space-y-3 bg-blue-50/40 p-3 sm:p-4 rounded-2xl border-2 border-blue-200/90 shadow-2xs">
-                                    <div className="flex items-center justify-between border-b border-blue-200 pb-2 px-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="text-lg">👦</span>
-                                        <div>
-                                          <h5 className="font-display font-black text-xs sm:text-sm text-blue-950 uppercase">
-                                            {lang === "ml" ? "ആൺകുട്ടികളുടെ സോൺ (BOYS ZONE)" : "Boys Zone"}
-                                          </h5>
-                                          <span className="text-[10px] text-blue-700 font-bold font-mono">
-                                            {boysBenchList.length} {lang === "ml" ? "ബെഞ്ചുകൾ" : "benches"}
-                                          </span>
-                                        </div>
-                                      </div>
-                                      <span className="text-[10px] font-black bg-blue-700 text-white px-2.5 py-1 rounded-full shadow-2xs">
-                                        {deskMapNumberingMode === "zone_series" ? (lang === "ml" ? "സീരീസ് 1 (ആൺ #1..)" : "Series 1 (Boys)") : (lang === "ml" ? "1 സീരീസ്" : "1 Series")}
-                                      </span>
-                                    </div>
-                                    <div className="space-y-3">
-                                      {boysBenchList.length === 0 ? (
-                                        <div className="text-center py-8 text-slate-400 font-mono text-xs border border-dashed border-blue-200 rounded-xl bg-white">
-                                          {lang === "ml" ? "ഈ ഹാളിൽ ആൺകുട്ടികളുടെ ബെഞ്ചുകളില്ല" : "No boys benches in this hall"}
-                                        </div>
-                                      ) : (
-                                        boysBenchList.map(({ row, bIdx }, zIdx) => renderBenchCard(row, bIdx, zIdx + 1, "boys"))
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {/* Right Column: Girls Zone */}
-                                  <div className="space-y-3 bg-pink-50/40 p-3 sm:p-4 rounded-2xl border-2 border-pink-200/90 shadow-2xs">
-                                    <div className="flex items-center justify-between border-b border-pink-200 pb-2 px-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="text-lg">👧</span>
-                                        <div>
-                                          <h5 className="font-display font-black text-xs sm:text-sm text-pink-950 uppercase">
-                                            {lang === "ml" ? "പെൺകുട്ടികളുടെ സോൺ (GIRLS ZONE)" : "Girls Zone"}
-                                          </h5>
-                                          <span className="text-[10px] text-pink-700 font-bold font-mono">
-                                            {girlsBenchList.length} {lang === "ml" ? "ബെഞ്ചുകൾ" : "benches"}
-                                          </span>
-                                        </div>
-                                      </div>
-                                      <span className="text-[10px] font-black bg-pink-700 text-white px-2.5 py-1 rounded-full shadow-2xs">
-                                        {deskMapNumberingMode === "zone_series" ? (lang === "ml" ? "സീരീസ് 2 (പെൺ #1..)" : "Series 2 (Girls)") : (lang === "ml" ? "1 സീരീസ്" : "1 Series")}
-                                      </span>
-                                    </div>
-                                    <div className="space-y-3">
-                                      {girlsBenchList.length === 0 ? (
-                                        <div className="text-center py-8 text-slate-400 font-mono text-xs border border-dashed border-pink-200 rounded-xl bg-white">
-                                          {lang === "ml" ? "ഈ ഹാളിൽ പെൺകുട്ടികളുടെ ബെഞ്ചുകളില്ല" : "No girls benches in this hall"}
-                                        </div>
-                                      ) : (
-                                        girlsBenchList.map(({ row, bIdx }, zIdx) => renderBenchCard(row, bIdx, zIdx + 1, "girls"))
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            }
-
-                            // Default: Continuous flow grid
-                            return (
-                              <div className={`grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4 transition-all duration-300 ${isRecalculating ? "opacity-30 scale-[0.99] filter blur-[0.5px]" : "opacity-100 scale-100"}`}>
-                                {alloc.benches.map((row, bIdx) => renderBenchCard(row, bIdx, bIdx + 1, "continuous"))}
-                              </div>
-                            );
-                          })()}
-
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-                </>
-              )}
-
-              {/* STEP 4 COMPLETION BANNER */}
-              <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 border border-emerald-700 text-white p-5 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center text-base shrink-0">
-                    ✓
-                  </div>
-                  <div>
-                    <h4 className="font-extrabold text-sm text-white">
-                      {lang === "ml" ? "സ്റ്റെപ്പ് 4 പൂർത്തിയായി: സീറ്റിംഗ് മാട്രിക്സ് തയ്യാറാണ്" : "Step 4 Complete: Anti-Cheating Seating Matrix Configured"}
-                    </h4>
-                    <p className="text-xs text-emerald-200 mt-0.5">
-                      {lang === "ml"
-                        ? "എല്ലാ വിദ്യാർത്ഥികളെയും കൃത്യമായി വിന്യസിച്ചു കഴിഞ്ഞു. ഇനി ഡെസ്ക് ലേബലുകൾ, ഹാൾ ടിക്കറ്റുകൾ, റിപ്പോർട്ടുകൾ പ്രിന്റ് ചെയ്യാം."
-                        : "All students allocated with guaranteed distance. Next step is to print Desk Labels, Hall Tickets, and Registers."}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab("printing");
-                  }}
-                  className="w-full sm:w-auto px-6 py-3 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black rounded-xl text-xs transition shadow-md flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>{lang === "ml" ? "സ്റ്റെപ്പ് 5: പ്രിന്റിംഗ് & ലേബൽ സെന്ററിലേക്ക് പോകുക →" : "Proceed to Step 5: Print Labels & Reports →"}</span>
-                </button>
-              </div>
-
+                  setActiveTab("printing");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                activeTimetableName={activeTimetable?.name}
+                timetableHealth={activeTimetableHealth}
+                onLoadNewerSuperAdminTimetable={
+                  (activeTimetableHealth.newerBoardId || selectedSyllabusBoard)
+                    ? () => {
+                        const targetId = activeTimetableHealth.newerBoardId || selectedSyllabusBoard!.id;
+                        handleApplySuperAdminSyllabusToTimetable(targetId, "new_timetable");
+                        showToast(
+                          lang === "ml"
+                            ? "പുതിയ SuperAdmin ടൈംടേബിൾ പഴയത് നഷ്ടപ്പെടാതെ ലോഡ് ചെയ്തു!"
+                            : "Loaded newer SuperAdmin timetable as a new schedule!",
+                          "success"
+                        );
+                      }
+                    : undefined
+                }
+              />
             </motion.div>
           )}
 
@@ -11574,1213 +9309,171 @@ export default function App() {
               exit={{ opacity: 0, y: -10 }}
               className="space-y-6"
             >
-              
-              {/* Printing controls */}
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm no-print">
-                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-6 pb-6 border-b border-slate-100">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-display font-extrabold text-slate-800 text-xl sm:text-2xl flex items-center gap-2.5">
-                        <span className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shadow-xs">
-                          <Printer className="w-5 h-5" />
-                        </span>
-                        <span>{lang === "ml" ? "മദ്റസ പ്രിന്റിംഗ് & ലേബൽ ഷീറ്റ് സെന്റർ" : "Madrasa Printing & Label Sheets Center"}</span>
-                      </h3>
-                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-3xs font-bold border border-emerald-200">
-                        {lang === "ml" ? "സ്റ്റിക്കർ & റിപ്പോർട്ട് പ്രിന്റിംഗ്" : "A4 Desk Labels & Reports"}
-                      </span>
-                      {isUserLicenseActive ? (
-                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-3xs font-black border border-emerald-300 flex items-center gap-1 shadow-2xs">
-                          <span>✅</span>
-                          <span>{lang === "ml" ? "പ്രിന്റ് ലൈസൻസ് ആക്ടീവ്" : "Print License Active"}</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setIsLicenseActivationModalOpen(true)}
-                          className="px-2.5 py-0.5 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-900 text-3xs font-black border border-amber-300 flex items-center gap-1 shadow-2xs transition cursor-pointer animate-pulse"
-                        >
-                          <span>🔒</span>
-                          <span>{lang === "ml" ? "ലൈസൻസ് അൺലോക്ക് ചെയ്യുക" : "Unlock Print Access"}</span>
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-1">
-                      {lang === "ml"
-                        ? "ഡെസ്ക് ലേബലുകൾ, ഹാൾ ടിക്കറ്റ്, ഡോർ നോട്ടീസ്, അറ്റൻഡൻസ് എന്നിവ കൃത്യമായ A4 അളവുകളിൽ പ്രിന്റ് ചെയ്യാം."
-                        : "Generate exact physically dimensioned sheets conforming to custom A4 label rules or beautiful operational checklists."}
-                    </p>
-                  </div>
-                  
-                  {/* Clean Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2.5 self-stretch sm:self-auto shrink-0">
-                    <button
-                      type="button"
-                      id="btn-print-save-pdf"
-                      onClick={() => {
-                        setPrintTarget("visualSeatingMap");
-                        setSelectedPrintShift(activeShift);
-                        handlePrintDocument();
-                      }}
-                      className="w-full sm:w-auto px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-sm font-extrabold flex items-center justify-center gap-2.5 shadow-md hover:shadow-lg transition cursor-pointer"
-                    >
-                      <Printer className="w-4 h-4" />
-                      <span>{lang === "ml" ? "പ്രിന്റ് ചെയ്യുക / PDF സേവ് (Ctrl+P)" : "Print / Save as PDF (Ctrl+P)"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      id="btn-whatsapp-image-share-hub"
-                      onClick={() => setIsWhatsAppShareModalOpen(true)}
-                      className="w-full sm:w-auto px-5 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition cursor-pointer border border-emerald-400/40"
-                    >
-                      <Share2 className="w-4 h-4 text-emerald-100" />
-                      <span>{lang === "ml" ? "📱 വാട്സ്ആപ്പ് ഇമേജ് ഷെയർ (Class-Wise PNG)" : "📱 WhatsApp Image Share (Class-Wise PNG)"}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Madrasa Identity Compact Bar (Editable on Demand) */}
-                <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs mb-6">
-                  <div className="flex flex-wrap items-center gap-2 text-slate-700">
-                    <span className="text-base">🏫</span>
-                    <span className="font-extrabold text-slate-900">{madrasaName}</span>
-                    <span className="text-slate-400 font-mono">•</span>
-                    <span className="font-mono text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200 text-3xs font-bold">{madrasaRegNo}</span>
-                    <span className="text-slate-400 font-mono">•</span>
-                    <span className="text-slate-600 font-medium">{madrasaPlace}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowMadrasaIdentityEdit(!showMadrasaIdentityEdit)}
-                      className="text-emerald-700 hover:text-emerald-800 font-bold text-3xs flex items-center gap-1 cursor-pointer bg-white px-3 py-1.5 rounded-lg border border-slate-200 shadow-2xs transition"
-                    >
-                      <Edit className="w-3 h-3" />
-                      <span>{showMadrasaIdentityEdit ? (lang === "ml" ? "എഡിറ്റർ അടയ്ക്കുക" : "Close Editor") : (lang === "ml" ? "മദ്റസ വിവരങ്ങൾ മാറ്റുക" : "Edit Madrasa Info")}</span>
-                    </button>
-                  </div>
-
-
-                </div>
-
-                {/* HIDDEN PRINTABLE CONTENT (PRINTING TAB) */}
-                <div id="printable-marklist-all-printing" className="absolute -left-[9999px] top-0">
-                  <PrintableMarklistSheet 
-                    madrasaName={madrasaName}
-                    examTitle={effectiveResultsData.examTitle || "Exam"}
-                    academicYear={effectiveResultsData.academicYear || "2026"}
-                    resultsData={effectiveResultsData}
-                    workspaceStudents={students}
-                    examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
-                  />
-                </div>
-
-                {/* Optional Expandable Madrasa Identity Settings Form */}
-                {showMadrasaIdentityEdit && (
-                  <div className="bg-emerald-50/40 p-4 rounded-xl border border-emerald-200/80 grid grid-cols-1 md:grid-cols-3 gap-3 mb-6 transition">
-                    <div>
-                      <label className="block text-slate-600 font-bold text-[10px] uppercase tracking-wider mb-1">
-                        {t("madrasaNameLabel")} *
-                      </label>
-                      <input
-                        type="text"
-                        value={madrasaName}
-                        onChange={(e) => setMadrasaName(e.target.value)}
-                        className="w-full text-xs p-2 border border-slate-200 rounded-lg bg-white font-semibold focus:ring-1 focus:ring-emerald-500 outline-none"
-                        placeholder={lang === "ml" ? "ഉദാ: അൻവാറുൽ ഹുദാ മദ്റസ" : "e.g. Anwarul Huda Madrasa"}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-600 font-bold text-[10px] uppercase tracking-wider mb-1">
-                        {t("regNoLabel")} *
-                      </label>
-                      <input
-                        type="text"
-                        value={madrasaRegNo}
-                        onChange={(e) => setMadrasaRegNo(e.target.value)}
-                        className="w-full text-xs p-2 border border-slate-200 rounded-lg bg-white focus:ring-1 focus:ring-emerald-500 outline-none"
-                        placeholder="e.g. Reg No: 5821 / SKIMVB"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-600 font-bold text-[10px] uppercase tracking-wider mb-1">
-                        {t("placeLabel")} *
-                      </label>
-                      <input
-                        type="text"
-                        value={madrasaPlace}
-                        onChange={(e) => setMadrasaPlace(e.target.value)}
-                        className="w-full text-xs p-2 border border-slate-200 rounded-lg bg-white focus:ring-1 focus:ring-emerald-500 outline-none"
-                        placeholder={lang === "ml" ? "ഉദാ: മലപ്പുറം, കേരളം" : "e.g. Malappuram, Kerala"}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* CENTRAL WORKSHOP PRINT ORDER ACTIVE BANNER */}
-                {workshopOrderRouting && (
-                  <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-purple-950 via-indigo-950 to-slate-900 border-2 border-purple-500/70 shadow-xl text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div className="flex items-start gap-3.5">
-                      <div className="w-10 h-10 rounded-xl bg-purple-600 flex items-center justify-center shrink-0 shadow-md">
-                        <Printer className="w-5 h-5 text-white" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-black text-purple-300 bg-purple-900/80 px-2 py-0.5 rounded border border-purple-400/40">
-                            JOB #{workshopOrderRouting.id || workshopOrderRouting.orderId}
-                          </span>
-                          <span className="text-xs font-extrabold text-white">
-                            {workshopOrderRouting.madrasaName || madrasaName}
-                          </span>
-                          <span className="text-[11px] text-slate-300 font-mono">
-                            ({workshopOrderRouting.phone || madrasaWhatsapp})
-                          </span>
-                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                            {workshopOrderRouting.status || "Confirmed"}
-                          </span>
+              {/* HALL TICKET OUTDATED TIMETABLE GUARD BANNER */}
+              {(selectedPrintTargets.includes("hall_tickets") || printTarget === "hall_tickets") &&
+                (activeTimetableHealth.isOutdated || activeTimetableHealth.hasNewerSuperAdminUpdate) && (
+                  <div className="max-w-5xl mx-auto p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-950 leading-relaxed">
+                        <div className="font-bold">
+                          {activeTimetableHealth.isOutdated
+                            ? lang === "ml"
+                              ? "ഹാൾടിക്കറ്റ് മുന്നറിയിപ്പ്: പഴയ പരീക്ഷാ തീയതികൾ!"
+                              : "Hall Ticket Warning: Past Exam Dates!"
+                            : lang === "ml"
+                            ? "ഹാൾടിക്കറ്റിന് പുതിയ SuperAdmin ടൈംടേബിൾ ലഭ്യം!"
+                            : "Newer SuperAdmin Timetable Available for Hall Tickets!"}
                         </div>
-                        <p className="text-xs text-purple-200 mt-1">
-                          1-Click Workshop Print Mode: All client ordered materials loaded in sequence with Page 1 Courier Manifest Cover Slip.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 shrink-0 flex-wrap">
-                      <label className="flex items-center gap-2 text-xs font-bold text-purple-200 hover:text-white cursor-pointer select-none bg-purple-900/60 px-3 py-1.5 rounded-xl border border-purple-700/50">
-                        <input
-                          type="checkbox"
-                          checked={includeOrderCoverPage}
-                          onChange={(e) => setIncludeOrderCoverPage(e.target.checked)}
-                          className="rounded text-purple-500 focus:ring-0"
-                        />
-                        <span>Page 1 Manifest Slip</span>
-                      </label>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWorkshopOrderRouting(null);
-                        }}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
-                      >
-                        ✕ Exit Order Mode
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handlePrintDocument}
-                        className="px-4 py-2 rounded-xl text-xs font-black bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg flex items-center gap-2 cursor-pointer"
-                      >
-                        <Printer className="w-4 h-4" />
-                        <span>Print Complete Package</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* STEP 1: MULTI-SELECT DOCUMENT OPTIONS & FILTERS */}
-                <div className="space-y-4 mb-6">
-                  <div>
-                    <div className="mb-2.5">
-                      <label className="block text-slate-700 font-bold text-xs uppercase tracking-wider">
-                        {lang === "ml" ? "1. പ്രിന്റ് ചെയ്യേണ്ട രേഖകൾ തിരഞ്ഞെടുക്കുക (ഒന്നിലധികം തിരഞ്ഞെടുക്കാം):" : "1. Select Documents to Print (Multi-Select Enabled):"}
-                      </label>
-                    </div>
-
-                    {/* Multi-Select Cards Grid */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-12 gap-2">
-                      {[
-                        { id: "labels", labelEn: "Desk Labels", labelMl: "ഡെസ്ക് ലേബൽ", icon: "🏷️", desc: "A4 Sticker Sheet" },
-                        { id: "visualSeatingMap", labelEn: "Visual Desk Map", labelMl: "വിഷ്വൽ ഡെസ്ക് മാപ്പ്", icon: "🪑", desc: "Desk Layout Chart" },
-                        { id: "studentVerification", labelEn: "Verification Register", labelMl: "വെരിഫിക്കേഷൻ രജിസ്റ്റർ", icon: "📑", desc: "Class Verification" },
-                        { id: "attendance", labelEn: "Attendance Sheet", labelMl: "ഹാജർ പട്ടിക", icon: "✍️", desc: "Signature Sheet" },
-                        { id: "hallTickets", labelEn: "Hall Tickets", labelMl: "ഹാൾ ടിക്കറ്റ്", icon: "🎫", desc: "Exam Pass" },
-                        { id: "doorNotice", labelEn: "Door Notice", labelMl: "ഡോർ നോട്ടീസ്", icon: "🚪", desc: "Room Entrance" },
-                        { id: "dailyDistribution", labelEn: "Daily Schedule", labelMl: "ഡെയ്ലി ഷെഡ്യൂൾ", icon: "📑", desc: "Exam Timetable" },
-                        { id: "qpDistribution", labelEn: "QP Kit Summary", labelMl: "ചോദ്യപേപ്പർ സംഗ്രഹം", icon: "📑", desc: "Hall-wise QP Packets" },
-                        { id: "whatsappNotice", labelEn: "WhatsApp Slip", labelMl: "വാട്സ്ആപ്പ് സ്ലിപ്പ്", icon: "📱", desc: "Parent Notice" },
-                        { id: "masterList", labelEn: "Master List", labelMl: "മാസ്റ്റർ ലിസ്റ്റ്", icon: "📋", desc: "Full Register" },
-                        { id: "benchSummary", labelEn: "Bench Summary", labelMl: "ഹാൾ ബെഞ്ചുകൾ", icon: "🏛️", desc: "Hall Setup Guide" },
-                        { id: "marklist", labelEn: "Mark List", labelMl: "മാർക്ക് ലിസ്റ്റ്", icon: "📊", desc: "Class Marklist Report" },
-                      ].map((item) => {
-                        const isChecked = selectedPrintTargets.includes(item.id as any);
-                        const isPrimaryFocus = printTarget === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              if (isChecked) {
-                                if (selectedPrintTargets.length > 1) {
-                                  const updated = selectedPrintTargets.filter(t => t !== item.id);
-                                  setSelectedPrintTargets(updated);
-                                  if (printTarget === item.id) {
-                                    setPrintTarget(updated[0]);
-                                  }
-                                }
-                              } else {
-                                const updated = [...selectedPrintTargets, item.id as any];
-                                setSelectedPrintTargets(updated);
-                                setPrintTarget(item.id as any);
-                              }
-                            }}
-                            className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between relative ${
-                              isChecked
-                                ? "bg-emerald-600 text-white border-emerald-700 shadow-md ring-2 ring-emerald-500/30 -translate-y-0.5"
-                                : "bg-white hover:bg-slate-50 text-slate-700 border-slate-200"
-                            }`}
-                          >
-                            <div className="flex items-start justify-between w-full">
-                              <span className="text-xl mb-1">{item.icon}</span>
-                              <div className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black ${
-                                isChecked ? "bg-white text-emerald-700 shadow-xs" : "border border-slate-300 bg-slate-100 text-transparent"
-                              }`}>
-                                ✓
-                              </div>
-                            </div>
-                            <div>
-                              <span className={`font-extrabold text-xs block truncate ${isChecked ? "text-white" : "text-slate-900"}`}>
-                                {lang === "ml" ? item.labelMl : item.labelEn}
-                              </span>
-                              <span className={`text-[10px] block truncate font-medium ${isChecked ? "text-emerald-100" : "text-slate-400"}`}>
-                                {item.desc}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Contextual Filters Bar */}
-                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                    {/* Shift Filter (When shiftsCount > 1) */}
-                    {shiftsCount > 1 && (
-                      <div className="sm:col-span-2 md:col-span-1">
-                        <label className="block text-slate-600 font-bold text-2xs uppercase tracking-wider mb-1.5 flex items-center justify-between">
-                          <span>{lang === "ml" ? "പ്രിന്റ് ചെയ്യേണ്ട ഷിഫ്റ്റ്" : "Print Shift Scope"}</span>
-                          <span className="text-[10px] text-emerald-700 font-mono font-black">
-                            {selectedPrintShift === "All"
-                              ? (lang === "ml" ? "✨ എല്ലാ ഷിഫ്റ്റുകളും (ഒറ്റത്തവണ)" : "✨ All Shifts Combined")
-                              : formatShiftLabel(selectedPrintShift, lang)}
-                          </span>
-                        </label>
-                        <div className={`grid gap-1.5 ${shiftsCount >= 3 ? "grid-cols-4" : "grid-cols-3"}`}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPrintShift("All")}
-                            className={`p-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center justify-center cursor-pointer ${
-                              selectedPrintShift === "All"
-                                ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
-                                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                            }`}
-                            title={lang === "ml" ? "എല്ലാ ഷിഫ്റ്റിലെയും വിദ്യാർത്ഥികളെ ഒരുമിച്ച് പ്രിന്റ് ചെയ്യാൻ" : "Print all shifts consolidated"}
-                          >
-                            <span className="text-[11px] leading-tight">{lang === "ml" ? "എല്ലാം" : "All Shifts"}</span>
-                            <span className={`text-[10px] font-mono font-bold ${selectedPrintShift === "All" ? "text-emerald-100" : "text-slate-500"}`}>
-                              {totalStudents}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPrintShift("Shift 1");
-                              setActiveShift("Shift 1");
-                            }}
-                            className={`p-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center justify-center cursor-pointer ${
-                              selectedPrintShift === "Shift 1"
-                                ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
-                                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                            }`}
-                          >
-                            <span className="text-[11px] leading-tight">{lang === "ml" ? "ഷിഫ്റ്റ് 1" : "Shift 1"}</span>
-                            <span className={`text-[10px] font-mono font-bold ${selectedPrintShift === "Shift 1" ? "text-amber-100" : "text-slate-500"}`}>
-                              {shift1Count}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPrintShift("Shift 2");
-                              setActiveShift("Shift 2");
-                            }}
-                            className={`p-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center justify-center cursor-pointer ${
-                              selectedPrintShift === "Shift 2"
-                                ? "bg-purple-600 text-white border-purple-600 shadow-2xs"
-                                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                            }`}
-                          >
-                            <span className="text-[11px] leading-tight">{lang === "ml" ? "ഷിഫ്റ്റ് 2" : "Shift 2"}</span>
-                            <span className={`text-[10px] font-mono font-bold ${selectedPrintShift === "Shift 2" ? "text-purple-100" : "text-slate-500"}`}>
-                              {shift2Count}
-                            </span>
-                          </button>
-                          {shiftsCount >= 3 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPrintShift("Shift 3");
-                                setActiveShift("Shift 3");
-                              }}
-                              className={`p-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center justify-center cursor-pointer ${
-                                selectedPrintShift === "Shift 3"
-                                  ? "bg-teal-600 text-white border-teal-600 shadow-2xs"
-                                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                              }`}
-                            >
-                              <span className="text-[11px] leading-tight">{lang === "ml" ? "ഷിഫ്റ്റ് 3" : "Shift 3"}</span>
-                              <span className={`text-[10px] font-mono font-bold ${selectedPrintShift === "Shift 3" ? "text-teal-100" : "text-slate-500"}`}>
-                                {shift3Count}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Class & Division Filters for applicable document targets (including Desk Labels & Mark List) */}
-                    {selectedPrintTargets.some(t => ["labels", "hallTickets", "whatsappNotice", "dailyDistribution", "attendance", "studentVerification", "marklist"].includes(t)) && (
-                      <div>
-                        <label className="block text-slate-600 font-bold text-2xs uppercase tracking-wider mb-1.5">
-                          {lang === "ml" ? "ക്ലാസ്സ് & ഡിവിഷൻ ഫിൽട്ടർ" : "Filter Class & Division"}
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <select
-                            value={selectedPrintClass}
-                            onChange={(e) => setSelectedPrintClass(e.target.value)}
-                            className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                          >
-                            <option value="All">All Classes</option>
-                            {classesList.map(c => (
-                              <option key={c} value={c}>{c}</option>
-                            ))}
-                          </select>
-                          <select
-                            value={selectedPrintDivision}
-                            onChange={(e) => setSelectedPrintDivision(e.target.value)}
-                            className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                          >
-                            <option value="All">All Divs</option>
-                            {DEFAULT_DIVISIONS.map(d => (
-                              <option key={d} value={d}>Div {d}</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Hall / Seat filter (Not applicable for WhatsApp notice, Student verification, or Mark list) */}
-                    {selectedPrintTargets.some(t => t !== "whatsappNotice" && t !== "studentVerification" && t !== "marklist") && (
-                      <div>
-                        <label className="block text-slate-600 font-bold text-2xs uppercase tracking-wider mb-1.5">
-                          {selectedPrintTargets.includes("labels") ? (lang === "ml" ? "ഹാൾ / റൂം ഫിൽട്ടർ" : "Filter Hall / Seats") : (lang === "ml" ? "ഹാൾ ഫിൽട്ടർ" : "Select Hall Filter")}
-                        </label>
-                        <select
-                          value={selectedPrintHall}
-                          onChange={(e) => setSelectedPrintHall(e.target.value)}
-                          className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                        >
-                          <option value="All">{lang === "ml" ? "എല്ലാ ഹാളുകളും / സീറ്റുകളും (All Seats)" : "All Seats / Halls"}</option>
-                          {halls.map((h, hIdx) => (
-                            <option key={`${h.id}-${hIdx}`} value={h.id}>{h.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {printTarget !== "studentVerification" && (
-                  <>
-                    {/* UNIVERSAL DOCUMENT PRINT FORMATTING OPTIONS */}
-                    <div className="bg-slate-50/90 p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs mb-4 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/80 pb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm">⚙️</span>
-                          <span className="text-xs font-black uppercase tracking-wider text-slate-700">
-                            {lang === "ml" ? "പ്രിന്റിംഗ് പൊതു ക്രമീകരണങ്ങൾ" : "Universal Document Print Formatting"}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3">
-                          {/* Show Timetable Toggle (Hidden for Marklist target as it is irrelevant) */}
-                          {printTarget !== "marklist" && (
-                            <>
-                              <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer shadow-3xs hover:bg-slate-50 transition">
-                                <input
-                                  type="checkbox"
-                                  checked={showExamTimetableOnLabel}
-                                  onChange={(e) => setShowExamTimetableOnLabel(e.target.checked)}
-                                  className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500 cursor-pointer"
-                                />
-                                <span>📅 {lang === "ml" ? "പ്രിന്റുകളിൽ ടൈംടേബിൾ കാണിക്കുക" : "Show Timetable on Prints"}</span>
-                                <span className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded border ${
-                                  showExamTimetableOnLabel
-                                    ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                                    : "bg-slate-200 text-slate-600 border-slate-300"
-                                }`}>
-                                  {showExamTimetableOnLabel ? (lang === "ml" ? "ഓൺ" : "ON") : (lang === "ml" ? "ഓഫ്" : "OFF")}
-                                </span>
-                              </label>
-                              {showExamTimetableOnLabel && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowTimetableModal(true)}
-                                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-extrabold transition flex items-center gap-1 cursor-pointer shadow-3xs"
-                                  title={lang === "ml" ? "ടൈംടേബിൾ മാപ്പർ തുറന്ന് തിരുത്തുക" : "Edit Timetable"}
-                                >
-                                  <Edit className="w-3 h-3 text-amber-700" />
-                                  <span>{lang === "ml" ? "എഡിറ്റ്" : "Edit"}</span>
-                                </button>
-                              )}
-                            </>
-                          )}
-
-                          {/* Admission / Roll No Toggle (Default: ON, synchronized across marklist & document prints) */}
-                          <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 cursor-pointer shadow-3xs hover:bg-slate-50 transition">
-                            <input
-                              type="checkbox"
-                              checked={showAdmissionNumberInPrint && marklistShowAdmNo}
-                              onChange={(e) => {
-                                const val = e.target.checked;
-                                setShowAdmissionNumberInPrint(val);
-                                setMarklistShowAdmNo(val);
-                              }}
-                              className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500 cursor-pointer"
-                            />
-                            <span>🔢 {lang === "ml" ? "അഡ്മിഷൻ / റോൾ നമ്പർ" : "Admission / Roll No."}</span>
-                            <span className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded border ${
-                              (showAdmissionNumberInPrint && marklistShowAdmNo)
-                                ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                                : "bg-slate-200 text-slate-600 border-slate-300"
-                            }`}>
-                              {(showAdmissionNumberInPrint && marklistShowAdmNo) ? (lang === "ml" ? "ഓൺ (Default)" : "ON (Default)") : (lang === "ml" ? "ഓഫ്" : "OFF")}
-                            </span>
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {/* STEP 2: DOCUMENT SPECIFIC SETTINGS */}
-                {selectedPrintTargets.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-4">
-                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-1">
-                      {lang === "ml" ? "ക്രമീകരണങ്ങൾ മാറ്റുക:" : "Configure Settings:"}
-                    </span>
-                    {Array.from(new Set(selectedPrintTargets)).map((target, tIdx) => (
-                      <button
-                        key={`${target}-${tIdx}`}
-                        type="button"
-                        onClick={() => setPrintTarget(target)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                          printTarget === target
-                            ? "bg-emerald-600 text-white shadow-xs"
-                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                        }`}
-                      >
-                        <span>
-                          {target === "labels" && "🏷️"}
-                          {target === "studentVerification" && "📑"}
-                          {target === "attendance" && "✍️"}
-                          {target === "hallTickets" && "🎫"}
-                          {target === "doorNotice" && "🚪"}
-                          {target === "dailyDistribution" && "📑"}
-                          {target === "whatsappNotice" && "📱"}
-                          {target === "masterList" && "📋"}
-                        </span>
-                        <span>
-                          {target === "labels" && (lang === "ml" ? "ഡെസ്ക് ലേബൽ ക്രമീകരണങ്ങൾ" : "Desk Labels Settings")}
-                          {target === "studentVerification" && (lang === "ml" ? "വെരിഫിക്കേഷൻ രജിസ്റ്റർ ക്രമീകരണങ്ങൾ" : "Verification Register Settings")}
-                          {target === "attendance" && (lang === "ml" ? "ഹാജർ പട്ടിക ക്രമീകരണങ്ങൾ" : "Attendance Settings")}
-                          {target === "hallTickets" && (lang === "ml" ? "ഹാൾ ടിക്കറ്റ് ക്രമീകരണങ്ങൾ" : "Hall Tickets Settings")}
-                          {target === "doorNotice" && (lang === "ml" ? "ഡോർ നോട്ടീസ് ക്രമീകരണങ്ങൾ" : "Door Notice Settings")}
-                          {target === "dailyDistribution" && (lang === "ml" ? "ഡെയ്ലി ഷെഡ്യൂൾ ക്രമീകരണങ്ങൾ" : "Daily Schedule Settings")}
-                          {target === "whatsappNotice" && (lang === "ml" ? "വാട്സ്ആപ്പ് സ്ലിപ്പ് ക്രമീകരണങ്ങൾ" : "WhatsApp Notice Settings")}
-                          {target === "masterList" && (lang === "ml" ? "മാസ്റ്റർ ലിസ്റ്റ് ക്രമീകരണങ്ങൾ" : "Master List Settings")}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* 1. DESK LABELS PRINTING & VISUAL MEASUREMENT SECTION */}
-                {printTarget === "labels" && (
-                  <div className="space-y-6 pt-2">
-                    {/* Presets and Options Card */}
-                    <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h4 className="text-xs sm:text-sm font-display font-extrabold text-slate-900 flex items-center gap-2">
-                              <span>📦</span>
-                              <span>{lang === "ml" ? "സ്റ്റിക്കർ ഷീറ്റ് ലേഔട്ട് പ്രീസെറ്റുകൾ (A4 Sheet Presets)" : "A4 Desk Label Sheet Layout Presets"}</span>
-                            </h4>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-3xs font-bold font-mono">
-                              {labelPreset.replace("_", " ")} ({labelCols} × {labelRows} Grid)
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 font-sans mt-0.5">
-                            {lang === "ml"
-                              ? `${labelWidth} × ${labelHeight} cm • ഒരു ഷീറ്റിൽ ${labelCols * labelRows} സ്റ്റിക്കറുകൾ (സജീവം)`
-                              : `${labelWidth} × ${labelHeight} cm • ${labelCols * labelRows} stickers per A4 sheet (Active)`}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setIsLabelPresetsMinimized(!isLabelPresetsMinimized)}
-                            className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-800 px-3.5 py-2 rounded-xl font-bold border border-slate-300 transition shrink-0 cursor-pointer flex items-center gap-1.5 self-start sm:self-auto shadow-2xs"
-                          >
-                            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
-                            <span>
-                              {isLabelPresetsMinimized
-                                ? (lang === "ml" ? "📐 ലേഔട്ട് മാറ്റുക / വിപുലീകരിക്കുക" : "📐 Change Layout / Expand")
-                                : (lang === "ml" ? "▲ ചുരുക്കുക (Minimize)" : "▲ Minimize Presets")}
-                            </span>
-                          </button>
-
-                          {!isLabelPresetsMinimized && (
-                            <button
-                              type="button"
-                              onClick={() => setShowAdvancedLabelCustomizer(!showAdvancedLabelCustomizer)}
-                              className="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3.5 py-2 rounded-xl font-bold border border-emerald-200 transition shrink-0 cursor-pointer flex items-center gap-1.5 shadow-2xs self-start sm:self-auto"
-                            >
-                              <Ruler className="w-4 h-4 text-emerald-600" />
-                              <span>
-                                {showAdvancedLabelCustomizer
-                                  ? (lang === "ml" ? "▲ അളവ് ഗൈഡ് ചുരുക്കുക" : "▲ Hide Size Guide")
-                                  : (lang === "ml" ? "📐 സൈസ് ചാർട്ട്" : "📐 Size Chart")}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Active Filter Status Indicator */}
-                      <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <span className="text-base">🎓</span>
-                          <div>
-                            <div className="text-xs font-extrabold text-emerald-950">
-                              {lang === "ml" ? "ആക്ടീവ് പ്രിന്റ് ഫിൽട്ടർ:" : "Active Label Filter:"}{" "}
-                              <span className="text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md font-mono">
-                                {selectedPrintClass === "All" ? (lang === "ml" ? "എല്ലാ ക്ലാസ്സുകളും" : "All Classes") : selectedPrintClass}
-                                {selectedPrintDivision !== "All" && ` • Div ${selectedPrintDivision}`}
-                              </span>
-                            </div>
-                            <p className="text-[10px] text-emerald-800 mt-0.5">
-                              {lang === "ml"
-                                ? "മുകളിലെ 'ക്ലാസ്സ് & ഡിവിഷൻ ഫിൽട്ടർ' വഴി ഏത് ക്ലാസ്സും തെരഞ്ഞെടുക്കാം."
-                                : "Filter specific class or division using the main filter bar above."}
-                            </p>
-                          </div>
-                        </div>
-                        {(selectedPrintClass !== "All" || selectedPrintDivision !== "All") && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPrintClass("All");
-                              setSelectedPrintDivision("All");
-                            }}
-                            className="text-xs px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 font-bold rounded-lg border border-emerald-300 transition cursor-pointer self-start sm:self-auto"
-                          >
-                            ✕ {lang === "ml" ? "ഫിൽട്ടർ ഒഴിവാക്കുക" : "Clear Filter"}
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Quick Layout Preset Cards Grid */}
-                      {!isLabelPresetsMinimized && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                        {[
-                          {
-                            id: "12_per_page",
-                            name: "12 Labels / Sheet",
-                            format: "2 × 6 Grid",
-                            size: "9.95 × 4.4 cm",
-                            badge: "Standard v2 (Default)",
-                            apply: () => {
-                              setLabelPreset("12_per_page");
-                              setLabelCols(2);
-                              setLabelRows(6);
-                              setLabelWidth(9.95);
-                              setLabelHeight(4.4);
-                              setTopMargin(0.9);
-                              setSideMargin(0.4);
-                              setHorizontalPitch(10.25);
-                              setVerticalPitch(4.7);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                          {
-                            id: "8_per_page",
-                            name: "8 Labels / Sheet",
-                            format: "2 × 4 Grid",
-                            size: "9.9 × 6.8 cm",
-                            badge: "Spacious Timetable",
-                            apply: () => {
-                              setLabelPreset("8_per_page");
-                              setLabelCols(2);
-                              setLabelRows(4);
-                              setLabelWidth(9.91);
-                              setLabelHeight(6.77);
-                              setTopMargin(1.3);
-                              setSideMargin(0.5);
-                              setHorizontalPitch(10.1);
-                              setVerticalPitch(6.77);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                          {
-                            id: "10_per_page",
-                            name: "10 Labels / Sheet",
-                            format: "2 × 5 Grid",
-                            size: "9.9 × 5.7 cm",
-                            badge: "Classic Pre-Cut",
-                            apply: () => {
-                              setLabelPreset("10_per_page");
-                              setLabelCols(2);
-                              setLabelRows(5);
-                              setLabelWidth(9.91);
-                              setLabelHeight(5.7);
-                              setTopMargin(0.6);
-                              setSideMargin(0.5);
-                              setHorizontalPitch(10.1);
-                              setVerticalPitch(5.7);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                          {
-                            id: "14_per_page",
-                            name: "14 Labels / Sheet",
-                            format: "2 × 7 Grid",
-                            size: "9.9 × 3.8 cm",
-                            badge: "Popular Pre-Cut",
-                            apply: () => {
-                              setLabelPreset("14_per_page");
-                              setLabelCols(2);
-                              setLabelRows(7);
-                              setLabelWidth(9.91);
-                              setLabelHeight(3.81);
-                              setTopMargin(1.5);
-                              setSideMargin(0.5);
-                              setHorizontalPitch(10.1);
-                              setVerticalPitch(3.81);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                          {
-                            id: "16_per_page",
-                            name: "16 Labels / Sheet",
-                            format: "2 × 8 Grid",
-                            size: "9.9 × 3.4 cm",
-                            badge: "Dense Desk Stickers",
-                            apply: () => {
-                              setLabelPreset("16_per_page");
-                              setLabelCols(2);
-                              setLabelRows(8);
-                              setLabelWidth(9.91);
-                              setLabelHeight(3.40);
-                              setTopMargin(1.2);
-                              setSideMargin(0.5);
-                              setHorizontalPitch(10.1);
-                              setVerticalPitch(3.40);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                          {
-                            id: "24_per_page",
-                            name: "24 Labels / Sheet",
-                            format: "3 × 8 Grid",
-                            size: "6.6 × 3.4 cm",
-                            badge: "Mini 3-Column",
-                            apply: () => {
-                              setLabelPreset("24_per_page");
-                              setLabelCols(3);
-                              setLabelRows(8);
-                              setLabelWidth(6.60);
-                              setLabelHeight(3.38);
-                              setTopMargin(1.3);
-                              setSideMargin(0.6);
-                              setHorizontalPitch(6.60);
-                              setVerticalPitch(3.38);
-                              setPageWidth(21.0);
-                              setPageHeight(29.7);
-                            },
-                          },
-                        ].map((preset) => {
-                          const isSelected = labelPreset === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={preset.apply}
-                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                                isSelected
-                                  ? "bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20 text-emerald-950 shadow-xs"
-                                  : "bg-white border-slate-200 text-slate-700 hover:border-slate-300"
-                              }`}
-                            >
-                              <div>
-                                <span className="font-extrabold text-xs block text-slate-900 font-display truncate">
-                                  {preset.name}
-                                </span>
-                                <span className="text-[10px] text-slate-500 font-medium block">
-                                  {preset.format}
-                                </span>
-                              </div>
-                              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between">
-                                <span className="text-[10px] font-mono text-emerald-700 font-bold truncate">
-                                  {preset.size}
-                                </span>
-                                {isSelected && (
-                                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 ml-1"></span>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      )}
-
-                      {/* UNIFIED PRINT CONFIGURATION TOOLBAR */}
-                      <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3.5 shadow-2xs">
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200/80">
-                          {/* Mode Segment 1: Individual vs Bench Master */}
-                          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                            <span className="text-xs font-bold uppercase tracking-wider text-slate-600 min-w-[110px]">
-                              {lang === "ml" ? "ലേബൽ പ്രിന്റ് രീതി:" : "Label Mode:"}
-                            </span>
-                            <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-xl gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setDeskLabelMode("individual")}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                                  deskLabelMode === "individual"
-                                    ? "bg-white text-emerald-950 shadow-2xs font-extrabold"
-                                    : "text-slate-600 hover:text-slate-900"
-                                }`}
-                              >
-                                <span>🏷️</span>
-                                <span>{lang === "ml" ? "വ്യക്തിഗത ലേബലുകൾ" : "Individual Labels"}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeskLabelMode("bench_master")}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                                  deskLabelMode === "bench_master"
-                                    ? "bg-white text-emerald-950 shadow-2xs font-extrabold"
-                                    : "text-slate-600 hover:text-slate-900"
-                                }`}
-                              >
-                                <span>🪑</span>
-                                <span>{lang === "ml" ? "ബെഞ്ച് മാസ്റ്റർ (All Shifts)" : "Bench Master"}</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Mode Segment 2: Individual Sub-Mode (Seat A/B vs Student Cards) */}
-                          {deskLabelMode === "individual" && shiftsCount === 1 && (
-                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                              <span className="text-xs font-bold uppercase tracking-wider text-slate-600 min-w-[90px]">
-                                {lang === "ml" ? "ലേബൽ ശൈലി:" : "Sticker Type:"}
-                              </span>
-                              <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-xl gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setIndividualPrintSubMode("seat_multiday");
-                                    showToast(lang === "ml" ? "🪑 സീറ്റ് A / സീറ്റ് B ലേബലുകളിലേക്ക് മാറി." : "Switched to Seat-wise sticker mode.", "success");
-                                  }}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                                    individualPrintSubMode === "seat_multiday"
-                                      ? "bg-white text-emerald-950 shadow-2xs font-extrabold"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                >
-                                  <span>🪑</span>
-                                  <span>{lang === "ml" ? "സീറ്റ് ലേബലുകൾ (Seat A, B...)" : "Seat A / B Stickers"}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setIndividualPrintSubMode("student_per_day");
-                                    showToast(lang === "ml" ? "👤 വിദ്യാർത്ഥികളുടെ ദിവസം തിരിച്ചുള്ള ലേബലുകളിലേക്ക് മാറി." : "Switched to Student-wise per day sticker mode.", "info");
-                                  }}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                                    individualPrintSubMode === "student_per_day"
-                                      ? "bg-white text-blue-950 shadow-2xs font-extrabold"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                >
-                                  <span>👤</span>
-                                  <span>{lang === "ml" ? "വിദ്യാർത്ഥി ലേബലുകൾ (Per Day)" : "Student Cards (Per Day)"}</span>
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Border Style and Start Slot Dropdowns in clean 2-column layout */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                          <div>
-                            <label className="block text-slate-600 font-bold text-2xs uppercase tracking-wider mb-1">
-                              {lang === "ml" ? "✂️ ലേബൽ ബോർഡർ ശൈലി" : "✂️ Label Border Style"}
-                            </label>
-                            <select
-                              value={stickerBorderStyle}
-                              onChange={(e) => setStickerBorderStyle(e.target.value as any)}
-                              className="w-full p-2 border border-slate-200 rounded-xl bg-white text-xs font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                            >
-                              <option value="none">{lang === "ml" ? "🏷️ ബോർഡർ വേണ്ട (Pre-Cut Sticker പേപ്പർ)" : "🏷️ None (For Pre-Cut Sticker Sheets)"}</option>
-                              <option value="dashed">{lang === "ml" ? "✂️ ഡോട്ട് വരകൾ (സാധാരണ പേപ്പർ കട്ട് ചെയ്യാൻ)" : "✂️ Dashed Cut Guides (Plain A4 Paper)"}</option>
-                              <option value="solid">{lang === "ml" ? "⬛ സോളിഡ് ബോർഡർ (Solid Box Outline)" : "⬛ Solid Box Outline"}</option>
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="block text-slate-600 font-bold text-2xs uppercase tracking-wider mb-1">
-                              {lang === "ml" ? "🎯 ആദ്യ പേജിൽ പ്രിന്റ് തുടങ്ങേണ്ട സ്ഥാനം" : "🎯 Start Printing from Slot #"}
-                            </label>
-                            <select
-                              value={startStickerSlot}
-                              onChange={(e) => setStartStickerSlot(Number(e.target.value))}
-                              className="w-full p-2 border border-slate-200 rounded-xl bg-white text-xs font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                            >
-                              {Array.from({ length: Math.max(1, labelCols * labelRows) }, (_, i) => i + 1).map((num) => (
-                                <option key={num} value={num}>
-                                  Slot #{num} {num === 1 ? (lang === "ml" ? "(പുതിയ ഷീറ്റ് - 1st Sticker)" : "(Fresh Sheet - 1st Sticker)") : (lang === "ml" ? `(${num - 1} ലേബലുകൾ ഒഴിവാക്കി ബാക്കി ഉപയോഗിക്കുക)` : `(Skip ${num - 1} used slots)`)}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* THE FLIPKART-STYLE INTERACTIVE MEASUREMENT GUIDE & CUSTOM BLUEPRINT */}
-                    <LabelMeasurementGuide
-                      isOpen={showAdvancedLabelCustomizer}
-                      onToggle={() => setShowAdvancedLabelCustomizer(!showAdvancedLabelCustomizer)}
-                      lang={lang}
-                      dimensions={{
-                        pageWidth,
-                        pageHeight,
-                        labelWidth,
-                        labelHeight,
-                        topMargin,
-                        sideMargin,
-                        horizontalPitch,
-                        verticalPitch,
-                        labelCols,
-                        labelRows,
-                      }}
-                      onChange={(updated) => {
-                        setLabelPreset("custom");
-                        if (updated.pageWidth !== undefined) setPageWidth(updated.pageWidth);
-                        if (updated.pageHeight !== undefined) setPageHeight(updated.pageHeight);
-                        if (updated.labelWidth !== undefined) setLabelWidth(updated.labelWidth);
-                        if (updated.labelHeight !== undefined) setLabelHeight(updated.labelHeight);
-                        if (updated.topMargin !== undefined) setTopMargin(updated.topMargin);
-                        if (updated.sideMargin !== undefined) setSideMargin(updated.sideMargin);
-                        if (updated.horizontalPitch !== undefined) setHorizontalPitch(updated.horizontalPitch);
-                        if (updated.verticalPitch !== undefined) setVerticalPitch(updated.verticalPitch);
-                        if (updated.labelCols !== undefined) setLabelCols(updated.labelCols);
-                        if (updated.labelRows !== undefined) setLabelRows(updated.labelRows);
-                      }}
-                      onResetDefaults={() => {
-                        setLabelPreset("12_per_page");
-                        setLabelCols(2);
-                        setLabelRows(6);
-                        setLabelWidth(9.95);
-                        setLabelHeight(4.4);
-                        setTopMargin(0.9);
-                        setSideMargin(0.4);
-                        setHorizontalPitch(10.25);
-                        setVerticalPitch(4.7);
-                        setPageWidth(21.0);
-                        setPageHeight(29.7);
-                        setStickerBorderStyle("dashed");
-                        setStartStickerSlot(1);
-                      }}
-                    />
-                  </div>
-                )}
-
-                {/* 2. HALL TICKET OPTIONS & INSTRUCTIONS CUSTOMIZER */}
-                {printTarget === "hallTickets" && (
-                  <div className="mt-4 p-4 bg-emerald-50/70 border border-emerald-200/90 rounded-2xl space-y-3 shadow-xs">
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="text-xs sm:text-sm font-bold text-slate-900">
-                            {lang === "ml" ? "ഹാൾ ടിക്കറ്റ് കസ്റ്റമൈസേഷൻ & ഷീറ്റ് ലേഔട്ട്" : "Hall Ticket Customization & Sheet Layout"}
-                          </div>
-                          <p className="text-3xs sm:text-xs text-slate-500 mt-0.5">
-                            {lang === "ml" ? "നിർദ്ദേശങ്ങൾ, ടൈംടേബിൾ, ഒരു ഷീറ്റിൽ 2 ടിക്കറ്റുകൾ (50% പേപ്പർ ലാഭം) എന്നിവ ക്രമീകരിക്കാം." : "Customize instructions, timetable, and sheet layout (2 tickets/sheet saves 50% paper)."}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 self-stretch sm:self-auto">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInstructionTextDraft(hallTicketInstructions.join("\n"));
-                            setShowInstructionsModal(true);
-                          }}
-                          className="text-xs text-emerald-950 font-bold bg-emerald-200 hover:bg-emerald-300 px-3.5 py-2 rounded-xl border border-emerald-300 transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
-                        >
-                          <Edit className="w-3.5 h-3.5 text-emerald-800" />
-                          <span>{lang === "ml" ? "നിർദ്ദേശങ്ങൾ മാറ്റുക" : "Edit Instructions"}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Hall Ticket Layout Buttons */}
-                    <div className="pt-2 border-t border-emerald-200/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-slate-700">
-                        {lang === "ml" ? "പേപ്പർ പ്രിന്റിംഗ് ലേഔട്ട്:" : "Paper Printing Sheet Layout:"}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHallTicketLayout("2_per_sheet");
-                            localStorage.setItem("madrasa_hall_ticket_layout", "2_per_sheet");
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                            hallTicketLayout === "2_per_sheet"
-                              ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                          }`}
-                        >
-                          <span>✂️ 2 Tickets / A4 Sheet (Landscape)</span>
-                          <span className="text-[10px] opacity-90 font-mono">(50% Paper Saved)</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHallTicketLayout("1_per_sheet");
-                            localStorage.setItem("madrasa_hall_ticket_layout", "1_per_sheet");
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                            hallTicketLayout === "1_per_sheet"
-                              ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                          }`}
-                        >
-                          <span>📄 1 Ticket / Sheet</span>
-                          <span className="text-[10px] opacity-90 font-mono">(Full Page)</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 2.5 DOOR NOTICE 1-PAGE FIT & LAYOUT SETTINGS */}
-                {printTarget === "doorNotice" && (
-                  <div className="mt-4 p-4 bg-emerald-50/40 rounded-2xl border border-emerald-200/90 shadow-xs space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-xl">🚪</span>
-                        <div>
-                          <h4 className="text-xs sm:text-sm font-display font-black text-slate-800">
-                            {lang === "ml" ? "ഹാൾ ഡോർ നോട്ടീസ് പ്രിന്റ് ക്രമീകരണങ്ങൾ" : "Exam Hall Door Notice Print Settings"}
-                          </h4>
-                          <p className="text-[11px] text-slate-500">
-                            {lang === "ml"
-                              ? "കുട്ടികൾ കൂടുതലുള്ള ഹാളുകളിൽ വിവരങ്ങൾ 2 പേജുകളായി മുറിഞ്ഞുപോകാതെ ഒരൊറ്റ A4 പേജിൽ ഒതുക്കി പ്രിന്റ് ചെയ്യാം."
-                              : "Automatically fits large candidate lists cleanly onto 1 single A4 page without splitting onto page 2."}
-                          </p>
-                        </div>
-                      </div>
-                      <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold border ${
-                        doorNotice1PageFit ? "bg-emerald-100 text-emerald-800 border-emerald-300" : "bg-slate-200 text-slate-700 border-slate-300"
-                      }`}>
-                        {doorNotice1PageFit ? (lang === "ml" ? "✨ 1-പേജ് ഫിറ്റ് സജീവം" : "✨ 1-Page Fit Active") : (lang === "ml" ? "സ്റ്റാൻഡേർഡ് മോഡ്" : "Standard Multi-page")}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                      <div className="flex items-center gap-3">
-                        <label className="flex items-center gap-2 cursor-pointer text-xs font-black text-slate-800">
-                          <input
-                            type="checkbox"
-                            checked={doorNotice1PageFit}
-                            onChange={(e) => setDoorNotice1PageFit(e.target.checked)}
-                            className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
-                          />
-                          <span>📄 {lang === "ml" ? "1 പേജിൽ ഒതുക്കുക (1-Page Fit Mode - ശുപാർശ ചെയ്യുന്നത്)" : "1-Page Fit Mode (Recommended)"}</span>
-                        </label>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 text-xs font-mono">
-                        <button
-                          type="button"
-                          onClick={() => setDoorNotice1PageFit(true)}
-                          className={`px-3 py-1.5 rounded-xl font-bold transition cursor-pointer flex items-center gap-1 border ${
-                            doorNotice1PageFit
-                              ? "bg-slate-900 text-white border-slate-900 shadow-2xs"
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-                          }`}
-                        >
-                          <span>📄</span>
-                          <span>{lang === "ml" ? "1-പേജ് ഒതുക്കം (Fit 1 Page)" : "Fit 1 Page (Dual Column)"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDoorNotice1PageFit(false)}
-                          className={`px-3 py-1.5 rounded-xl font-bold transition cursor-pointer flex items-center gap-1 border ${
-                            !doorNotice1PageFit
-                              ? "bg-slate-900 text-white border-slate-900 shadow-2xs"
-                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-                          }`}
-                        >
-                          <span>📑</span>
-                          <span>{lang === "ml" ? "സാധാരണ (Standard Single Col)" : "Standard (Single Col)"}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 3. CONSOLIDATED ATTENDANCE LOG SHEETS SETTINGS */}
-                {printTarget === "attendance" && (
-                  <div className="mt-4 p-4 bg-emerald-50/30 rounded-2xl border border-emerald-200/80 shadow-xs space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
-                      <h4 className="text-xs sm:text-sm font-display font-black text-slate-800 flex items-center gap-2">
-                        <ClipboardList className="w-4 h-4 text-emerald-600" />
-                        <span>{lang === "ml" ? "ഹാജർ പട്ടിക ലേഔട്ട് & പേജ് ബ്രേക്ക് ക്രമീകരണങ്ങൾ" : "Attendance Sheet Layout & Page Break Settings"}</span>
-                      </h4>
-                      <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold border border-emerald-300 w-fit">
-                        {lang === "ml" ? "ക്ലാസ്സ് തിരിച്ചുള്ള പേജ് ബ്രേക്ക് സപ്പോർട്ട്" : "Class-wise Page Break Supported"}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-slate-600 font-sans leading-relaxed">
-                      {lang === "ml"
-                        ? "ഓരോ ഹാളിലും പരീക്ഷയെഴുതുന്ന ഓരോ ക്ലാസിലെയും കുട്ടികളുടെ ഹാജർ പട്ടിക വെവ്വേറെ പേജുകളായി (Page Break) പ്രിന്റ് ചെയ്യാം. പരീക്ഷ കഴിഞ്ഞയുടൻ ഓരോ ക്ലാസ്സ് ടീച്ചർക്കും എല്ലാ ഹാളുകളിലെയും തങ്ങളുടെ ക്ലാസിലെ ഹാജർ പേപ്പറുകൾ ശേഖരിച്ച് അറ്റൻഡൻസ് രജിസ്റ്ററിലേക്ക് (Attendance Register Book) എളുപ്പത്തിൽ പകർത്താൻ ഇത് സഹായിക്കും."
-                        : "Print attendance sheets separated by class with clean page breaks per hall. Allows class teachers to collect their specific class sheets from all halls and effortlessly transfer attendance into their register books."}
-                    </p>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-1">
-                      <div>
-                        <label className="block text-slate-600 font-bold text-3xs uppercase tracking-wider mb-1">
-                          {lang === "ml" ? "ഹാജർ ലേഔട്ട് മോഡൽ" : "Attendance Layout Model"}
-                        </label>
-                        <select
-                          value={attendanceType}
-                          onChange={(e) => setAttendanceType(e.target.value as any)}
-                          className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-bold text-slate-800 focus:ring-1 focus:ring-emerald-500 outline-none"
-                        >
-                          <option value="multiDay">✨ Multi-Day Consolidated Grid (Day 1 - Day {attendanceDays})</option>
-                          <option value="standard">Standard One-Day Checklist (ഒരൊറ്റ ദിവസത്തെ പരീക്ഷ)</option>
-                        </select>
-                      </div>
-
-                      {attendanceType === "multiDay" && (
-                        <div>
-                          <label className="block text-slate-600 font-bold text-3xs uppercase tracking-wider mb-1">
-                            {lang === "ml" ? "പരീക്ഷാ ദിവസങ്ങളുടെ എണ്ണം" : "Number of Exam Days"}
-                          </label>
-                          <select
-                            value={attendanceDays}
-                            onChange={(e) => setAttendanceDays(Number(e.target.value))}
-                            className="w-full text-xs p-2.5 border border-slate-200 rounded-lg bg-white font-mono font-bold focus:ring-1 focus:ring-emerald-500 outline-none"
-                          >
-                            {Array.from(new Set([timetableMaxDays, 5, 6, 7, 8, 9, 10].filter(d => d > 0))).sort((a, b) => a - b).map(d => (
-                              <option key={d} value={d}>
-                                {d} Days Examination Series {d === timetableMaxDays ? `(Timetable: ${timetableMaxDays} Days)` : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-slate-600 font-bold text-3xs uppercase tracking-wider mb-1">
-                          {lang === "ml" ? "ഗ്രൂപ്പിംഗും പേജ് ബ്രേക്കും" : "Student Grouping & Page Break"}
-                        </label>
-                        <select
-                          value={attendanceGroupBy}
-                          onChange={(e) => setAttendanceGroupBy(e.target.value as any)}
-                          className="w-full text-xs p-2.5 border border-emerald-300 rounded-lg bg-white font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none shadow-2xs"
-                        >
-                          <option value="classPageBreak">
-                            {lang === "ml" ? "📚 ഓരോ ഹാളിലും ഓരോ ക്ലാസും പ്രത്യേക പേജിൽ (Page Break - ശുപാർശ ചെയ്യുന്നത്)" : "📚 Per Hall Class-wise Separate Pages (Page Break - Recommended)"}
-                          </option>
-                          <option value="classMaster">
-                            {lang === "ml" ? "📑 ഓരോ ക്ലാസ്സിലെയും മുഴുവൻ കുട്ടികളും ഒരുമിച്ച് (എല്ലാ ഹാളുകളും ചേർത്ത്)" : "📑 Consolidated by Class (All Halls combined per class with Page Break)"}
-                          </option>
-                          <option value="classContinuous">
-                            {lang === "ml" ? "📄 ഹാളിലെ എല്ലാ ക്ലാസ്സുകളും തുടർച്ചയായി ഒരൊറ്റ ഷീറ്റിൽ (പേപ്പർ ലാഭിക്കാൻ)" : "📄 All Classes Continuous in Single Hall Sheet (Paper Saver)"}
-                          </option>
-                          <option value="none">
-                            {lang === "ml" ? "🪑 സീറ്റിംഗ് ഓർഡർ അനുസരിച്ച് (തുടർച്ചയായി)" : "🪑 Hall Seating Order (Continuous)"}
-                          </option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* MARKLIST PRINT SETTINGS */}
-                {printTarget === "marklist" && (
-                  <div className="mt-4 p-4 bg-emerald-50/50 rounded-2xl border border-emerald-200/90 shadow-xs space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
-                      <h4 className="text-xs sm:text-sm font-display font-black text-slate-800 flex items-center gap-2">
-                        <span>📊</span>
-                        <span>{lang === "ml" ? "മാർക്ക് ലിസ്റ്റ് പ്രിന്റ് ക്രമീകരണങ്ങൾ" : "Marklist Print Settings"}</span>
-                      </h4>
-                      <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold border border-emerald-300 w-fit">
-                        {lang === "ml" ? "ക്ലാസ് & ഡിവിഷൻ ഫിൽട്ടർ സജീവം" : "Class & Division Filter Active"}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
-                      <div>
-                        <label className="block text-slate-600 font-bold text-3xs uppercase tracking-wider mb-1">
-                          {lang === "ml" ? "അഡ്മിഷൻ നമ്പർ പ്രിന്റ് ചെയ്യണോ?" : "Print Admission Number?"}
-                        </label>
-                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-white rounded-lg border border-slate-200 font-bold text-slate-800">
-                          <input
-                            type="checkbox"
-                            checked={showAdmissionNumberInPrint && marklistShowAdmNo}
-                            onChange={(e) => {
-                              const val = e.target.checked;
-                              setMarklistShowAdmNo(val);
-                              setShowAdmissionNumberInPrint(val);
-                            }}
-                            className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                          />
-                          <span>{lang === "ml" ? "അഡ്മിഷൻ നമ്പർ കോളം ഉൾപ്പെടുത്തുക" : "Include Admission Number Column"}</span>
-                        </label>
-                      </div>
-
-                      <div className="text-slate-600 font-sans text-xs flex flex-col justify-center">
-                        <p className="font-semibold text-slate-700">
+                        <p className="mt-0.5 text-[11px] text-amber-900">
                           {lang === "ml"
-                            ? "💡 മുകളിലെ 'SELECT CLASS FILTER' & 'DIVISION' ഉപയോഗിച്ച് പ്രത്യേക ക്ലാസ്സോ ഡിവിഷനോ മാത്രം പ്രിന്റ് ചെയ്യാം."
-                            : "💡 Use the class and division filters above to print a specific class or division report."}
+                            ? `ഇപ്പോൾ സജീവമായ ടൈംടേബിൾ (${activeTimetable?.name || "Exam Schedule"} · ${activeTimetableHealth.dateRangeLabelMl}) പരിശോധിച്ച ശേഷം മാത്രം ഹാൾടിക്കറ്റ് പ്രിന്റ് ചെയ്യുക.`
+                            : `Please verify active timetable (${activeTimetable?.name || "Exam Schedule"} · ${activeTimetableHealth.dateRangeLabel}) before printing Hall Tickets.`}
                         </p>
                       </div>
                     </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {activeTimetableHealth.hasNewerSuperAdminUpdate && (activeTimetableHealth.newerBoardId || selectedSyllabusBoard) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = activeTimetableHealth.newerBoardId || selectedSyllabusBoard!.id;
+                            handleApplySuperAdminSyllabusToTimetable(targetId, "new_timetable");
+                            showToast(
+                              lang === "ml"
+                                ? "പുതിയ SuperAdmin ടൈംടേബിൾ ലോഡ് ചെയ്തു!"
+                                : "Loaded newer SuperAdmin timetable!",
+                              "success"
+                            );
+                          }}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition"
+                        >
+                          {lang === "ml" ? "പുതിയത് ലോഡ് ചെയ്യുക" : "Load Update"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowTimetableModal(true)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold cursor-pointer transition"
+                      >
+                        {lang === "ml" ? "ടൈംടേബിൾ മാറ്റുക" : "Edit Timetable"}
+                      </button>
+                    </div>
                   </div>
                 )}
+
+              <Step5PrintControls
+                lang={lang}
+                t={t}
+                madrasaName={madrasaName}
+                setMadrasaName={setMadrasaName}
+                madrasaRegNo={madrasaRegNo}
+                setMadrasaRegNo={setMadrasaRegNo}
+                madrasaPlace={madrasaPlace}
+                setMadrasaPlace={setMadrasaPlace}
+                madrasaWhatsapp={madrasaWhatsapp}
+                showMadrasaIdentityEdit={showMadrasaIdentityEdit}
+                setShowMadrasaIdentityEdit={setShowMadrasaIdentityEdit}
+                isUserLicenseActive={isUserLicenseActive}
+                onOpenLicenseModal={() => setIsLicenseActivationModalOpen(true)}
+                onPrintDocument={handlePrintDocument}
+                onOpenWhatsAppShareModal={() => setIsWhatsAppShareModalOpen(true)}
+                workshopOrderRouting={workshopOrderRouting}
+                setWorkshopOrderRouting={setWorkshopOrderRouting}
+                includeOrderCoverPage={includeOrderCoverPage}
+                setIncludeOrderCoverPage={setIncludeOrderCoverPage}
+                selectedPrintTargets={selectedPrintTargets}
+                setSelectedPrintTargets={setSelectedPrintTargets}
+                printTarget={printTarget}
+                setPrintTarget={setPrintTarget}
+                shiftsCount={shiftsCount}
+                selectedPrintShift={selectedPrintShift}
+                setSelectedPrintShift={setSelectedPrintShift}
+                setActiveShift={setActiveShift}
+                formatShiftLabel={formatShiftLabel}
+                totalStudents={totalStudents}
+                shift1Count={shift1Count}
+                shift2Count={shift2Count}
+                shift3Count={shift3Count}
+                selectedPrintClass={selectedPrintClass}
+                setSelectedPrintClass={setSelectedPrintClass}
+                classesList={classesList}
+                selectedPrintDivision={selectedPrintDivision}
+                setSelectedPrintDivision={setSelectedPrintDivision}
+                defaultDivisions={DEFAULT_DIVISIONS}
+                selectedPrintHall={selectedPrintHall}
+                setSelectedPrintHall={setSelectedPrintHall}
+                halls={halls}
+                showExamTimetableOnLabel={showExamTimetableOnLabel}
+                setShowExamTimetableOnLabel={setShowExamTimetableOnLabel}
+                onOpenTimetableModal={() => setShowTimetableModal(true)}
+                showAdmissionNumberInPrint={showAdmissionNumberInPrint}
+                setShowAdmissionNumberInPrint={setShowAdmissionNumberInPrint}
+                marklistShowAdmNo={marklistShowAdmNo}
+                setMarklistShowAdmNo={setMarklistShowAdmNo}
+                labelPreset={labelPreset}
+                setLabelPreset={setLabelPreset}
+                labelCols={labelCols}
+                setLabelCols={setLabelCols}
+                labelRows={labelRows}
+                setLabelRows={setLabelRows}
+                labelWidth={labelWidth}
+                setLabelWidth={setLabelWidth}
+                labelHeight={labelHeight}
+                setLabelHeight={setLabelHeight}
+                topMargin={topMargin}
+                setTopMargin={setTopMargin}
+                sideMargin={sideMargin}
+                setSideMargin={setSideMargin}
+                horizontalPitch={horizontalPitch}
+                setHorizontalPitch={setHorizontalPitch}
+                verticalPitch={verticalPitch}
+                setVerticalPitch={setVerticalPitch}
+                pageWidth={pageWidth}
+                setPageWidth={setPageWidth}
+                pageHeight={pageHeight}
+                setPageHeight={setPageHeight}
+                isLabelPresetsMinimized={isLabelPresetsMinimized}
+                setIsLabelPresetsMinimized={setIsLabelPresetsMinimized}
+                showAdvancedLabelCustomizer={showAdvancedLabelCustomizer}
+                setShowAdvancedLabelCustomizer={setShowAdvancedLabelCustomizer}
+                deskLabelMode={deskLabelMode}
+                setDeskLabelMode={setDeskLabelMode}
+                individualPrintSubMode={individualPrintSubMode}
+                setIndividualPrintSubMode={setIndividualPrintSubMode}
+                stickerBorderStyle={stickerBorderStyle}
+                setStickerBorderStyle={setStickerBorderStyle}
+                startStickerSlot={startStickerSlot}
+                setStartStickerSlot={setStartStickerSlot}
+                hallTicketInstructions={hallTicketInstructions}
+                onOpenInstructionsModal={(draftText) => {
+                  setInstructionTextDraft(draftText);
+                  setShowInstructionsModal(true);
+                }}
+                hallTicketLayout={hallTicketLayout}
+                setHallTicketLayout={setHallTicketLayout}
+                doorNotice1PageFit={doorNotice1PageFit}
+                setDoorNotice1PageFit={setDoorNotice1PageFit}
+                attendanceType={attendanceType}
+                setAttendanceType={setAttendanceType}
+                attendanceDays={attendanceDays}
+                setAttendanceDays={setAttendanceDays}
+                timetableMaxDays={timetableMaxDays}
+                attendanceGroupBy={attendanceGroupBy}
+                setAttendanceGroupBy={setAttendanceGroupBy}
+                onShowToast={showToast}
+              />
+
+              {/* HIDDEN PRINTABLE CONTENT (PRINTING TAB) */}
+              <div id="printable-marklist-all-printing" className="absolute -left-[9999px] top-0 no-print">
+                <PrintableMarklistSheet 
+                  madrasaName={madrasaName}
+                  examTitle={effectiveResultsData.examTitle || "Exam"}
+                  academicYear={effectiveResultsData.academicYear || "2026"}
+                  resultsData={effectiveResultsData}
+                  workspaceStudents={students}
+                  examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
+                />
               </div>
 
               {/* Printable Frame Area Live Preview (Simulates what goes into print) */}
@@ -12809,20 +9502,29 @@ export default function App() {
                 }
 
                 return (
-                  <div id="preview-outer-wrapper" className="bg-slate-900 p-3 sm:p-6 rounded-2xl border border-slate-700/80 shadow-2xl flex flex-col items-center w-full space-y-4 print:!bg-transparent print:!border-none print:!shadow-none print:!p-0 print:!m-0 print:!w-[210mm] print:!max-w-[210mm] print:!space-y-0">
+                  <div
+                    id="preview-outer-wrapper"
+                    className={`${
+                      showFullscreenPreview
+                        ? "fixed inset-0 z-50 bg-slate-950 p-3 sm:p-5 flex flex-col items-center w-full h-screen overflow-hidden space-y-3"
+                        : "bg-slate-900 p-3 sm:p-6 rounded-3xl border border-slate-800 shadow-xl flex flex-col items-center w-full space-y-4"
+                    } print:!static print:!inset-auto print:!bg-transparent print:!border-none print:!shadow-none print:!p-0 print:!m-0 print:!w-[210mm] print:!max-w-[210mm] print:!h-auto print:!overflow-visible print:!space-y-0`}
+                  >
                     
                     {/* PREVIEW TOOLBAR & ZOOM / SCROLL CONTROLS */}
-                    <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-slate-800/90 p-3 rounded-xl border border-slate-700 text-white no-print">
+                    <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-slate-800/90 p-3 sm:p-3.5 rounded-2xl border border-slate-700/80 text-white no-print shrink-0">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+                        <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                          <Eye className="w-4 h-4" />
+                        </div>
                         <div className="min-w-0">
-                          <span className="text-2xs sm:text-xs font-display font-black tracking-wider uppercase text-emerald-400 block truncate">
-                            STRICT A4 PHYSICAL LAYOUT PREVIEW (AS PRINTED ON PAPER)
+                          <span className="text-xs font-bold tracking-wide uppercase text-emerald-300 block truncate">
+                            {lang === "ml" ? "A4 പ്രിന്റ് പ്രിവ്യൂ" : "A4 Physical Print Preview"}
                           </span>
-                          <span className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] text-slate-400 font-mono flex items-center gap-1.5 flex-wrap tabular-nums">
                             <span>Scale: <strong className="text-emerald-300 font-bold">{Math.round(effectiveScale * 100)}%</strong></span>
-                            {previewFitMode === "auto" && <span className="bg-emerald-900/60 text-emerald-300 px-1.5 py-0.2 rounded font-sans text-[9px] border border-emerald-700/50">📱 Auto-Fit Width</span>}
-                            {previewFitMode === "fitPage" && <span className="bg-blue-900/60 text-blue-300 px-1.5 py-0.2 rounded font-sans text-[9px] border border-blue-700/50">📄 Fit Whole Page</span>}
+                            {previewFitMode === "auto" && <span className="text-emerald-300 font-sans">· Fit Width</span>}
+                            {previewFitMode === "fitPage" && <span className="text-blue-300 font-sans">· Fit Page</span>}
                           </span>
                         </div>
                       </div>
@@ -12831,27 +9533,29 @@ export default function App() {
                       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
                         
                         {/* Quick Fit Mode Buttons */}
-                        <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5">
+                        <div className="flex items-center bg-slate-900 border border-slate-700 rounded-xl p-1 gap-0.5">
                           <button
                             type="button"
                             onClick={() => setPreviewFitMode("auto")}
-                            className={`px-2 sm:px-2.5 py-1 rounded text-2xs font-bold transition cursor-pointer flex items-center gap-1 ${
+                            className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
                               previewFitMode === "auto" ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-300 hover:text-white"
                             }`}
                             title="Automatically fits paper width to screen with zero horizontal scrolling"
                           >
-                            📱 <span className="hidden sm:inline">{lang === "ml" ? "സ്ക്രീൻ ഫിറ്റ്" : "Fit Width"}</span>
+                            <span>📱</span>
+                            <span className="hidden sm:inline">{lang === "ml" ? "സ്ക്രീൻ ഫിറ്റ്" : "Fit Width"}</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => setPreviewFitMode("fitPage")}
-                            className={`px-2 sm:px-2.5 py-1 rounded text-2xs font-bold transition cursor-pointer flex items-center gap-1 ${
+                            className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
                               previewFitMode === "fitPage" ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-300 hover:text-white"
                             }`}
                             title="Scales paper so the entire page is visible at once"
                           >
-                            📄 <span className="hidden sm:inline">{lang === "ml" ? "മുഴുവൻ പേജ്" : "Fit Page"}</span>
+                            <span>📄</span>
+                            <span className="hidden sm:inline">{lang === "ml" ? "മുഴുവൻ പേജ്" : "Fit Page"}</span>
                           </button>
 
                           <button
@@ -12860,7 +9564,7 @@ export default function App() {
                               setPreviewFitMode("100");
                               setPreviewZoom(100);
                             }}
-                            className={`px-2 sm:px-2.5 py-1 rounded text-2xs font-bold transition cursor-pointer flex items-center gap-1 ${
+                            className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
                               previewFitMode === "100" ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-300 hover:text-white"
                             }`}
                             title="1:1 Real Print Scale"
@@ -12870,7 +9574,7 @@ export default function App() {
                         </div>
 
                         {/* Zoom In / Out Buttons */}
-                        <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5">
+                        <div className="flex items-center bg-slate-900 border border-slate-700 rounded-xl p-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -12878,7 +9582,7 @@ export default function App() {
                               setPreviewZoom(prev => Math.max(30, Math.round((previewFitMode !== "custom" ? effectiveScale * 100 : prev) - 10)));
                             }}
                             title="Zoom Out"
-                            className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-white rounded transition cursor-pointer"
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center hover:bg-slate-800 text-slate-300 hover:text-white rounded-lg transition cursor-pointer"
                           >
                             <ZoomOut className="w-3.5 h-3.5" />
                           </button>
@@ -12907,7 +9611,7 @@ export default function App() {
                               setPreviewZoom(prev => Math.min(150, Math.round((previewFitMode !== "custom" ? effectiveScale * 100 : prev) + 10)));
                             }}
                             title="Zoom In"
-                            className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-white rounded transition cursor-pointer"
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center hover:bg-slate-800 text-slate-300 hover:text-white rounded-lg transition cursor-pointer"
                           >
                             <ZoomIn className="w-3.5 h-3.5" />
                           </button>
@@ -12916,50 +9620,78 @@ export default function App() {
                         {/* Fullscreen Inspector Modal Toggle */}
                         <button
                           type="button"
-                          onClick={() => setShowFullscreenPreview(true)}
-                          title="Open Fullscreen Paper Inspector"
-                          className="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-emerald-500/50 hover:border-emerald-400"
-                        >
-                          <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="hidden md:inline">{lang === "ml" ? "ഫുൾസ്ക്രീൻ" : "Fullscreen"}</span>
-                        </button>
-
-                        {/* Expand / Scroll Box Toggle */}
-                        <button
-                          type="button"
-                          onClick={() => setPreviewExpandFull(!previewExpandFull)}
-                          className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                            previewExpandFull
-                              ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"
-                              : "bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700"
+                          onClick={() => setShowFullscreenPreview(prev => !prev)}
+                          title={showFullscreenPreview ? "Exit Fullscreen Paper Inspector" : "Open Fullscreen Paper Inspector"}
+                          className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                            showFullscreenPreview
+                              ? "bg-rose-600 hover:bg-rose-500 text-white border-rose-500"
+                              : "bg-slate-900 hover:bg-slate-800 text-emerald-400 border-emerald-500/40"
                           }`}
-                          title={previewExpandFull ? "Switch to scroll box" : "Expand full document flow"}
                         >
-                          {previewExpandFull ? (
+                          {showFullscreenPreview ? (
                             <>
-                              <Minimize2 className="w-3.5 h-3.5" /> <span className="hidden md:inline">Box View</span>
+                              <Minimize2 className="w-3.5 h-3.5" />
+                              <span>{lang === "ml" ? "അടയ്ക്കുക" : "Exit Full"}</span>
                             </>
                           ) : (
                             <>
-                              <Layers className="w-3.5 h-3.5" /> <span className="hidden md:inline">Full Flow</span>
+                              <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
+                              <span className="hidden md:inline">{lang === "ml" ? "ഫുൾസ്ക്രീൻ" : "Fullscreen"}</span>
                             </>
                           )}
                         </button>
+
+                        {showFullscreenPreview && (
+                          <button
+                            type="button"
+                            onClick={handlePrintDocument}
+                            className="min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>{lang === "ml" ? "പ്രിന്റ്" : "Print"}</span>
+                          </button>
+                        )}
+
+                        {/* Expand / Scroll Box Toggle */}
+                        {!showFullscreenPreview && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewExpandFull(!previewExpandFull)}
+                            className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                              previewExpandFull
+                                ? "bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500"
+                                : "bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700"
+                            }`}
+                            title={previewExpandFull ? "Switch to scroll box" : "Expand full document flow"}
+                          >
+                            {previewExpandFull ? (
+                              <>
+                                <Minimize2 className="w-3.5 h-3.5" /> <span className="hidden md:inline">Box View</span>
+                              </>
+                            ) : (
+                              <>
+                                <Layers className="w-3.5 h-3.5" /> <span className="hidden md:inline">Full Flow</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
 
                     {/* Helper info bar */}
-                    <div className="w-full text-center text-3xs sm:text-[11px] text-slate-400 font-sans no-print">
-                      💡 {lang === "ml" ? (
-                        <span>
-                          <span className="text-slate-300 font-bold">പേപ്പറിൽ പ്രിന്റ് ചെയ്തു വരുന്ന അതേ ലേഔട്ട്:</span> സ്ക്രീനിൽ പൂർണ്ണമായി കാണാൻ <span className="text-emerald-400 font-bold">"സ്ക്രീൻ ഫിറ്റ്"</span> അല്ലെങ്കിൽ <span className="text-blue-400 font-bold">"മുഴുവൻ പേജ്"</span> ക്ലിക്ക് ചെയ്യാം.
-                        </span>
-                      ) : (
-                        <span>
-                          <span className="text-slate-300 font-bold">Physical A4 Print Layout:</span> Click <span className="text-emerald-400 font-bold">"Fit Width"</span> or <span className="text-blue-400 font-bold">"Fit Page"</span> to easily view the entire paper without horizontal scroll friction.
-                        </span>
-                      )}
-                    </div>
+                    {!showFullscreenPreview && (
+                      <div className="w-full text-center text-xs text-slate-400 font-sans no-print">
+                        {lang === "ml" ? (
+                          <span>
+                            പേപ്പറിൽ പ്രിന്റ് ചെയ്തു വരുന്ന അതേ A4 അളവുകളാണ് താഴെ കാണുന്നത്.
+                          </span>
+                        ) : (
+                          <span>
+                            Exact physical A4 layout preview as printed on paper.
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {/* Printable container start */}
                     <div
@@ -12968,7 +9700,9 @@ export default function App() {
                       className={`bg-slate-950/90 p-2 sm:p-6 rounded-xl border border-slate-700/80 w-full flex justify-center transition-all print:!bg-transparent print:!border-none print:!shadow-none print:!p-0 print:!m-0 ${
                         isLandscapeLayout ? "print:!w-[297mm] print:!max-w-[297mm]" : "print:!w-[210mm] print:!max-w-[210mm]"
                       } print:!max-h-none print:!overflow-visible ${
-                        previewExpandFull || isPrinting
+                        showFullscreenPreview
+                          ? "flex-1 overflow-y-auto overflow-x-auto"
+                          : previewExpandFull || isPrinting
                           ? "overflow-visible"
                           : "max-h-[82vh] overflow-y-auto overflow-x-hidden"
                       }`}
@@ -17001,34 +13735,74 @@ _Principal / Headmaster, ${madrasaName}_`;
                     </div>
 
                     {/* Bottom Preview Quick Status Bar */}
-                    <div className="w-full flex flex-wrap items-center justify-between gap-2 text-3xs font-mono text-slate-400 border-t border-slate-800 pt-3 no-print">
-                      <div className="flex items-center gap-3">
-                        <span>Active Template: <strong className="text-emerald-400 uppercase">{printTarget}</strong></span>
-                        <span>•</span>
-                        <span>Active Shift: <strong className="text-white">{activeShift}</strong></span>
-                        <span>•</span>
+                    <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 border-t border-slate-800 pt-3 no-print">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>Template: <strong className="text-emerald-400 uppercase">{printTarget}</strong></span>
+                        <span aria-hidden="true">·</span>
+                        <span>Shift: <strong className="text-white">{activeShift}</strong></span>
+                        <span aria-hidden="true">·</span>
                         <span>Filter: <strong className="text-white">{selectedPrintHall === "All" ? "All Halls" : selectedPrintHall}</strong></span>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span>💡 Tip: Use <strong className="text-slate-200">Ctrl + P</strong> to print</span>
-                        <button
-                          type="button"
-                          onClick={handlePrintDocument}
-                          className="text-emerald-400 hover:text-emerald-300 font-bold underline cursor-pointer"
-                        >
-                          Open Print Dialog →
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePrintDocument}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-sans text-xs font-bold cursor-pointer transition flex items-center gap-1.5"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{lang === "ml" ? "പ്രിന്റ് ഡയലോഗ് തുറക്കുക" : "Open Print Dialog"}</span>
+                      </button>
                     </div>
 
                   </div>
                 );
               })()}
 
+              {/* Step 5 Completion & Navigation Card */}
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {lang === "ml" ? "പരീക്ഷാ രേഖകൾ പ്രിന്റിംഗിന് തയ്യാർ!" : "All Exam Materials Ready to Print"}
+                    </h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {lang === "ml"
+                        ? "തിരഞ്ഞെടുത്ത രേഖകൾ പ്രിന്റ് ചെയ്യുകയോ PDF ആയി സേവ് ചെയ്യുകയോ വാട്സ്ആപ്പ് വഴി ഷെയർ ചെയ്യുകയോ ചെയ്യാം."
+                        : "Print selected sheets directly, save as PDF, or share class-wise cards via WhatsApp."}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("seating");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="min-h-[44px] px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>{lang === "ml" ? "സ്റ്റെപ്പ് 4: സീറ്റിംഗ് മാട്രിക്സ്" : "Step 4: Seating Matrix"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePrintDocument}
+                    className="min-h-[44px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer flex items-center gap-2"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>{lang === "ml" ? "പ്രിന്റ് / PDF സേവ്" : "Print / Save PDF"}</span>
+                  </button>
+                </div>
+              </div>
+
             </motion.div>
           )}
 
-          {/* TAB: CENTRAL MADRASA PORTAL */}
+          {/* TAB: CENTRAL MADRASA PORTAL (STEP 1 PROFILE) */}
           {activeTab === "portal" && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
@@ -17036,551 +13810,179 @@ _Principal / Headmaster, ${madrasaName}_`;
               exit={{ opacity: 0, y: -10 }}
               className="space-y-6"
             >
-              
-              {/* Public Portal Simulation toggle */}
               {showPortalSimulation ? (
                 <div className="space-y-4">
-                  <div className="flex justify-between items-center bg-slate-800 p-4 rounded-xl text-white">
+                  <div className="flex justify-between items-center bg-slate-800 p-4 rounded-2xl text-white">
                     <span className="text-xs font-bold font-mono">Simulating public self-service registration portal view...</span>
                     <button
+                      type="button"
                       onClick={() => {
                         setShowPortalSimulation(false);
                         fetchSubmissions();
                       }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-xs transition"
+                      className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition cursor-pointer"
                     >
                       ← Back to Central Admin Panel
                     </button>
                   </div>
                   <div className="border border-slate-200 rounded-3xl overflow-hidden bg-white">
-                    <PublicPortal isEmbed={true} onBackToAdmin={() => {
-                      setShowPortalSimulation(false);
-                      fetchSubmissions();
-                    }} />
+                    <PublicPortal
+                      isEmbed={true}
+                      onBackToAdmin={() => {
+                        setShowPortalSimulation(false);
+                        fetchSubmissions();
+                      }}
+                    />
                   </div>
                 </div>
               ) : (
-                <div className="space-y-6">
-                  
-                  {/* STEP 1: DIRECT MADRASA REGISTER FORM */}
-                  <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 font-black flex items-center justify-center text-sm">
-                          1
-                        </div>
-                        <div>
-                          <h3 className="font-display font-extrabold text-slate-800 text-lg">
-                            {lang === "ml" ? "സ്റ്റെപ്പ് 1: മദ്റസ പ്രൊഫൈൽ രജിസ്ട്രേഷൻ" : "Step 1: Register Madrasa Profile"}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            {lang === "ml" 
-                              ? "മദ്റസ വിവരങ്ങൾ (പേര്, രജിസ്ട്രേഷൻ നമ്പർ, സ്ഥലം, വാട്സ്ആപ്പ്) ഇവിടെ നൽകുക." 
-                              : "Enter Madrasa details (Name, Registration Number, Place, WhatsApp) to create or update your active exam profile."}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-3xs font-bold font-mono">
-                        {lang === "ml" ? "സ്റ്റെപ്പ് 1 / 5" : "Step 1 of 5"}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          {t("madrasaNameLabel")} *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={madrasaName}
-                          onChange={(e) => setMadrasaName(e.target.value)}
-                          placeholder={lang === "ml" ? "ഉദാ: നൂറുൽ ഇസ്ലാം മദ്റസ" : "e.g. Noorul Islam Madrasa"}
-                          className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 text-slate-900 font-extrabold text-sm outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          {t("regNoLabel")} *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={madrasaRegNo}
-                          onChange={(e) => setMadrasaRegNo(e.target.value)}
-                          placeholder={lang === "ml" ? "ഉദാ: 1044" : "e.g. 1044"}
-                          className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 text-slate-900 font-mono font-bold text-sm outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          {t("placeLabel")} *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={madrasaPlace}
-                          onChange={(e) => setMadrasaPlace(e.target.value)}
-                          placeholder={lang === "ml" ? "ഉദാ: മഞ്ചേരി" : "e.g. Manjeri"}
-                          className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 text-slate-900 font-extrabold text-sm outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">
-                          {t("whatsappLabel")} *
-                        </label>
-                        <input
-                          type="tel"
-                          required
-                          value={madrasaWhatsapp}
-                          onChange={(e) => setMadrasaWhatsapp(e.target.value)}
-                          placeholder="e.g. 9847123456"
-                          className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 text-slate-900 font-mono font-bold text-sm outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-100">
-                      <p className="text-3xs text-slate-500">
-                        {lang === "ml" 
-                          ? "* രജിസ്ട്രേഷൻ വിവരങ്ങൾ എല്ലാ സീറ്റിംഗ് സ്റ്റിക്കറുകളിലും ഹാൾ രജിസ്റ്ററുകളിലും കാണിക്കുന്നതാണ്." 
-                          : "* Registration info will appear on all seating stickers, hall registers, and courier delivery receipts."}
-                      </p>
-
-                      <button
-                        onClick={() => {
-                          if (!madrasaName.trim()) {
-                            alert(lang === "ml" ? "ദയവായി മദ്റസയുടെ പേര് നൽകുക!" : "Please enter Madrasa Name!");
-                            return;
-                          }
-                          const cleanPhone = (madrasaWhatsapp || "").replace(/[^0-9]/g, "");
-                          if (!cleanPhone || cleanPhone.length < 10) {
-                            alert(
-                              lang === "ml"
-                                ? "⚠️ ദയവായി സാധുവായ 10 അക്ക മൊബൈൽ / വാട്സ്ആപ്പ് നമ്പർ നൽകുക! (ഇത് നിർബന്ധമാണ്)"
-                                : "⚠️ Please enter a valid 10-digit WhatsApp / Mobile phone number! (Mandatory field)"
-                            );
-                            return;
-                          }
-                          // Persist and register activity
-                          localStorage.setItem("madrasa_whatsapp", madrasaWhatsapp.trim());
-                          try {
-                            fetch("/api/track-activity", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({
-                                id: activeMadrasaId,
-                                name: madrasaName.trim(),
-                                phone: madrasaWhatsapp.trim(),
-                                regNo: madrasaRegNo.trim(),
-                                place: madrasaPlace.trim(),
-                                studentCount: students.length,
-                                action: "Saved Madrasa Profile"
-                              })
-                            }).catch(() => {});
-                          } catch (e) {}
-                          setActiveTab("students");
-                        }}
-                        className="w-full sm:w-auto px-6 py-3 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-extrabold rounded-xl text-xs transition shadow-md flex items-center justify-center gap-2 cursor-pointer shrink-0"
-                      >
-                        <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-                        {lang === "ml" ? "പ്രൊഫൈൽ സേവ് ചെയ്ത് സ്റ്റെപ്പ് 2: വിദ്യാർത്ഥി വിവരങ്ങളിലേക്ക് കടക്കുക →" : "Save Profile & Proceed to Step 2: Student Enrolment →"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* STEP 1.2: EXAM SHIFT CONFIGURATION CARD */}
-                  <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-lg bg-purple-100 text-purple-800 font-black flex items-center justify-center text-sm">
-                          ⏰
-                        </div>
-                        <div>
-                          <h3 className="font-display font-extrabold text-slate-800 text-base">
-                            {lang === "ml" ? "പരീക്ഷാ ഷിഫ്റ്റ് ക്രമീകരണങ്ങൾ (Exam Shift Settings)" : "Exam Shift Mode & Timings"}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            {lang === "ml"
-                              ? "മദ്റസയിലെ ക്ലാസ്സുകൾ സിംഗിൾ ഷിഫ്റ്റാണോ രണ്ട് ഷിഫ്റ്റുകളിലായാണോ പരീക്ഷ എഴുതുന്നത് എന്ന് തിരഞ്ഞെടുക്കുക."
-                              : "Configure whether exams are held in a Single Shift or split across Shift 1 (Morning) and Shift 2 (Afternoon)."}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="px-2.5 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-3xs font-bold font-mono">
-                        {shiftsCount === 1 ? (lang === "ml" ? "സിംഗിൾ ഷിഫ്റ്റ്" : "Single Shift") : (lang === "ml" ? `${shiftsCount} ഷിഫ്റ്റുകൾ` : `${shiftsCount} Shifts`)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div className="flex bg-slate-100 p-1.5 rounded-xl border border-slate-200 shadow-2xs gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShiftsCount(1);
-                            setActiveShift("Shift 1");
-                            setShowShiftConfigPanel(false);
-                          }}
-                          className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                            shiftsCount === 1
-                              ? "bg-emerald-600 text-white shadow-xs"
-                              : "text-slate-600 hover:bg-slate-200"
-                          }`}
-                        >
-                          <span>1️⃣</span>
-                          <span>{lang === "ml" ? "സിംഗിൾ ഷിഫ്റ്റ് (Single Shift)" : "Single Shift (All Together)"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShiftsCount(2);
-                            setShowShiftConfigPanel(true);
-                          }}
-                          className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                            shiftsCount === 2
-                              ? "bg-purple-600 text-white shadow-xs"
-                              : "text-slate-600 hover:bg-slate-200"
-                          }`}
-                        >
-                          <span>2️⃣</span>
-                          <span>{lang === "ml" ? "രണ്ട് ഷിഫ്റ്റുകൾ (2 Shifts)" : "Two Shifts (S1 / S2)"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShiftsCount(3);
-                            setShowShiftConfigPanel(true);
-                          }}
-                          className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                            shiftsCount === 3
-                              ? "bg-teal-600 text-white shadow-xs"
-                              : "text-slate-600 hover:bg-slate-200"
-                          }`}
-                        >
-                          <span>3️⃣</span>
-                          <span>{lang === "ml" ? "മൂന്ന് ഷിഫ്റ്റുകൾ (3 Shifts)" : "Three Shifts (S1 / S2 / S3)"}</span>
-                        </button>
-                      </div>
-
-                      {shiftsCount === 1 ? (
-                        <div className="text-xs text-emerald-700 font-bold bg-emerald-50 px-3 py-2 rounded-xl border border-emerald-200 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                          <span>{lang === "ml" ? "എല്ലാ ക്ലാസുകളിലെയും കുട്ടികൾ ഒരേ സമയം പരീക്ഷ എഴുതുന്നു." : "All classes attend exams simultaneously in 1 shift."}</span>
-                        </div>
-                      ) : (
-                        <div className="flex gap-2 text-xs font-mono">
-                          <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-bold">
-                            Shift 1: {shift1Count} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                          </span>
-                          <span className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-900 border border-purple-300 font-bold">
-                            Shift 2: {shift2Count} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                          </span>
-                          {shiftsCount === 3 && (
-                            <span className="px-2.5 py-1 rounded-lg bg-teal-100 text-teal-900 border border-teal-300 font-bold">
-                              Shift 3: {shift3Count} {lang === "ml" ? "കുട്ടികൾ" : "Students"}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Class to Shift Assignment Grid (Only shown when 2 or 3 shifts) */}
-                    {shiftsCount > 1 && (
-                      <div className="p-4 bg-purple-50/50 rounded-xl border border-purple-200 space-y-3 mt-2">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <h4 className="font-extrabold text-xs text-purple-950">
-                              {lang === "ml" ? "ഓരോ ക്ലാസ്സിനും ഡിവിഷനും ഷിഫ്റ്റ് നിശ്ചയിക്കുക" : "Assign Shifts to Classes & Divisions"}
-                            </h4>
-                            <p className="text-3xs text-purple-800">
-                              {lang === "ml"
-                                ? "ഉദാഹരണത്തിന്: താഴെയുള്ള ക്ലാസ്സുകൾ രാവിലെ (Shift 1), മുകളിലെ ക്ലാസ്സുകൾ ഉച്ചയ്ക്ക് (Shift 2) അല്ലെങ്കിൽ പ്രത്യേക ഡിവിഷനുകൾ."
-                                : "Assign which classes or divisions attend Shift 1, Shift 2, or Shift 3."}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Classes Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
-                          {groupedClassDivisions.map((clsGroup) => {
-                            const hasDivisions = clsGroup.divisions.length > 1;
-                            if (!hasDivisions) {
-                              const cohort = clsGroup.divisions[0] || { key: clsGroup.classLevel, displayName: clsGroup.classLevel, studentCount: clsGroup.totalStudents };
-                              const currentShift = classShiftMap[cohort.key] || classShiftMap[clsGroup.classLevel] || "Shift 1";
-                              return (
-                                <div key={clsGroup.classLevel} className="bg-white p-2.5 rounded-xl border border-purple-200/80 flex items-center justify-between shadow-2xs">
-                                  <div>
-                                    <div className="flex items-center gap-1">
-                                      <span className="font-extrabold text-xs text-slate-800">{clsGroup.classLevel}</span>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleQuickAddDivision(clsGroup.classLevel)}
-                                        className="text-[9px] px-1 py-0.2 bg-purple-50 hover:bg-purple-200 text-purple-700 rounded font-bold transition cursor-pointer"
-                                        title={lang === "ml" ? `${clsGroup.classLevel}-ലേക്ക് ഡിവിഷൻ ചേർക്കുക` : `Add Division to ${clsGroup.classLevel}`}
-                                      >
-                                        + Div
-                                      </button>
-                                    </div>
-                                    {clsGroup.totalStudents > 0 && (
-                                      <span className="text-3xs block text-slate-400 font-mono font-bold">
-                                        {clsGroup.totalStudents} {lang === "ml" ? "കുട്ടികൾ" : "students"}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex bg-slate-100 p-0.5 rounded-lg">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSetClassAllDivisionsShift(clsGroup.classLevel, "Shift 1")}
-                                      className={`px-2 py-1 rounded-md text-3xs font-black transition cursor-pointer ${
-                                        currentShift === "Shift 1" ? "bg-amber-500 text-white shadow-2xs" : "text-slate-600 hover:bg-slate-200"
-                                      }`}
-                                    >
-                                      S1
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSetClassAllDivisionsShift(clsGroup.classLevel, "Shift 2")}
-                                      className={`px-2 py-1 rounded-md text-3xs font-black transition cursor-pointer ${
-                                        currentShift === "Shift 2" ? "bg-purple-600 text-white shadow-2xs" : "text-slate-600 hover:bg-slate-200"
-                                      }`}
-                                    >
-                                      S2
-                                    </button>
-                                    {shiftsCount === 3 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSetClassAllDivisionsShift(clsGroup.classLevel, "Shift 3")}
-                                        className={`px-2 py-1 rounded-md text-3xs font-black transition cursor-pointer ${
-                                          currentShift === "Shift 3" ? "bg-teal-600 text-white shadow-2xs" : "text-slate-600 hover:bg-slate-200"
-                                        }`}
-                                      >
-                                        S3
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <div key={clsGroup.classLevel} className="bg-white p-2.5 rounded-xl border border-purple-200/80 shadow-2xs space-y-1.5">
-                                <div className="flex items-center justify-between border-b border-purple-100 pb-1">
-                                  <div className="flex items-center gap-1">
-                                    <span className="font-extrabold text-xs text-slate-800">{clsGroup.classLevel}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickAddDivision(clsGroup.classLevel)}
-                                      className="text-[9px] px-1 py-0.2 bg-purple-50 hover:bg-purple-200 text-purple-700 rounded font-bold transition cursor-pointer"
-                                      title={lang === "ml" ? `${clsGroup.classLevel}-ലേക്ക് ഡിവിഷൻ ചേർക്കുക` : `Add Division to ${clsGroup.classLevel}`}
-                                    >
-                                      + Div
-                                    </button>
-                                  </div>
-                                  <span className="text-3xs text-slate-400 font-mono font-bold">
-                                    {clsGroup.totalStudents} {lang === "ml" ? "കുട്ടികൾ" : "students"}
-                                  </span>
-                                </div>
-                                <div className="space-y-1">
-                                  {clsGroup.divisions.map((div) => {
-                                    const currentShift = classShiftMap[div.key] || "Shift 1";
-                                    return (
-                                      <div key={div.key} className="flex items-center justify-between text-3xs bg-slate-50 p-1 rounded-md">
-                                        <span className="font-bold text-slate-700">
-                                          {div.displayName} ({div.studentCount})
-                                        </span>
-                                        <div className="flex gap-0.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSetDivisionShift(div.key, clsGroup.classLevel, "Shift 1")}
-                                            className={`px-1.5 py-0.5 rounded text-3xs font-black cursor-pointer ${
-                                              currentShift === "Shift 1" ? "bg-amber-500 text-white" : "bg-white border border-slate-200 text-slate-500"
-                                            }`}
-                                          >
-                                            S1
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSetDivisionShift(div.key, clsGroup.classLevel, "Shift 2")}
-                                            className={`px-1.5 py-0.5 rounded text-3xs font-black cursor-pointer ${
-                                              currentShift === "Shift 2" ? "bg-purple-600 text-white" : "bg-white border border-slate-200 text-slate-500"
-                                            }`}
-                                          >
-                                            S2
-                                          </button>
-                                          {shiftsCount === 3 && (
-                                            <button
-                                              type="button"
-                                              onClick={() => handleSetDivisionShift(div.key, clsGroup.classLevel, "Shift 3")}
-                                              className={`px-1.5 py-0.5 rounded text-3xs font-black cursor-pointer ${
-                                                currentShift === "Shift 3" ? "bg-teal-600 text-white" : "bg-white border border-slate-200 text-slate-500"
-                                              }`}
-                                            >
-                                              S3
-                                            </button>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* STEP 1.3: COMPLETE BACKUP & RESTORE / DATA RESET CARD (COLLAPSIBLE ON DEMAND) */}
-                  <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                    <div
-                      onClick={() => setIsBackupSectionExpanded(!isBackupSectionExpanded)}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer select-none group"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-800 font-black flex items-center justify-center text-sm shrink-0">
-                          💾
-                        </div>
-                        <div>
-                          <h3 className="font-display font-extrabold text-slate-800 text-sm sm:text-base flex items-center gap-2 group-hover:text-blue-700 transition">
-                            <span>{lang === "ml" ? "സമ്പൂർണ്ണ ബാക്കപ്പ്, റീസ്റ്റോർ & ഡാറ്റാ മാനേജ്മെന്റ്" : "Complete Backup, Restore & Data Management"}</span>
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            {lang === "ml"
-                              ? "ബാക്കപ്പ് ഡൗൺലോഡ് ചെയ്യാനും, പഴയ ഫയൽ റീസ്റ്റോർ ചെയ്യാനും, ഫാക്ടറി റീസെറ്റ് ഓപ്ഷനുകൾക്കും ഇവിടെ ക്ലിക്ക് ചെയ്യുക."
-                              : "Click to expand backup download, restore JSON file, or factory reset."}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setIsBackupSectionExpanded(!isBackupSectionExpanded);
-                        }}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
-                          isBackupSectionExpanded
-                            ? "bg-slate-900 text-white border-slate-900"
-                            : "bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-800 border-slate-200"
-                        }`}
-                      >
-                        <span>
-                          {isBackupSectionExpanded
-                            ? (lang === "ml" ? "അടയ്ക്കുക (Hide)" : "Hide Options")
-                            : (lang === "ml" ? "ആവശ്യമെങ്കിൽ തുറക്കുക (Open)" : "Open Tools")}
-                        </span>
-                        <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${isBackupSectionExpanded ? "rotate-180" : ""}`} />
-                      </button>
-                    </div>
-
-                    {isBackupSectionExpanded && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-3 border-t border-slate-100 animate-in fade-in duration-150">
-                      {/* 1. Full Backup Download */}
-                      <div className="p-4 bg-blue-50/70 border border-blue-200/80 rounded-xl space-y-3 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-xs text-blue-950">
-                            <Download className="w-4 h-4 text-blue-700" />
-                            <span>{lang === "ml" ? "സമ്പൂർണ്ണ ബാക്കപ്പ് ഡൗൺലോഡ്" : "Download Full Backup"}</span>
-                          </div>
-                          <p className="text-2xs text-blue-800/80 mt-1 leading-relaxed">
-                            {lang === "ml"
-                              ? "എല്ലാ വിവരങ്ങളും അടങ്ങിയ ഒരു JSON ഫയൽ ഡൗൺലോഡ് ചെയ്ത് സൂക്ഷിക്കുക."
-                              : "Export your complete setup as a portable JSON backup file."}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleExportFullBackup}
-                          className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-98"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{lang === "ml" ? "ബാക്കപ്പ് എടുക്കുക (Download)" : "Download Backup"}</span>
-                        </button>
-                      </div>
-
-                      {/* 2. Restore Backup File */}
-                      <div className="p-4 bg-purple-50/70 border border-purple-200/80 rounded-xl space-y-3 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-xs text-purple-950">
-                            <Upload className="w-4 h-4 text-purple-700" />
-                            <span>{lang === "ml" ? "ബാക്കപ്പ് ഫയൽ റീസ്റ്റോർ" : "Restore from Backup"}</span>
-                          </div>
-                          <p className="text-2xs text-purple-800/80 mt-1 leading-relaxed">
-                            {lang === "ml"
-                              ? "മുമ്പ് എടുത്ത JSON ബാക്കപ്പ് ഫയൽ അപ്‌ലോഡ് ചെയ്ത് എല്ലാം തിരികെ ലോഡ് ചെയ്യുക."
-                              : "Restore previously exported JSON backup file instantly."}
-                          </p>
-                        </div>
-                        <label className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-98 text-center">
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{lang === "ml" ? "ഫയൽ അപ്‌ലോഡ് (Upload JSON)" : "Upload & Restore"}</span>
-                          <input
-                            type="file"
-                            accept=".json"
-                            onChange={handleImportBackupFile}
-                            className="hidden"
-                          />
-                        </label>
-                      </div>
-
-                      {/* 4. Factory Reset */}
-                      <div className="p-4 bg-red-50/70 border border-red-200/80 rounded-xl space-y-3 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-xs text-red-950">
-                            <span>⚠️</span>
-                            <span>{lang === "ml" ? "ഫാക്ടറി റീസെറ്റ്" : "Full Factory Reset"}</span>
-                          </div>
-                          <p className="text-2xs text-red-800/80 mt-1 leading-relaxed">
-                            {lang === "ml"
-                              ? "എല്ലാ ഡാറ്റയും ഒഴിവാക്കി സിസ്റ്റം പുത്തൻ അവസ്ഥയിലേക്ക് മാറ്റുക."
-                              : "Clear all local data and reset workspace to initial clean state."}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmDialog({
-                              title: "ഫാക്ടറി റീസെറ്റ് / ക്ലീൻ സ്ലേറ്റ്",
-                              titleEn: "Factory Reset / Clean Slate",
-                              message: "ശ്രദ്ധിക്കുക: നിങ്ങളുടെ എല്ലാ വിദ്യാർത്ഥികളുടെയും ഹാളുകളുടെയും വിവരങ്ങൾ പൂർണ്ണമായി മായ്ച്ച് സിസ്റ്റം ആദ്യത്തെ അവസ്ഥയിലേക്ക് മാറ്റപ്പെടും.",
-                              messageEn: "Warning: This will permanently wipe all local students, halls, and settings. Are you sure you want to proceed?",
-                              type: "danger",
-                              icon: "trash",
-                              confirmText: "എല്ലാം മായ്ക്കുക (Wipe)",
-                              confirmTextEn: "Wipe All Data",
-                              cancelText: "റദ്ദാക്കുക",
-                              cancelTextEn: "Cancel",
-                              onConfirm: () => {
-                                localStorage.clear();
-                                setStudents([]);
-                                setHalls([]);
-                                setMadrasaName("");
-                                setMadrasaPlace("");
-                                setMadrasaRegNo("");
-                                setMadrasaWhatsapp("");
-                                showToast(lang === "ml" ? "✨ എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)." : "✨ All local data reset.", "info");
-                              }
-                            });
-                          }}
-                          className="w-full py-2.5 bg-white hover:bg-red-600 hover:text-white text-red-700 border border-red-300 font-black rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer active:scale-98"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{lang === "ml" ? "മുഴുവൻ റീസെറ്റ് ചെയ്യുക" : "Reset Everything"}</span>
-                        </button>
-                      </div>
-                    </div>
-                    )}
-                  </div>
-                </div>
+                <Step1ProfileTab
+                  lang={lang}
+                  madrasaName={madrasaName}
+                  madrasaRegNo={madrasaRegNo}
+                  madrasaPlace={madrasaPlace}
+                  madrasaWhatsapp={madrasaWhatsapp}
+                  selectedSyllabusName={effectiveSelectedSyllabusName}
+                  activeExamTerm={activeExamTerm}
+                  onChangeActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
+                  activeTimetableName={activeTimetable?.name}
+                  timetableHealth={activeTimetableHealth}
+                  onOpenTimetableModal={() => setShowTimetableModal(true)}
+                  onLoadNewerSuperAdminTimetable={
+                    (activeTimetableHealth.newerBoardId || selectedSyllabusBoard)
+                      ? () => {
+                          const targetId = activeTimetableHealth.newerBoardId || selectedSyllabusBoard!.id;
+                          handleApplySuperAdminSyllabusToTimetable(targetId, "new_timetable");
+                          showToast(
+                            lang === "ml"
+                              ? "പുതിയ ബോർഡ് ടൈംടേബിൾ പഴയത് നഷ്ടപ്പെടാതെ ലോഡ് ചെയ്തു!"
+                              : "Loaded newer Board timetable as a new schedule!",
+                            "success"
+                          );
+                        }
+                      : undefined
+                  }
+                  studentsCount={students.length}
+                  hallsCount={halls.length}
+                  shiftsCount={shiftsCount}
+                  setShiftsCount={setShiftsCount}
+                  setActiveShift={setActiveShift}
+                  setShowShiftConfigPanel={setShowShiftConfigPanel}
+                  shift1Count={shift1Count}
+                  shift2Count={shift2Count}
+                  shift3Count={shift3Count}
+                  groupedClassDivisions={groupedClassDivisions}
+                  classShiftMap={classShiftMap}
+                  onQuickAddDivision={handleQuickAddDivision}
+                  onSetClassAllDivisionsShift={handleSetClassAllDivisionsShift}
+                  onSetDivisionShift={handleSetDivisionShift}
+                  isBackupSectionExpanded={isBackupSectionExpanded}
+                  setIsBackupSectionExpanded={setIsBackupSectionExpanded}
+                  onExportFullBackup={handleExportFullBackup}
+                  onImportBackupFile={handleImportBackupFile}
+                  onRequestFactoryReset={() => {
+                    setConfirmDialog({
+                      title: "ഫാക്ടറി റീസെറ്റ് / ക്ലീൻ സ്ലേറ്റ്",
+                      titleEn: "Factory Reset / Clean Slate",
+                      message:
+                        "ശ്രദ്ധിക്കുക: നിങ്ങളുടെ എല്ലാ വിദ്യാർത്ഥികളുടെയും ഹാളുകളുടെയും വിവരങ്ങൾ പൂർണ്ണമായി മായ്ച്ച് സിസ്റ്റം ആദ്യത്തെ അവസ്ഥയിലേക്ക് മാറ്റപ്പെടും.",
+                      messageEn:
+                        "Warning: This will permanently wipe all local students, halls, and settings. Are you sure you want to proceed?",
+                      type: "danger",
+                      icon: "trash",
+                      confirmText: "എല്ലാം മായ്ക്കുക (Wipe)",
+                      confirmTextEn: "Wipe All Data",
+                      cancelText: "റദ്ദാക്കുക",
+                      cancelTextEn: "Cancel",
+                      onConfirm: () => {
+                        localStorage.clear();
+                        setStudents([]);
+                        setHalls([]);
+                        setMadrasaName("");
+                        setMadrasaPlace("");
+                        setMadrasaRegNo("");
+                        setMadrasaWhatsapp("");
+                        showToast(
+                          lang === "ml"
+                            ? "എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)."
+                            : "All local data reset.",
+                          "info"
+                        );
+                      },
+                    });
+                  }}
+                  onProceedToStudents={() => setActiveTab("students")}
+                  onOpenCentralHub={() => {
+                    setCentralHubInitialTab("madrasa");
+                    sessionStorage.setItem("madrasa_active_view", "central_hub");
+                    setActiveAppView("central_hub");
+                    window.history.pushState({}, "", "?view=hub");
+                  }}
+                  onShowToast={showToast}
+                />
               )}
-
             </motion.div>
           )}
 
           {/* TAB 5: SAAS SCHEMAS & SCRIPTS EXPORT */}
+          {activeTab === "settings" && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="space-y-6"
+            >
+              <SettingsTab
+                madrasaName={madrasaName}
+                madrasaRegNo={madrasaRegNo}
+                madrasaPlace={madrasaPlace}
+                lang={lang}
+                setLang={setLang}
+                currentUser={currentUser}
+                isUserLicenseActive={isUserLicenseActive}
+                onOpenLicenseModal={() => setIsLicenseActivationModalOpen(true)}
+                onRefreshFromCloud={pullFromCloud}
+                onOpenFactoryResetModal={() => setIsFactoryResetModalOpen(true)}
+                onSaveCloudBackup={() => syncToCloud(true)}
+                onOpenAuthModal={() => setIsAuthModalOpen(true)}
+                onOpenCentralHubProfile={() => openCentralHub({ tab: "madrasa", section: "profile" })}
+                onOpenCentralHubSection={(section) => openCentralHub({ tab: "madrasa", section })}
+                onOpenTimetableModal={() => setShowTimetableModal(true)}
+                studentsCount={students.length}
+                hallsCount={halls.length}
+                shiftsCount={shiftsCount}
+                setShiftsCount={setShiftsCount}
+                setActiveShift={setActiveShift}
+                setShowShiftConfigPanel={setShowShiftConfigPanel}
+                shift1Count={shift1Count}
+                shift2Count={shift2Count}
+                shift3Count={shift3Count}
+                groupedClassDivisions={groupedClassDivisions}
+                classShiftMap={classShiftMap}
+                onSetClassAllDivisionsShift={handleSetClassAllDivisionsShift}
+                onSetDivisionShift={handleSetDivisionShift}
+                activeBoardName={
+                  lang === "ml"
+                    ? activeBoardMetadata?.boardNameMl || activeBoardMetadata?.boardName
+                    : activeBoardMetadata?.boardName
+                }
+                activeBoardTerm={
+                  lang === "ml"
+                    ? activeBoardMetadata?.termMl || activeBoardMetadata?.term
+                    : activeBoardMetadata?.term
+                }
+                examDaysCount={
+                  Math.max(
+                    0,
+                    ...Object.values(classTimetableMap).flatMap((list: any) =>
+                      Array.isArray(list) ? list.map((item: any) => Number(item.dayNum) || 0) : []
+                    )
+                  ) || 7
+                }
+              />
+            </motion.div>
+          )}
+
           {activeTab === "deliverables" && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
@@ -17676,16 +14078,17 @@ _Principal / Headmaster, ${madrasaName}_`;
 
             {/* HALL TICKET INSTRUCTIONS EDITOR MODAL */}
         {showInstructionsModal && (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 z-50 no-print">
             <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-3xl p-6 max-w-2xl w-full shadow-2xl border border-slate-200"
+              initial={{ y: 24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 24, opacity: 0 }}
+              className="bg-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 max-w-2xl w-full shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto"
             >
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-3 sm:hidden" />
               <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-4">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-emerald-100 text-emerald-800 rounded-2xl">
+                  <div className="w-10 h-10 bg-emerald-100 text-emerald-800 rounded-2xl flex items-center justify-center shrink-0">
                     <FileText className="w-5 h-5" />
                   </div>
                   <div>
@@ -17700,7 +14103,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                 <button
                   type="button"
                   onClick={() => setShowInstructionsModal(false)}
-                  className="p-1.5 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 rounded-2xl hover:bg-slate-100 transition cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -17831,11 +14234,11 @@ _Principal / Headmaster, ${madrasaName}_`;
               </div>
 
               {/* Modal Action Buttons */}
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowInstructionsModal(false)}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
+                  className="min-h-[44px] px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs transition cursor-pointer"
                 >
                   {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
                 </button>
@@ -17853,7 +14256,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                     } catch (e) {}
                     setShowInstructionsModal(false);
                   }}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-2xl text-xs transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>{lang === "ml" ? "നിർദ്ദേശങ്ങൾ സേവ് ചെയ്യുക" : "Save Instructions"}</span>
@@ -17865,33 +14268,65 @@ _Principal / Headmaster, ${madrasaName}_`;
       </AnimatePresence>
         </div>
 
-        {/* MOBILE BOTTOM NAVIGATION BAR */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0f172a] border-t border-slate-800 text-slate-400 z-40 flex justify-around items-center py-1.5 px-1 shadow-2xl no-print">
-          {[
-            { id: "portal", label: "1. Profile", icon: ClipboardList },
-            { id: "students", label: "2. Students", icon: Users },
-            { id: "halls", label: "3. Halls", icon: Building2 },
-            { id: "seating", label: "4. Seating", icon: CalendarDays },
-            { id: "printing", label: "5. Print", icon: Truck },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  setActiveTab(tab.id as any);
-                }}
-                className={`flex flex-col items-center justify-center py-1 px-1.5 rounded-lg transition cursor-pointer min-w-[54px] ${
-                  isActive ? "text-emerald-400 font-bold bg-slate-800/80" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Icon className={`w-5 h-5 mb-0.5 ${isActive ? "text-emerald-400" : "text-slate-400"}`} />
-                <span className="text-[10px] leading-none tracking-tight">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {/* FLOATING BOTTOM NAVIGATION BAR (MOBILE) & ALIGNED AI ASSISTANT */}
+        <div className="print:hidden md:hidden fixed bottom-3 left-2.5 right-2.5 z-40 flex items-center gap-2 pointer-events-none">
+          <nav
+            aria-label={lang === "ml" ? "പ്രധാന ടാബുകൾ" : "Primary navigation"}
+            className="pointer-events-auto flex-1 min-w-0 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-2xl rounded-2xl px-1.5 py-1 flex items-center justify-between gap-0.5 overflow-x-hidden"
+          >
+            <button
+              type="button"
+              onClick={() => openCentralHub({ tab: "hub" })}
+              className="flex-1 min-w-0 min-h-[44px] rounded-xl flex items-center justify-center transition cursor-pointer text-slate-600 hover:text-slate-900"
+              title="സെൻട്രൽ ഹബ്ബ് / ഹോം"
+              aria-label={lang === "ml" ? "ഹോം" : "Home"}
+            >
+              <Home className="w-[18px] h-[18px] shrink-0 text-amber-600" />
+            </button>
+
+            {[
+              { id: "students", label: lang === "ml" ? "കുട്ടികൾ" : "Students", icon: Users },
+              { id: "halls", label: lang === "ml" ? "ഹാളുകൾ" : "Halls", icon: Building2 },
+              { id: "seating", label: lang === "ml" ? "സീറ്റിംഗ്" : "Seating", icon: CalendarDays },
+              { id: "printing", label: lang === "ml" ? "പ്രിന്റ്" : "Print", icon: Printer },
+              { id: "settings", label: lang === "ml" ? "സെറ്റിംഗ്സ്" : "Settings", icon: Settings },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id as any)}
+                  aria-label={tab.label}
+                  title={tab.label}
+                  className={`min-h-[44px] rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                    isActive
+                      ? "flex-[1.9] min-w-0 px-2.5 bg-emerald-600 text-white shadow-sm font-extrabold gap-1"
+                      : "flex-1 min-w-0 px-1 text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  {isActive && (
+                    <span className="text-[11px] leading-tight whitespace-nowrap truncate">{tab.label}</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* FLOATING GRADIENT AI CHATBOT BUTTON - PERFECTLY VERTICALLY ALIGNED */}
+          <button
+            type="button"
+            onClick={() => {
+              showToast(lang === "ml" ? "AI അസിസ്റ്റന്റ്: ചോദ്യങ്ങൾ ചോദിച്ചും സജഷനുകൾ നൽകിയും സോഫ്റ്റ്‌വെയർ കോൺഫിഗർ ചെയ്യുന്ന ഫീച്ചർ ഉടൻ..." : "AI Assistant coming soon...");
+            }}
+            className="pointer-events-auto shrink-0 w-11 h-11 rounded-2xl bg-gradient-to-tr from-violet-600 via-pink-500 to-amber-400 text-white shadow-2xl flex items-center justify-center cursor-pointer hover:scale-105 transition active:scale-95"
+            title="AI Assistant"
+          >
+            <Sparkles className="w-5 h-5" />
+          </button>
+        </div>
 
       </main>
 
@@ -17903,366 +14338,355 @@ _Principal / Headmaster, ${madrasaName}_`;
 
       {/* FOOTER */}
       <footer className="bg-white border-t border-slate-200 py-4 px-8 text-slate-400 no-print text-center text-xs shrink-0 w-full flex flex-col sm:flex-row items-center justify-between gap-4 absolute bottom-0 left-0 right-0 z-50 hidden">
-        <p>© 2026 Madrasa Seat & Label Printing Suite (انوار المدارس). All rights reserved.</p>
-        <div className="flex items-center gap-4 text-3xs uppercase tracking-wider font-extrabold">
-          <span>Powered by Gemini 3.5 AI</span>
-          <span>•</span>
-          <span>Conforms to A4 Label Standard</span>
+        <p>© 2026 Seat Manager — Madrasa Exam & Label Suite. All rights reserved.</p>
+        <div className="flex items-center gap-3 text-[11px] font-medium text-slate-500">
+          <span>A4 Label & Hall Ticket Standard</span>
         </div>
       </footer>
 
       {/* SUPER ADMIN EXAM TIMETABLE & SUBJECTS EDITOR MODAL */}
       <AnimatePresence>
         {showTimetableModal && (
-          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 no-print">
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
+            onClick={() => setShowTimetableModal(false)}
+          >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-3xl w-full p-4 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-[#F8FAFC] rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden"
             >
-              {/* MODAL HEADER */}
-              <div className="flex flex-wrap justify-between items-center border-b border-slate-100 pb-3.5 gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-emerald-100 text-emerald-800 rounded-2xl shrink-0">
-                    <CalendarDays className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="font-display font-black text-slate-900 text-base sm:text-lg leading-tight">
-                      Exam Timetable & Subject Manager
-                    </h3>
-                    <p className="text-2xs sm:text-xs text-slate-500 font-sans">
-                      {lang === "ml" ? "ഓരോ ക്ലാസ്സിലെയും പരീക്ഷാ തീയതികളും വിഷയങ്ങളും ക്രമീകരിക്കുക" : "Configure and manage exam dates and subjects for each class"}
-                    </p>
-                  </div>
-                </div>
+              {/* FIXED MOBILE-APP SHEET HEADER */}
+              <div className="bg-white border-b border-slate-200 px-4 sm:px-6 pt-2.5 sm:pt-4 pb-3.5 shrink-0 space-y-3">
+                <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto sm:hidden" />
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newId = `t-${Date.now()}`;
-                      const newName = lang === "ml" ? `പരീക്ഷാ ടൈംടേബിൾ ${namedTimetables.length + 1}` : `Exam Schedule ${namedTimetables.length + 1}`;
-                      const newEntry = { id: newId, name: newName, timetable: {} };
-                      setNamedTimetables(prev => [...prev, newEntry]);
-                      setActiveTimetableId(newId);
-                      setEditingTimetableId(newId);
-                      setEditingTimetableName(newName);
-                      showToast(
-                        lang === "ml" ? `✨ "${newName}" നിർമ്മിച്ചു! താഴെ ഓരോ ക്ലാസ്സിന്റെയും വിഷയങ്ങൾ നൽകാം.` : `✨ Created "${newName}"! Add subjects for each class below.`,
-                        "success"
-                      );
-                    }}
-                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-                    title={lang === "ml" ? "പുതിയ കസ്റ്റം ടൈംടേബിൾ നിർമ്മിക്കുക" : "Create New Custom Timetable"}
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>{lang === "ml" ? "പുതിയ ടൈംടേബിൾ" : "New Timetable"}</span>
-                  </button>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 bg-emerald-50 border border-emerald-200/80 text-emerald-700 rounded-xl flex items-center justify-center shrink-0">
+                      <CalendarDays className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-display font-bold text-slate-900 text-base sm:text-lg leading-tight truncate">
+                        {lang === "ml"
+                          ? "പരീക്ഷാ ടൈംടേബിൾ & വിഷയങ്ങൾ"
+                          : "Exam Timetable & Subjects"}
+                      </h3>
+                      <p className="text-xs text-slate-500 truncate mt-0.5">
+                        {lang === "ml"
+                          ? "ഓരോ ക്ലാസ്സിലെയും തീയതികളും വിഷയങ്ങളും ക്രമീകരിക്കുക"
+                          : "Manage exam dates and subjects for each class"}
+                      </p>
+                    </div>
+                  </div>
 
                   <button
                     type="button"
-                    onClick={() => {
-                      fetchOfficialTimetables();
-                      setShowBoardLoader(!showBoardLoader);
-                    }}
-                    className="px-3 py-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>📥</span>
-                    <span>{lang === "ml" ? "ബോർഡ് സിലബസ്" : "Board Syllabus"}</span>
-                  </button>
-
-                  <button
                     onClick={() => setShowTimetableModal(false)}
-                    className="p-2 hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-xl transition cursor-pointer"
+                    aria-label="Close"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 rounded-xl transition cursor-pointer shrink-0"
                   >
                     <X className="w-5 h-5" />
                   </button>
                 </div>
+
+                {/* CLEAN 2-BUTTON QUICK ACTION BAR */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isCreatingNewTimetable) {
+                        setIsCreatingNewTimetable(false);
+                      } else {
+                        setShowBoardLoader(false);
+                        setNewTimetableNameInput(
+                          lang === "ml"
+                            ? `പരീക്ഷാ ടൈംടേബിൾ ${namedTimetables.length + 1}`
+                            : `Exam Schedule ${namedTimetables.length + 1}`
+                        );
+                        setNewTimetableStartMode("blank");
+                        setIsCreatingNewTimetable(true);
+                      }
+                    }}
+                    className={`min-h-[42px] px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border ${
+                      isCreatingNewTimetable
+                        ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
+                        : "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                    }`}
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{lang === "ml" ? "പുതിയ ടൈംടേബിൾ" : "New Timetable"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showBoardLoader) {
+                        setShowBoardLoader(false);
+                      } else {
+                        setIsCreatingNewTimetable(false);
+                        fetchOfficialTimetables();
+                        setShowBoardLoader(true);
+                      }
+                    }}
+                    className={`min-h-[42px] px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border ${
+                      showBoardLoader
+                        ? "bg-emerald-50 border-emerald-400 text-emerald-900 shadow-2xs"
+                        : "bg-white hover:bg-slate-50 text-slate-800 border-slate-300"
+                    }`}
+                  >
+                    <Download className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">{lang === "ml" ? "ബോർഡ് സിലബസ്" : "Board Syllabus"}</span>
+                  </button>
+                </div>
               </div>
 
-              {/* SUCCESS / FEEDBACK BANNER */}
-              {timetableNotification && (
-                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2 animate-in fade-in">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{timetableNotification}</span>
-                </div>
-              )}
+              {/* SCROLLABLE BODY */}
+              <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-3.5">
+                {/* SUCCESS / FEEDBACK BANNER */}
+                {timetableNotification && (
+                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2 animate-in fade-in">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{timetableNotification}</span>
+                  </div>
+                )}
 
-              {/* ACTIVE TIMETABLE SELECTOR & RENAME HEADER BAR */}
-              <div className="bg-gradient-to-r from-emerald-900 to-slate-900 text-white p-3.5 sm:p-4 rounded-2xl shadow-md space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  {/* Dropdown / Inline Rename */}
-                  <div className="flex items-center gap-2 flex-1">
-                    <span className="text-xs font-black uppercase text-emerald-400 font-mono shrink-0">
-                      {lang === "ml" ? "സജീവ ടൈംടേബിൾ:" : "Active Timetable:"}
-                    </span>
+                {/* DEDICATED MODE 1: CREATE NEW TIMETABLE */}
+                {isCreatingNewTimetable ? (
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-emerald-200 space-y-4 animate-in fade-in duration-150">
+                    <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl flex items-center justify-center shrink-0">
+                          <Plus className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-sm sm:text-base text-slate-900">
+                            {lang === "ml" ? "പുതിയ ടൈംടേബിൾ നിർമ്മിക്കുക" : "Create New Timetable"}
+                          </h4>
+                          <p className="text-xs text-slate-500">
+                            {lang === "ml"
+                              ? "പഴയ ടൈംടേബിൾ മാറാതെ പുതിയൊരു പരീക്ഷാ ടൈംടേബിൾ തുടങ്ങാം"
+                              : "Start a fresh exam schedule without changing existing ones"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsCreatingNewTimetable(false)}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
 
-                    {editingTimetableId === activeTimetableId ? (
-                      <div className="flex items-center gap-2 flex-1">
-                        <input
-                          autoFocus
-                          type="text"
-                          value={editingTimetableName}
-                          onChange={(e) => setEditingTimetableName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              const updated = namedTimetables.map(item => item.id === activeTimetableId ? { ...item, name: editingTimetableName } : item);
-                              setNamedTimetables(updated);
-                              setEditingTimetableId(null);
-                              showToast(lang === "ml" ? "✓ ടൈംടേബിളിന്റെ പേര് മാറ്റി സേവ് ചെയ്തു!" : "✓ Saved timetable name!", "success");
-                            } else if (e.key === "Escape") {
-                              setEditingTimetableId(null);
-                            }
-                          }}
-                          className="flex-1 text-xs font-black p-2 border-2 border-emerald-400 rounded-xl bg-slate-900 text-white outline-none"
-                          placeholder={lang === "ml" ? "ടൈംടേബിളിന്റെ പേര് നൽകുക..." : "Enter timetable name..."}
-                        />
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-bold text-slate-700">
+                        {lang === "ml" ? "1. പുതിയ ടൈംടേബിളിന്റെ പേര്" : "1. Timetable Name"}
+                      </label>
+                      <input
+                        autoFocus
+                        type="text"
+                        value={newTimetableNameInput}
+                        onChange={(e) => setNewTimetableNameInput(e.target.value)}
+                        placeholder={lang === "ml" ? "ഉദാ: അർദ്ധവാർഷിക പരീക്ഷ 2026" : "e.g., Half-Yearly Exam 2026"}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-sm font-bold text-slate-900 outline-none bg-white"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-bold text-slate-700">
+                        {lang === "ml" ? "2. എങ്ങനെ തുടങ്ങണം?" : "2. How would you like to start?"}
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewTimetableStartMode("blank")}
+                          className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                            newTimetableStartMode === "blank"
+                              ? "bg-emerald-50 border-emerald-500 ring-1 ring-emerald-400"
+                              : "bg-slate-50 border-slate-200 hover:bg-white"
+                          }`}
+                        >
+                          <div className="text-xs font-bold text-slate-900">
+                            {lang === "ml" ? "ശൂന്യമായി തുടങ്ങുക (Blank)" : "Start Blank"}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {lang === "ml"
+                              ? "പഴയ വിഷയങ്ങളില്ലാതെ സ്വന്തമായി ആദ്യം മുതൽ ചേർക്കാം"
+                              : "Empty schedule — add only the subjects you want"}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setNewTimetableStartMode("copy_current")}
+                          className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                            newTimetableStartMode === "copy_current"
+                              ? "bg-emerald-50 border-emerald-500 ring-1 ring-emerald-400"
+                              : "bg-slate-50 border-slate-200 hover:bg-white"
+                          }`}
+                        >
+                          <div className="text-xs font-bold text-slate-900">
+                            {lang === "ml" ? "നിലവിലേത് കോപ്പി ചെയ്യുക" : "Copy Current Timetable"}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {lang === "ml"
+                              ? "ഇപ്പോഴത്തെ വിഷയങ്ങൾ പകർത്തി തീയതികൾ മാറ്റാം"
+                              : "Duplicate current subjects and adjust dates"}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setIsCreatingNewTimetable(false)}
+                        className="min-h-[44px] px-4 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                      >
+                        {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newId = `t-${Date.now()}`;
+                          const finalName =
+                            newTimetableNameInput.trim() ||
+                            (lang === "ml"
+                              ? `പരീക്ഷാ ടൈംടേബിൾ ${namedTimetables.length + 1}`
+                              : `Exam Schedule ${namedTimetables.length + 1}`);
+                          const clonedTimetable =
+                            newTimetableStartMode === "copy_current"
+                              ? JSON.parse(JSON.stringify(classTimetableMap || {}))
+                              : {};
+                          const newEntry = {
+                            id: newId,
+                            name: finalName,
+                            isBlank: newTimetableStartMode === "blank",
+                            timetable: clonedTimetable,
+                          };
+                          setNamedTimetables((prev) => [...prev, newEntry]);
+                          setActiveTimetableId(newId);
+                          setEditingTimetableId(null);
+                          setIsCreatingNewTimetable(false);
+                          showToast(
+                            newTimetableStartMode === "blank"
+                              ? lang === "ml"
+                                ? `"${finalName}" (പുതിയ ശൂന്യ ടൈംടേബിൾ) നിർമ്മിച്ചു!`
+                                : `Created blank timetable "${finalName}"!`
+                              : lang === "ml"
+                              ? `"${finalName}" കോപ്പി ചെയ്ത് നിർമ്മിച്ചു!`
+                              : `Created "${finalName}" from current timetable!`,
+                            "success"
+                          );
+                        }}
+                        className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>{lang === "ml" ? "സൃഷ്ടിച്ച് തുടങ്ങുക" : "Create Timetable"}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : showBoardLoader ? (
+                  /* DEDICATED MODE 2: OFFICIAL BOARD TIMETABLE LOADER (FULL PANEL — HIDES OLD TIMETABLE) */
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-emerald-200 space-y-3.5 animate-in fade-in duration-150">
+                    <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl flex items-center justify-center shrink-0">
+                          <Download className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-sm sm:text-base text-slate-900">
+                            {lang === "ml" ? "ബോർഡ് സിലബസ് ലോഡ് ചെയ്യുക" : "Import Official Board Syllabus"}
+                          </h4>
+                          <p className="text-xs text-slate-500">
+                            {lang === "ml"
+                              ? "ബോർഡ് തിരഞ്ഞെടുത്ത് ലോഡ് ചെയ്താൽ ഉടൻ പുതിയ ടൈംടേബിൾ തയ്യാറാകും"
+                              : "Select an official board syllabus to replace or fill your timetable"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowBoardLoader(false)}
+                        className="min-h-[36px] px-2.5 flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer shrink-0"
+                      >
+                        <span>{lang === "ml" ? "← തിരികെ" : "← Back"}</span>
+                      </button>
+                    </div>
+
+                    {isLoadingOfficialBoards ? (
+                      <div className="py-6 text-center text-xs text-slate-600 font-semibold">
+                        {lang === "ml" ? "ബോർഡ് ടൈംടേബിളുകൾ ലോഡ് ചെയ്യുന്നു..." : "Loading available board timetables..."}
+                      </div>
+                    ) : !selectedBoardGroup ? (
+                      <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 text-center space-y-3">
+                        <div className="text-sm font-bold text-slate-900">
+                          {lang === "ml"
+                            ? "ആദ്യം നിങ്ങളുടെ മദ്റസയുടെ ബോർഡ് തിരഞ്ഞെടുക്കുക"
+                            : "Select Your Madrasa Board First"}
+                        </div>
+                        <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                          {lang === "ml"
+                            ? "സെൻട്രൽ ഹബ്ബിൽ മദ്റസ ബോർഡ് തിരഞ്ഞെടുത്താൽ, ആ ബോർഡിന് കീഴിലുള്ള പരീക്ഷാ ടേമുകൾ (പാദവാർഷികം, അർദ്ധവാർഷികം, വാർഷികം) ഇവിടെ ലഭ്യമാകും."
+                            : "Choose your Madrasa Board in Central Hub to view and load Exam Terms under your board here."}
+                        </p>
                         <button
                           type="button"
                           onClick={() => {
-                            const updated = namedTimetables.map(item => item.id === activeTimetableId ? { ...item, name: editingTimetableName } : item);
-                            setNamedTimetables(updated);
-                            setEditingTimetableId(null);
-                            showToast(lang === "ml" ? "✓ ടൈംടേബിളിന്റെ പേര് മാറ്റി സേവ് ചെയ്തു!" : "✓ Saved timetable name!", "success");
+                            setShowBoardLoader(false);
+                            setShowTimetableModal(false);
+                            setCentralHubInitialTab("madrasa");
+                            sessionStorage.setItem("madrasa_active_view", "central_hub");
+                            setActiveAppView("central_hub");
+                            window.history.pushState({}, "", "?view=hub");
                           }}
-                          className="px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-black rounded-xl text-xs transition cursor-pointer shrink-0"
+                          className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition inline-flex items-center gap-1.5"
                         >
-                          <Check className="w-4 h-4" />
+                          <span>{lang === "ml" ? "സെൻട്രൽ ഹബ്ബിൽ ബോർഡ് തിരഞ്ഞെടുക്കുക" : "Select Board in Central Hub"}</span>
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2 flex-1">
-                        <select
-                          value={activeTimetableId}
-                          onChange={(e) => setActiveTimetableId(e.target.value)}
-                          className="text-xs sm:text-sm font-black bg-slate-800 text-white p-2 rounded-xl border border-slate-700 outline-none cursor-pointer flex-1 max-w-xs"
-                        >
-                          {namedTimetables.map(t => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({Object.keys(t.timetable).length} {lang === "ml" ? "ക്ലാസ്സുകൾ" : "classes"})
-                            </option>
-                          ))}
-                        </select>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingTimetableId(activeTimetableId);
-                            setEditingTimetableName(activeTimetable?.name || "");
-                          }}
-                          className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition cursor-pointer"
-                          title={lang === "ml" ? "പേര് മാറ്റുക (Rename)" : "Rename Active Timetable"}
-                        >
-                          <Edit className="w-4 h-4 text-emerald-400" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (namedTimetables.length <= 1) {
-                              showToast(
-                                lang === "ml" ? "⚠️ ഒരു ടൈംടേബിൾ എങ്കിലും സോഫ്റ്റ്‌വെയറിൽ ഉണ്ടായിരിക്കണം." : "⚠️ You must keep at least one timetable schedule.",
-                                "warning"
-                              );
-                              return;
-                            }
-                            setConfirmDialog({
-                              title: lang === "ml" ? "ടൈംടേബിൾ ഒഴിവാക്കണോ?" : "Delete Timetable Schedule?",
-                              titleEn: "Delete Timetable Schedule?",
-                              message: lang === "ml"
-                                ? `"${activeTimetable?.name}" എന്ന ടൈംടേബിളും അതിലെ വിഷയങ്ങളും പൂർണ്ണമായി ഒഴിവാക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ?`
-                                : `Delete timetable profile "${activeTimetable?.name}" and all scheduled subjects in it?`,
-                              type: "danger",
-                              icon: "trash",
-                              confirmText: lang === "ml" ? "ഡിലീറ്റ് ചെയ്യുക" : "Delete Schedule",
-                              confirmTextEn: "Delete Schedule",
-                              cancelText: lang === "ml" ? "റദ്ദാക്കുക" : "Cancel",
-                              cancelTextEn: "Cancel",
-                              onConfirm: () => {
-                                const targetId = activeTimetableId;
-                                const remaining = namedTimetables.filter(item => item.id !== targetId);
-                                setNamedTimetables(remaining);
-                                if (remaining.length > 0) {
-                                  setActiveTimetableId(remaining[0].id);
-                                }
-                                showToast(
-                                  lang === "ml" ? `🗑️ "${activeTimetable?.name}" പ്രൊഫൈൽ ഒഴിവാക്കി.` : `🗑️ Deleted profile "${activeTimetable?.name}".`,
-                                  "info"
-                                );
-                              }
-                            });
-                          }}
-                          className="p-2 bg-rose-500/20 hover:bg-rose-600 text-rose-300 hover:text-white rounded-xl border border-rose-500/40 transition cursor-pointer"
-                          title={lang === "ml" ? "ഈ ടൈംടേബിൾ ഡിലീറ്റ് ചെയ്യുക" : "Delete Active Timetable"}
-                        >
-                          <Trash2 className="w-4 h-4 text-rose-400" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Toggle All Schedules List Drawer */}
-                  <button
-                    type="button"
-                    onClick={() => setShowRecalculateDropdown(!showRecalculateDropdown)}
-                    className="text-2xs font-bold px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shrink-0"
-                  >
-                    <span>📋</span>
-                    <span>{lang === "ml" ? `എല്ലാ ടൈംടേബിളുകളും കാണുക (${namedTimetables.length})` : `All Saved Schedules (${namedTimetables.length})`}</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showRecalculateDropdown ? "rotate-180" : ""}`} />
-                  </button>
-                </div>
-
-                {/* Collapsible List of All Saved Timetables */}
-                {showRecalculateDropdown && (
-                  <div className="pt-3 border-t border-slate-800 space-y-2 animate-in fade-in">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                      {namedTimetables.map(t => (
-                        <div
-                          key={t.id}
-                          className={`p-2.5 rounded-xl border transition flex items-center justify-between gap-2 ${
-                            t.id === activeTimetableId
-                              ? "bg-emerald-950/80 border-emerald-500 text-white font-black"
-                              : "bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800"
-                          }`}
-                        >
-                          <div className="truncate flex items-center gap-2">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${t.id === activeTimetableId ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
-                            <span className="text-xs truncate">{t.name}</span>
+                      <div className="space-y-3.5 text-xs">
+                        {/* Selected Parent Board Context Banner */}
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-emerald-700">
+                              {lang === "ml" ? "തിരഞ്ഞെടുത്ത മദ്റസ ബോർഡ്" : "Selected Madrasa Board"}
+                            </div>
+                            <div className="text-sm font-bold text-slate-900 truncate">
+                              {selectedBoardGroup.boardNameMl || selectedBoardGroup.boardName}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {t.id !== activeTimetableId ? (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTimetableId(t.id)}
-                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-3xs rounded-lg transition cursor-pointer"
-                              >
-                                {lang === "ml" ? "സജീവമാക്കുക" : "Select"}
-                              </button>
-                            ) : (
-                              <span className="text-3xs bg-emerald-500/20 text-emerald-400 font-bold px-2 py-0.5 rounded border border-emerald-500/40">
-                                {lang === "ml" ? "സജീവം" : "Active"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* OFFICIAL BOARD TIMETABLE LOADER DRAWER */}
-              {showBoardLoader && (
-                <div className="bg-gradient-to-r from-sky-50 to-indigo-50 p-4 rounded-2xl border border-sky-200 space-y-3.5 animate-in fade-in duration-150">
-                  <div className="flex items-center justify-between border-b border-sky-200/80 pb-2">
-                    <div className="flex items-center gap-2">
-                      <span className="p-1.5 bg-sky-600 text-white rounded-lg text-xs">📅</span>
-                      <div>
-                        <h4 className="font-extrabold text-xs text-sky-950">
-                          {lang === "ml" ? "സെൻട്രൽ ബോർഡ് ഒഫീഷ്യൽ ടൈംടേബിൾ ഇമ്പോർട്ട്" : "Import Official Central Board Timetable"}
-                        </h4>
-                        <p className="text-[10px] text-sky-700">
-                          {lang === "ml" 
-                            ? "സൂപ്പർ അഡ്മിൻ നൽകിയ ഔദ്യോഗിക ടൈംടേബിൾ നിങ്ങളുടെ മദ്റസയിലേക്ക് ലോഡ് ചെയ്യുക" 
-                            : "Load verified public exam subjects published by SuperAdmin into your workspace"}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowBoardLoader(false)}
-                      className="text-slate-400 hover:text-slate-600 p-1"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {isLoadingOfficialBoards ? (
-                    <div className="py-6 text-center text-xs text-sky-800 font-bold">
-                      {lang === "ml" ? "ബോർഡ് ടൈംടേബിളുകൾ ലോഡ് ചെയ്യുന്നു..." : "Loading available board timetables..."}
-                    </div>
-                  ) : officialBoards.length === 0 ? (
-                    <div className="p-3 bg-white/80 rounded-xl text-xs text-slate-600 text-center">
-                      {lang === "ml" ? "ബോർഡ് ടൈംടേബിളുകൾ ലഭ്യമല്ല. താഴെ നിങ്ങൾക്ക് സ്വന്തമായി വിഷയങ്ങൾ ചേർക്കാം." : "No central board timetables found. You can set your custom subjects below."}
-                    </div>
-                  ) : (
-                    <div className="space-y-3 text-xs">
-                      {/* Category Filter & Board Selection */}
-                      <div className="space-y-2">
-                        <div>
-                          <label className="block text-[11px] font-bold text-sky-900 mb-1.5">
-                            {lang === "ml" ? "1. മദ്റസ വിഭാഗം തിരഞ്ഞെടുക്കുക (Category):" : "1. Choose Madrasa Category:"}
-                          </label>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setBoardCategoryFilter("general");
-                                const genBoards = officialBoards.filter(b => b.category === "general");
-                                if (genBoards.length > 0 && !genBoards.some(b => b.id === selectedBoardIdToLoad)) {
-                                  setSelectedBoardIdToLoad(genBoards[0].id);
-                                }
-                              }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                                boardCategoryFilter === "general"
-                                  ? "bg-emerald-600 text-white shadow-xs"
-                                  : "bg-white text-slate-700 border border-sky-200 hover:bg-sky-50"
-                              }`}
-                            >
-                              <span>🕌</span>
-                              <span>{lang === "ml" ? "ജനറൽ മദ്റസ (General Madrasa)" : "General Madrasa"}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setBoardCategoryFilter("school");
-                                const schBoards = officialBoards.filter(b => b.category === "school");
-                                if (schBoards.length > 0 && !schBoards.some(b => b.id === selectedBoardIdToLoad)) {
-                                  setSelectedBoardIdToLoad(schBoards[0].id);
-                                }
-                              }}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                                boardCategoryFilter === "school"
-                                  ? "bg-indigo-600 text-white shadow-xs"
-                                  : "bg-white text-slate-700 border border-sky-200 hover:bg-sky-50"
-                              }`}
-                            >
-                              <span>🏫</span>
-                              <span>{lang === "ml" ? "സ്കൂൾ മദ്റസ (School Madrasa)" : "School Madrasa"}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => setBoardCategoryFilter("all")}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                                boardCategoryFilter === "all"
-                                  ? "bg-slate-800 text-white shadow-xs"
-                                  : "bg-white text-slate-700 border border-sky-200 hover:bg-sky-50"
-                              }`}
-                            >
-                              <span>🌐</span>
-                              <span>{lang === "ml" ? "എല്ലാം (All Boards)" : "All Boards"}</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowBoardLoader(false);
+                              setShowTimetableModal(false);
+                              setCentralHubInitialTab("madrasa");
+                              sessionStorage.setItem("madrasa_active_view", "central_hub");
+                              setActiveAppView("central_hub");
+                              window.history.pushState({}, "", "?view=hub");
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-slate-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold cursor-pointer shrink-0 transition"
+                          >
+                            {lang === "ml" ? "ബോർഡ് മാറ്റുക" : "Change Board"}
+                          </button>
                         </div>
 
+                        {/* Exam Term Selection (Strictly Selected Board's Terms Only) */}
                         <div>
-                          <label className="block text-[11px] font-bold text-sky-900 mb-1">
-                            {lang === "ml" ? "2. ബോർഡ് പരീക്ഷ സിലബസ് തിരഞ്ഞെടുക്കുക:" : "2. Select Central Board Exam Syllabus:"}
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            {lang === "ml" ? "പരീക്ഷാ ടേം തിരഞ്ഞെടുക്കുക:" : "Select Exam Term:"}
                           </label>
                           {(() => {
-                            const filteredBoards = officialBoards.filter(b => {
-                              if (boardCategoryFilter === "all") return true;
-                              return b.category === boardCategoryFilter;
-                            });
+                            const filteredBoards = selectedBoardGroup.terms;
 
                             if (filteredBoards.length === 0) {
                               return (
-                                <div className="p-3 bg-white/70 rounded-xl text-xs text-slate-600 text-center border border-dashed border-sky-200">
-                                  {lang === "ml" ? "തിരഞ്ഞെടുത്ത വിഭാഗത്തിൽ ബോർഡുകൾ ലഭ്യമല്ല." : "No boards found under this category."}
+                                <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-600 text-center border border-dashed border-slate-300">
+                                  {lang === "ml" ? "ഈ ബോർഡിന് കീഴിൽ പരീക്ഷാ ടേമുകൾ ലഭ്യമല്ല." : "No exam terms published under this board yet."}
                                 </div>
                               );
                             }
@@ -18274,51 +14698,36 @@ _Principal / Headmaster, ${madrasaName}_`;
                                     key={board.id}
                                     type="button"
                                     onClick={() => setSelectedBoardIdToLoad(board.id)}
-                                    className={`p-2.5 rounded-xl text-left border transition cursor-pointer flex flex-col justify-between ${
+                                    className={`p-3 rounded-xl text-left border transition cursor-pointer flex flex-col justify-between ${
                                       selectedBoardIdToLoad === board.id
-                                        ? "bg-white border-sky-500 shadow-sm ring-1 ring-sky-400"
-                                        : "bg-white/70 border-sky-200 hover:bg-white text-slate-700"
+                                        ? "bg-emerald-50/60 border-emerald-500 ring-1 ring-emerald-400"
+                                        : "bg-slate-50/70 border-slate-200 hover:bg-white text-slate-700"
                                     }`}
                                   >
                                     <div>
                                       <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                                          board.category === "school"
-                                            ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
-                                            : "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                        }`}>
-                                          {board.categoryMl || (board.category === "school"
-                                            ? (lang === "ml" ? "🏫 സ്കൂൾ മദ്റസ" : "🏫 School Madrasa")
-                                            : (lang === "ml" ? "🕌 ജനറൽ മദ്റസ" : "🕌 General Madrasa"))}
-                                        </span>
-                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-white text-slate-700 border border-slate-200">
                                           {board.termMl || board.term || "പാദവാർഷികം"}
                                         </span>
-                                        {board.isVerified ? (
-                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-0.5">
-                                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                                            <span>{lang === "ml" ? "അംഗീകൃതം" : "Verified"}</span>
-                                          </span>
-                                        ) : (
-                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-0.5">
-                                            <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
-                                            <span>{lang === "ml" ? "ക്രൗഡ് ഡാറ്റ" : "Crowdsourced"}</span>
-                                          </span>
-                                        )}
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 flex items-center gap-0.5">
+                                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                          <span>{lang === "ml" ? "ഔദ്യോഗികം" : "Official"}</span>
+                                        </span>
                                         {board.academicYear && (
                                           <span className="text-[10px] text-slate-500 font-mono ml-auto">
                                             {board.academicYear}
                                           </span>
                                         )}
                                       </div>
-                                      <div className="font-extrabold text-xs text-slate-900 leading-tight">
-                                        {lang === "ml" && board.boardNameMl ? board.boardNameMl : board.boardName}
+                                      <div className="font-bold text-xs text-slate-900 leading-snug">
+                                        {board.termMl || board.term || "പരീക്ഷാ ടൈംടേബിൾ"}
+                                        {board.academicYear ? ` (${board.academicYear})` : ""}
                                       </div>
                                     </div>
-                                    <div className="text-[10px] text-slate-600 font-mono pt-2 flex flex-wrap justify-between items-center border-t border-slate-100 mt-2 gap-1">
-                                      <span className="text-sky-700 font-bold">{Object.keys(board.classes || {}).length} {lang === "ml" ? "ക്ലാസുകൾ" : "Classes"}</span>
-                                      <span className="flex items-center gap-1 text-[10px] text-slate-500">
-                                        <Clock className="w-2.5 h-2.5" />
+                                    <div className="text-[11px] text-slate-500 pt-2 flex justify-between items-center border-t border-slate-200/70 mt-2 tabular-nums">
+                                      <span className="text-emerald-700 font-bold">{Object.keys(board.classes || {}).length} {lang === "ml" ? "ക്ലാസുകൾ" : "Classes"}</span>
+                                      <span className="flex items-center gap-1">
+                                        <Clock className="w-3 h-3" />
                                         <span>{board.lastUpdated ? new Date(board.lastUpdated).toLocaleDateString("en-IN", { day: '2-digit', month: 'short', year: 'numeric' }) : new Date(board.publishedAt).toLocaleDateString()}</span>
                                       </span>
                                     </div>
@@ -18328,331 +14737,561 @@ _Principal / Headmaster, ${madrasaName}_`;
                             );
                           })()}
                         </div>
-                      </div>
 
-                      {/* Select Scope */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-sky-900 mb-1">
-                          {lang === "ml" ? "3. ഇമ്പോർട്ട് ചെയ്യേണ്ട ക്ലാസുകൾ തിരഞ്ഞെടുക്കുക:" : "3. Choose Import Target:"}
-                        </label>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {/* Select Scope */}
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                            {lang === "ml" ? "3. എവിടെ ലോഡ് ചെയ്യണം:" : "3. Import Target:"}
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setBoardLoadScope("all_classes")}
+                              className={`min-h-[44px] p-3 rounded-xl text-left border text-xs font-bold transition cursor-pointer ${
+                                boardLoadScope === "all_classes"
+                                  ? "bg-emerald-600 text-white border-emerald-600"
+                                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-white"
+                              }`}
+                            >
+                              <div>{lang === "ml" ? "എല്ലാ ക്ലാസുകളിലേക്കും" : "All Classes"}</div>
+                              <div className={`text-[11px] font-normal mt-0.5 ${boardLoadScope === "all_classes" ? "text-emerald-100" : "text-slate-500"}`}>
+                                {lang === "ml" ? "ക്ലാസ് 1 മുതൽ 12 വരെയുള്ള വിഷയങ്ങൾ" : "Loads Class 1 to Class 12"}
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setBoardLoadScope("current_class_only")}
+                              className={`min-h-[44px] p-3 rounded-xl text-left border text-xs font-bold transition cursor-pointer ${
+                                boardLoadScope === "current_class_only"
+                                  ? "bg-emerald-600 text-white border-emerald-600"
+                                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-white"
+                              }`}
+                            >
+                              <div>{lang === "ml" ? `${formatClassLabel(selectedTimetableClass, lang)} മാത്രം` : `Only ${selectedTimetableClass}`}</div>
+                              <div className={`text-[11px] font-normal mt-0.5 ${boardLoadScope === "current_class_only" ? "text-emerald-100" : "text-slate-500"}`}>
+                                {lang === "ml" ? "മറ്റ് ക്ലാസുകൾ മാറ്റമില്ലാതെ തുടരും" : "Keeps other classes untouched"}
+                              </div>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Confirm & Cancel Actions */}
+                        <div className="flex justify-end gap-2 pt-1">
                           <button
                             type="button"
-                            onClick={() => setBoardLoadScope("all_classes")}
-                            className={`p-2 rounded-xl text-left border text-xs font-bold transition cursor-pointer ${
-                              boardLoadScope === "all_classes"
-                                ? "bg-sky-600 text-white border-sky-600 shadow-xs"
-                                : "bg-white text-slate-700 border-sky-200 hover:bg-sky-50"
-                            }`}
+                            onClick={() => setShowBoardLoader(false)}
+                            className="min-h-[44px] px-4 bg-white text-slate-700 border border-slate-300 rounded-xl font-bold hover:bg-slate-50 transition cursor-pointer"
                           >
-                            <div>{lang === "ml" ? "🌐 എല്ലാ ക്ലാസുകളിലേക്കും ബാധകമാക്കുക" : "🌐 Apply to ALL Classes"}</div>
-                            <div className={`text-[10px] font-normal pt-0.5 ${boardLoadScope === "all_classes" ? "text-sky-100" : "text-slate-500"}`}>
-                              {lang === "ml" ? "ക്ലാസ് 1 മുതൽ 12 വരെയുള്ള മുഴുവൻ വിഷയങ്ങളും ലോഡ് ചെയ്യും" : "Loads full syllabus for Class 1 to Class 12"}
-                            </div>
+                            {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
                           </button>
-
                           <button
                             type="button"
-                            onClick={() => setBoardLoadScope("current_class_only")}
-                            className={`p-2 rounded-xl text-left border text-xs font-bold transition cursor-pointer ${
-                              boardLoadScope === "current_class_only"
-                                ? "bg-sky-600 text-white border-sky-600 shadow-xs"
-                                : "bg-white text-slate-700 border-sky-200 hover:bg-sky-50"
-                            }`}
+                            disabled={isApplyingBoardTimetable}
+                            onClick={() => handleApplyOfficialTimetable(selectedBoardIdToLoad, boardLoadScope)}
+                            className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer"
                           >
-                            <div>{lang === "ml" ? `🎯 ${selectedTimetableClass}-ലേക്ക് മാത്രം` : `🎯 Apply Only to ${selectedTimetableClass}`}</div>
-                            <div className={`text-[10px] font-normal pt-0.5 ${boardLoadScope === "current_class_only" ? "text-sky-100" : "text-slate-500"}`}>
-                              {lang === "ml" ? "മറ്റ് ക്ലാസുകളിലെ ടൈംടേബിളുകൾ മാറ്റമില്ലാതെ നിലനിർത്തും" : "Keeps your existing schedule for all other classes"}
-                            </div>
+                            {isApplyingBoardTimetable ? (
+                              <>
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                                <span>{lang === "ml" ? "ലോഡ് ചെയ്യുന്നു..." : "Loading..."}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Check className="w-4 h-4" />
+                                <span>{lang === "ml" ? "ലോഡ് ചെയ്യുക" : "Load Timetable"}</span>
+                              </>
+                            )}
                           </button>
                         </div>
                       </div>
+                    )}
+                  </div>
+                ) : (
+                  /* DEDICATED MODE 3: ACTIVE TIMETABLE EDITOR */
+                  <>
+                {/* ACTIVE TIMETABLE SELECTOR & RENAME CARD (CLEAN ENTERPRISE LIGHT) */}
+                <div className="bg-white border border-slate-200 p-3 sm:p-3.5 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-600">
+                      {lang === "ml" ? "സജീവ ടൈംടേബിൾ" : "Active Timetable"}
+                    </span>
+                    <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md tabular-nums">
+                      {namedTimetables.length} {lang === "ml" ? "സേവ് ചെയ്തവ" : "Saved"}
+                    </span>
+                  </div>
 
-                      {/* Confirm & Cancel Actions */}
-                      <div className="flex justify-end gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowBoardLoader(false)}
-                          className="px-3.5 py-1.5 bg-white text-slate-600 border border-slate-200 rounded-xl font-bold hover:bg-slate-50 transition cursor-pointer"
-                        >
-                          {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isApplyingBoardTimetable}
-                          onClick={() => handleApplyOfficialTimetable(selectedBoardIdToLoad, boardLoadScope)}
-                          className="px-4 py-1.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-70 text-white rounded-xl font-extrabold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-                        >
-                          {isApplyingBoardTimetable ? (
-                            <>
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                              <span>{lang === "ml" ? "ടൈംടേബിൾ ലോഡ് ചെയ്യുന്നു..." : "Loading Board Timetable..."}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Check className="w-3.5 h-3.5" />
-                              <span>{lang === "ml" ? "സ്ഥിരീകരിക്കുക & ടൈംടേബിൾ ലോഡ് ചെയ്യുക" : "Confirm & Load Timetable"}</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
+                  {editingTimetableId === activeTimetableId ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        autoFocus
+                        type="text"
+                        value={editingTimetableName}
+                        onChange={(e) => setEditingTimetableName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            const updated = namedTimetables.map(item => item.id === activeTimetableId ? { ...item, name: editingTimetableName } : item);
+                            setNamedTimetables(updated);
+                            setEditingTimetableId(null);
+                            showToast(lang === "ml" ? "ടൈംടേബിളിന്റെ പേര് മാറ്റി സേവ് ചെയ്തു!" : "Saved timetable name!", "success");
+                          } else if (e.key === "Escape") {
+                            setEditingTimetableId(null);
+                          }
+                        }}
+                        className="flex-1 min-h-[40px] text-xs sm:text-sm font-bold px-3 border-2 border-emerald-500 rounded-xl bg-white text-slate-900 outline-none"
+                        placeholder={lang === "ml" ? "ടൈംടേബിളിന്റെ പേര് നൽകുക..." : "Enter timetable name..."}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = namedTimetables.map(item => item.id === activeTimetableId ? { ...item, name: editingTimetableName } : item);
+                          setNamedTimetables(updated);
+                          setEditingTimetableId(null);
+                          showToast(lang === "ml" ? "ടൈംടേബിളിന്റെ പേര് മാറ്റി സേവ് ചെയ്തു!" : "Saved timetable name!", "success");
+                        }}
+                        aria-label="Save name"
+                        className="min-h-[40px] min-w-[40px] bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center justify-center transition cursor-pointer shrink-0"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={activeTimetableId}
+                        onChange={(e) => setActiveTimetableId(e.target.value)}
+                        className="min-h-[40px] flex-1 min-w-0 text-xs sm:text-sm font-bold bg-slate-50 hover:bg-slate-100/70 text-slate-900 px-3 rounded-xl border border-slate-300 outline-none focus:border-emerald-500 cursor-pointer"
+                      >
+                        {namedTimetables.map(t => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({Object.keys(t.timetable).length} {lang === "ml" ? "ക്ലാസ്സുകൾ" : "classes"})
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTimetableId(activeTimetableId);
+                          setEditingTimetableName(activeTimetable?.name || "");
+                        }}
+                        className="min-h-[40px] min-w-[40px] bg-white hover:bg-slate-100 text-slate-700 rounded-xl border border-slate-300 flex items-center justify-center transition cursor-pointer shrink-0"
+                        title={lang === "ml" ? "പേര് മാറ്റുക" : "Rename Active Timetable"}
+                      >
+                        <Edit className="w-4 h-4 text-emerald-600" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (namedTimetables.length <= 1) {
+                            showToast(
+                              lang === "ml" ? "ഒരു ടൈംടേബിൾ എങ്കിലും സോഫ്റ്റ്‌വെയറിൽ ഉണ്ടായിരിക്കണം." : "You must keep at least one timetable schedule.",
+                              "warning"
+                            );
+                            return;
+                          }
+                          setConfirmDialog({
+                            title: lang === "ml" ? "ടൈംടേബിൾ ഒഴിവാക്കണോ?" : "Delete Timetable Schedule?",
+                            titleEn: "Delete Timetable Schedule?",
+                            message: lang === "ml"
+                              ? `"${activeTimetable?.name}" എന്ന ടൈംടേബിളും അതിലെ വിഷയങ്ങളും പൂർണ്ണമായി ഒഴിവാക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ?`
+                              : `Delete timetable profile "${activeTimetable?.name}" and all scheduled subjects in it?`,
+                            type: "danger",
+                            icon: "trash",
+                            confirmText: lang === "ml" ? "ഡിലീറ്റ് ചെയ്യുക" : "Delete Schedule",
+                            confirmTextEn: "Delete Schedule",
+                            cancelText: lang === "ml" ? "റദ്ദാക്കുക" : "Cancel",
+                            cancelTextEn: "Cancel",
+                            onConfirm: () => {
+                              const targetId = activeTimetableId;
+                              const remaining = namedTimetables.filter(item => item.id !== targetId);
+                              setNamedTimetables(remaining);
+                              if (remaining.length > 0) {
+                                setActiveTimetableId(remaining[0].id);
+                              }
+                              showToast(
+                                lang === "ml" ? `"${activeTimetable?.name}" പ്രൊഫൈൽ ഒഴിവാക്കി.` : `Deleted profile "${activeTimetable?.name}".`,
+                                "info"
+                              );
+                            }
+                          });
+                        }}
+                        className="min-h-[40px] min-w-[40px] bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl border border-rose-200 flex items-center justify-center transition cursor-pointer shrink-0"
+                        title={lang === "ml" ? "ഈ ടൈംടേബിൾ ഡിലീറ്റ് ചെയ്യുക" : "Delete Active Timetable"}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   )}
                 </div>
-              )}
 
-              {/* CLASS SELECTOR TABS */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-xs uppercase tracking-wider font-extrabold text-slate-700">
-                    {lang === "ml" ? "എഡിറ്റ് ചെയ്യേണ്ട ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക:" : "Select Class Level to Edit Schedule:"}
-                  </label>
-                  <span className="text-3xs text-emerald-800 font-bold bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200">
-                    {lang === "ml" ? `തിരഞ്ഞെടുത്തത്: ${selectedTimetableClass}` : `Selected: ${selectedTimetableClass}`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {Array.from(new Set([
-                    ...classesList,
-                    ...Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`)
-                  ])).sort((a, b) => {
-                    const numA = parseInt(String(a).replace(/\D/g, "")) || 0;
-                    const numB = parseInt(String(b).replace(/\D/g, "")) || 0;
-                    return numA - numB;
-                  }).map((cl) => (
-                    <button
-                      key={cl}
-                      type="button"
-                      onClick={() => setSelectedTimetableClass(cl)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
-                        selectedTimetableClass === cl
-                          ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-                          : "bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-200"
-                      }`}
-                    >
-                      {cl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* PROMINENT CLASS SCHEDULE EDITOR TABLE */}
-              <div className="bg-slate-50 p-4 sm:p-5 rounded-2xl border-2 border-emerald-300 shadow-sm space-y-3.5">
-                {/* Header for Active Schedule Table */}
-                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-200 pb-2.5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-black uppercase text-emerald-950 font-display">
-                        {selectedTimetableClass} - {lang === "ml" ? "പരീക്ഷാ വിഷയങ്ങളുടെ ലിസ്റ്റ്" : "Exam Schedule & Subjects"}
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-extrabold border border-emerald-300 font-mono">
-                        {activeTimetable?.name || "Timetable"}
-                      </span>
-                    </div>
-                    <p className="text-3xs text-slate-500 mt-0.5">
-                      {lang === "ml" 
-                        ? `"${activeTimetable?.name}" എന്ന ടൈംടേബിളിൽ ${selectedTimetableClass}-ലെ ഓരോ പരീക്ഷാ ദിവസത്തെയും വിഷയം ടൈപ്പ് ചെയ്യുകയോ ഓട്ടോ-ഫിൽ ചെയ്യുകയോ ചെയ്യാം.` 
-                        : `Specify exam dates and subject names for ${selectedTimetableClass} under "${activeTimetable?.name}".`}
-                    </p>
+                {/* HORIZONTAL SWIPEABLE CLASS SELECTOR STRIP */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-700">
+                      {lang === "ml" ? "ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക" : "Select Class"}
+                    </label>
+                    <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                      {formatClassLabel(selectedTimetableClass, lang)} · {getTimetableForClass(selectedTimetableClass).length} {lang === "ml" ? "വിഷയങ്ങൾ" : "Subjects"}
+                    </span>
                   </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {/* Auto-Fill Syllabus Subjects Button */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const syllabus = getSubjectsForClass(selectedTimetableClass);
-                        if (!syllabus || syllabus.length === 0) {
-                          showToast(lang === "ml" ? "ഈ ക്ലാസ്സിലേക്ക് സിലബസ് വിഷയങ്ങൾ ലഭ്യമല്ല." : "No syllabus found for this class.", "warning");
-                          return;
-                        }
-                        const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                        const mappedList = syllabus.map((sub, idx) => {
-                          const existingDay = currentTTList[idx];
-                          return {
-                            dayNum: idx + 1,
-                            dateStr: existingDay?.dateStr || `Day ${idx + 1}`,
-                            subject: sub.nameMl
-                          };
-                        });
-                        const updated = { ...classTimetableMap, [selectedTimetableClass]: mappedList };
-                        setClassTimetableMap(updated);
-                        localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                        showToast(
-                          lang === "ml"
-                            ? `✨ ${selectedTimetableClass}-ലേക്ക് ${syllabus.length} സിലബസ് വിഷയങ്ങൾ ഓട്ടോ-ഫിൽ ചെയ്തു!`
-                            : `✨ Auto-filled ${syllabus.length} syllabus subjects for ${selectedTimetableClass}!`,
-                          "success"
-                        );
-                      }}
-                      className="text-2xs bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold px-3 py-1.5 rounded-xl transition flex items-center gap-1 cursor-pointer shadow-xs"
-                      title={lang === "ml" ? `${selectedTimetableClass}-ലെ എല്ലാ വിഷയങ്ങളും ഓട്ടോമാറ്റിക്കായി ചേർക്കുക` : `Auto-fill official syllabus subjects for ${selectedTimetableClass}`}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>{lang === "ml" ? "✨ സിലബസ് വിഷയങ്ങൾ ഓട്ടോ-ഫിൽ ചെയ്യുക" : "✨ Auto-Fill Syllabus"}</span>
-                    </button>
-
-                    {/* Auto Sort By Date Button */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const list = [...getTimetableForClass(selectedTimetableClass)];
-                        list.sort((a, b) => {
-                          const dateA = toDateInputValue(a.dateStr);
-                          const dateB = toDateInputValue(b.dateStr);
-                          if (dateA && dateB) return dateA.localeCompare(dateB);
-                          if (dateA) return -1;
-                          if (dateB) return 1;
-                          return a.dayNum - b.dayNum;
-                        });
-                        const reIndexed = list.map((item, i) => ({ ...item, dayNum: i + 1 }));
-                        const updated = { ...classTimetableMap, [selectedTimetableClass]: reIndexed };
-                        setClassTimetableMap(updated);
-                        localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                        showToast(
-                          lang === "ml" ? `⚡ ${selectedTimetableClass}-ലെ തീയതികൾ സോർട്ട് ചെയ്തു!` : `⚡ Sorted ${selectedTimetableClass} by date!`,
-                          "success"
-                        );
-                      }}
-                      className="text-2xs bg-amber-50 hover:bg-amber-100 text-amber-900 font-extrabold px-2.5 py-1.5 rounded-xl transition flex items-center gap-1 cursor-pointer border border-amber-300"
-                      title={lang === "ml" ? "തീയതി ക്രമത്തിൽ ഓട്ടോ-സോർട്ട് ചെയ്യുക" : "Auto-Sort Chronologically by Date"}
-                    >
-                      <Zap className="w-3.5 h-3.5 text-amber-600" />
-                      <span>{lang === "ml" ? "⚡ തീയതി അനുസരിച്ച് സോർട്ട്" : "⚡ Sort by Date"}</span>
-                    </button>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 no-scrollbar sm:flex-wrap">
+                    {Array.from(new Set([
+                      ...classesList,
+                      ...Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`)
+                    ])).sort((a, b) => {
+                      const numA = parseInt(String(a).replace(/\D/g, "")) || 0;
+                      const numB = parseInt(String(b).replace(/\D/g, "")) || 0;
+                      return numA - numB;
+                    }).map((cl) => {
+                      const countForClass = getTimetableForClass(cl).length;
+                      const isSelected = selectedTimetableClass === cl;
+                      return (
+                        <button
+                          key={cl}
+                          type="button"
+                          onClick={() => setSelectedTimetableClass(cl)}
+                          className={`shrink-0 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 tabular-nums ${
+                            isSelected
+                              ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                              : "bg-white text-slate-700 hover:bg-slate-100 border-slate-200"
+                          }`}
+                        >
+                          <span>{formatClassLabel(cl, lang)}</span>
+                          {countForClass > 0 && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold ${
+                                isSelected
+                                  ? "bg-emerald-700 text-emerald-50"
+                                  : "bg-emerald-50 text-emerald-700"
+                              }`}
+                            >
+                              {countForClass}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Table Header */}
-                <div className="grid grid-cols-12 gap-2 text-3xs font-black text-slate-500 uppercase px-2">
-                  <div className="col-span-2">{lang === "ml" ? "ദിവസം" : "Day"}</div>
-                  <div className="col-span-4">{lang === "ml" ? "📅 പരീക്ഷാ തീയതി" : "📅 Exam Date"}</div>
-                  <div className="col-span-4">{lang === "ml" ? "📚 വിഷയം (Subject)" : "📚 Subject Selection"}</div>
-                  <div className="col-span-2 text-right">{lang === "ml" ? "ക്രമം / മായ്ക്കുക" : "Order / Delete"}</div>
-                </div>
-
-                {/* Table Rows */}
-                <div className="space-y-2">
-                  {getTimetableForClass(selectedTimetableClass).length === 0 ? (
-                    <div className="p-6 bg-white rounded-xl border border-dashed border-slate-300 text-center space-y-2">
-                      <p className="text-xs text-slate-500 font-bold">
-                        {lang === "ml" ? `${selectedTimetableClass}-ലേക്ക് വിഷയങ്ങൾ ഒന്നും ചേർത്തിട്ടില്ല.` : `No exam subjects added for ${selectedTimetableClass} yet.`}
+                {/* CLASS SCHEDULE EDITOR CARD */}
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 space-y-4">
+                  {/* Toolbar: Class Heading + Auto-Fill & Date Sort */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <h4 className="text-sm sm:text-base font-bold text-slate-900">
+                        {formatClassLabel(selectedTimetableClass, lang)} — {lang === "ml" ? "പരീക്ഷാ വിഷയങ്ങൾ" : "Exam Subjects"}
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {lang === "ml"
+                          ? "ഓരോ ദിവസത്തെയും തീയതിയും വിഷയവും താഴെ ക്രമീകരിക്കാം"
+                          : "Set exam dates and subjects for each day below"}
                       </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           const syllabus = getSubjectsForClass(selectedTimetableClass);
-                          const mappedList = syllabus.map((sub, idx) => ({
-                            dayNum: idx + 1,
-                            dateStr: `Day ${idx + 1}`,
-                            subject: sub.nameMl
-                          }));
+                          if (!syllabus || syllabus.length === 0) {
+                            showToast(lang === "ml" ? "ഈ ക്ലാസ്സിലേക്ക് സിലബസ് വിഷയങ്ങൾ ലഭ്യമല്ല." : "No syllabus found for this class.", "warning");
+                            return;
+                          }
+                          const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                          const mappedList = syllabus.map((sub, idx) => {
+                            const existingDay = currentTTList[idx];
+                            return {
+                              dayNum: idx + 1,
+                              dateStr: existingDay?.dateStr || `Day ${idx + 1}`,
+                              subject: sub.nameMl
+                            };
+                          });
                           const updated = { ...classTimetableMap, [selectedTimetableClass]: mappedList };
                           setClassTimetableMap(updated);
                           localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                          showToast(
+                            lang === "ml"
+                              ? `✨ ${formatClassLabel(selectedTimetableClass, lang)}-ലേക്ക് ${syllabus.length} വിഷയങ്ങൾ ചേർത്തു!`
+                              : `✨ Auto-filled ${syllabus.length} syllabus subjects for ${selectedTimetableClass}!`,
+                            "success"
+                          );
                         }}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl transition cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+                        className="min-h-[40px] px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <Sparkles className="w-4 h-4" />
-                        <span>{lang === "ml" ? "✨ സിലബസ് വിഷയങ്ങൾ സ്വയം നിറയ്ക്കുക" : "✨ Auto-Fill Syllabus Subjects"}</span>
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate">{lang === "ml" ? "ഓട്ടോ-ഫിൽ" : "Auto-Fill"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const list = [...getTimetableForClass(selectedTimetableClass)];
+                          list.sort((a, b) => {
+                            const dateA = toDateInputValue(a.dateStr);
+                            const dateB = toDateInputValue(b.dateStr);
+                            if (dateA && dateB) return dateA.localeCompare(dateB);
+                            if (dateA) return -1;
+                            if (dateB) return 1;
+                            return a.dayNum - b.dayNum;
+                          });
+                          const reIndexed = list.map((item, i) => ({ ...item, dayNum: i + 1 }));
+                          const updated = { ...classTimetableMap, [selectedTimetableClass]: reIndexed };
+                          setClassTimetableMap(updated);
+                          localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                          showToast(
+                            lang === "ml" ? `⚡ തീയതി ക്രമത്തിൽ സോർട്ട് ചെയ്തു!` : `⚡ Sorted ${selectedTimetableClass} by date!`,
+                            "success"
+                          );
+                        }}
+                        className="min-h-[40px] px-3 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span className="truncate">{lang === "ml" ? "തീയതി ക്രമം" : "Sort Date"}</span>
                       </button>
                     </div>
-                  ) : (
-                    getTimetableForClass(selectedTimetableClass).map((tt, idx, arr) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs hover:border-emerald-300 transition">
-                        <div className="col-span-2 text-xs font-black text-slate-800 font-mono">
-                          <span>{lang === "ml" ? `ദിവസം ${tt.dayNum}` : `Day ${tt.dayNum}`}</span>
-                        </div>
+                  </div>
 
-                        {/* Date Picker Column */}
-                        <div className="col-span-4 space-y-1">
-                          <input
-                            type="date"
-                            value={toDateInputValue(tt.dateStr)}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              const newDate = val ? formatDateWithDay(val) : `Day ${tt.dayNum}`;
-                              const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                              currentTTList[idx] = { ...currentTTList[idx], dateStr: newDate };
-                              const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
-                              setClassTimetableMap(updated);
-                              localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                            }}
-                            className="w-full text-xs p-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold text-slate-800 shadow-2xs focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                          />
-                          <div className="text-[10px] text-emerald-800 font-bold font-mono px-0.5 truncate">
-                            {tt.dateStr ? formatDateWithDay(tt.dateStr) : "-"}
-                          </div>
-                        </div>
+                  {/* ULTRA-COMPACT EXAM DAY ROWS (2-LINE MOBILE / 1-LINE DESKTOP) */}
+                  <div className="space-y-1.5">
+                    {getTimetableForClass(selectedTimetableClass).length === 0 ? (
+                      <div className="p-5 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-center space-y-3">
+                        <p className="text-xs text-slate-600 font-semibold">
+                          {lang === "ml"
+                            ? `${formatClassLabel(selectedTimetableClass, lang)}-ലേക്ക് വിഷയങ്ങളൊന്നും ചേർത്തിട്ടില്ല.`
+                            : `No exam subjects added for ${selectedTimetableClass} yet.`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const syllabus = getSubjectsForClass(selectedTimetableClass);
+                            const mappedList = syllabus.map((sub, idx) => ({
+                              dayNum: idx + 1,
+                              dateStr: `Day ${idx + 1}`,
+                              subject: sub.nameMl
+                            }));
+                            const updated = { ...classTimetableMap, [selectedTimetableClass]: mappedList };
+                            setClassTimetableMap(updated);
+                            localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                          }}
+                          className="min-h-[40px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span>{lang === "ml" ? "സിലബസ് വിഷയങ്ങൾ ഓട്ടോ-ഫിൽ ചെയ്യുക" : "Auto-Fill Syllabus Subjects"}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      getTimetableForClass(selectedTimetableClass).map((tt, idx, arr) => (
+                        <div
+                          key={idx}
+                          className="bg-slate-50/70 hover:bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200 hover:border-emerald-300 transition space-y-1.5"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
+                            {/* Line 1 on mobile: Day Badge + Date Input + Compact Up/Down/Delete */}
+                            <div className="flex items-center gap-1.5 sm:w-auto shrink-0">
+                              <span className="h-9 min-w-[34px] px-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0">
+                                D{tt.dayNum}
+                              </span>
 
-                        {/* Subject Selection Column */}
-                        <div className="col-span-4 space-y-1">
-                          <div className="flex items-center gap-1">
-                            {(() => {
-                              const { defaultSubjects, customSubjects, allSubjects } = getSeparatedSubjectsForClass(selectedTimetableClass);
-                              const hasOptionMatch = allSubjects.some(
-                                sub => tt.subject === sub.nameMl || tt.subject === `${sub.nameMl} (${sub.nameEn})`
-                              );
-                              const isCustom = !!editingCustomSubjectIdx[idx];
-                              return (
-                                <>
-                                  <select
-                                    value={isCustom ? "__custom__" : (tt.subject || "")}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      if (val === "__custom__") {
-                                        setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: true }));
-                                      } else {
-                                        setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: false }));
-                                        const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                                        currentTTList[idx] = { ...currentTTList[idx], subject: val };
-                                        const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
-                                        setClassTimetableMap(updated);
-                                        localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                                      }
-                                    }}
-                                    className="w-full text-xs p-1.5 border border-slate-300 rounded-lg bg-white font-bold text-slate-900 shadow-2xs focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                                  >
-                                    <option value="">{lang === "ml" ? `-- ${selectedTimetableClass} വിഷയം തിരഞ്ഞെടുക്കുക --` : `-- Select ${selectedTimetableClass} Subject --`}</option>
-                                    {!hasOptionMatch && tt.subject && (
-                                      <option value={tt.subject}>{tt.subject}</option>
-                                    )}
-                                    {defaultSubjects.length > 0 && (
-                                      <optgroup label={lang === "ml" ? "⭐ ഔദ്യോഗിക സിലബസ് (Official Board Syllabus)" : "⭐ Official Board Syllabus"}>
-                                        {defaultSubjects.map((sub) => (
-                                          <option key={sub.id} value={sub.nameMl}>
-                                            {sub.nameMl} ({sub.nameEn})
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    )}
-                                    {customSubjects.length > 0 && (
-                                      <optgroup label={lang === "ml" ? "✏️ കസ്റ്റം വിഷയങ്ങൾ (Custom Added Subjects)" : "✏️ Custom Added Subjects"}>
-                                        {customSubjects.map((sub) => (
-                                          <option key={sub.id} value={sub.nameMl}>
-                                            {sub.nameMl} ({sub.nameEn})
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    )}
-                                    <option value="__custom__">✏️ {lang === "ml" ? "+ മറ്റൊരു വിഷയം ടൈപ്പ് ചെയ്യുക (Custom)..." : "+ Type Custom Subject..."}</option>
-                                  </select>
+                              <input
+                                type="date"
+                                aria-label={lang === "ml" ? "പരീക്ഷാ തീയതി" : "Exam Date"}
+                                value={toDateInputValue(tt.dateStr)}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const newDate = val ? formatDateWithDay(val) : `Day ${tt.dayNum}`;
+                                  const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                                  currentTTList[idx] = { ...currentTTList[idx], dateStr: newDate };
+                                  const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                  setClassTimetableMap(updated);
+                                  localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                }}
+                                className="flex-1 sm:w-36 h-9 text-xs px-2 border border-slate-300 rounded-lg bg-white font-mono font-semibold text-slate-900 focus:border-emerald-500 outline-none cursor-pointer min-w-0"
+                              />
 
-                                  <button
-                                    type="button"
-                                    title={lang === "ml" ? "സ്വന്തമായി ടൈപ്പ് ചെയ്യുക" : "Type custom subject"}
-                                    onClick={() => setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: !prev[idx] }))}
-                                    className={`p-1.5 rounded-lg border transition text-xs shrink-0 cursor-pointer ${
-                                      isCustom
-                                        ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                                        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
-                                    }`}
-                                  >
-                                    ✏️
-                                  </button>
-                                </>
-                              );
-                            })()}
+                              {/* Mobile-only compact reorder/delete right next to date */}
+                              <div className="flex items-center gap-1 shrink-0 sm:hidden">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
+                                    if (idx <= 0) return;
+                                    const prevSubj = currentTTList[idx - 1].subject;
+                                    const currSubj = currentTTList[idx].subject;
+                                    currentTTList[idx - 1].subject = currSubj;
+                                    currentTTList[idx].subject = prevSubj;
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "മുകളിലേക്ക്" : "Move Up"}
+                                  className="h-9 w-8 bg-white hover:bg-emerald-50 text-slate-600 rounded-lg border border-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === arr.length - 1}
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
+                                    if (idx >= currentTTList.length - 1) return;
+                                    const nextSubj = currentTTList[idx + 1].subject;
+                                    const currSubj = currentTTList[idx].subject;
+                                    currentTTList[idx + 1].subject = currSubj;
+                                    currentTTList[idx].subject = nextSubj;
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "താഴേക്ക്" : "Move Down"}
+                                  className="h-9 w-8 bg-white hover:bg-emerald-50 text-slate-600 rounded-lg border border-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                                    const slotDates = currentTTList.map(item => item.dateStr);
+                                    currentTTList.splice(idx, 1);
+                                    const reindexed = currentTTList.map((item, i) => ({
+                                      ...item,
+                                      dayNum: i + 1,
+                                      dateStr: slotDates[i] || item.dateStr
+                                    }));
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: reindexed };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "ഒഴിവാക്കുക" : "Delete"}
+                                  className="h-9 w-8 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Line 2 on mobile (inline on desktop): Subject Select + Custom Edit + Desktop Reorder/Delete */}
+                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                              {(() => {
+                                const isEditing = !!editingCustomSubjectIdx[idx];
+                                return (
+                                  <>
+                                    {isEditing ? (
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        aria-label={lang === "ml" ? "വിഷയം" : "Subject"}
+                                        value={tt.subject || ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                                          currentTTList[idx] = { ...currentTTList[idx], subject: val };
+                                          const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                          setClassTimetableMap(updated);
+                                          localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: false }));
+                                          }
+                                        }}
+                                        placeholder={lang === "ml" ? "വിഷയത്തിന്റെ പേര്..." : "Subject name..."}
+                                        className="flex-1 min-w-0 h-9 text-xs px-2.5 border border-emerald-500 rounded-lg bg-white font-bold text-slate-900 outline-none"
+                                      />
+                                    ) : (
+                                      <div
+                                        onClick={() => setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: true }))}
+                                        className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-white border border-slate-200 flex items-center text-xs font-bold text-slate-900 truncate cursor-pointer hover:border-emerald-300 transition"
+                                        title={tt.subject || (lang === "ml" ? "തിരുത്താൻ ടാപ്പ് ചെയ്യുക" : "Tap to edit")}
+                                      >
+                                        <span className="truncate">
+                                          {tt.subject || (lang === "ml" ? "വിഷയം ചേർക്കുക..." : "Add subject name...")}
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      title={isEditing ? (lang === "ml" ? "പൂർത്തിയാക്കുക" : "Done") : (lang === "ml" ? "പേര് തിരുത്തുക" : "Edit subject name")}
+                                      onClick={() => setEditingCustomSubjectIdx(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                                      className={`h-9 w-9 rounded-lg border flex items-center justify-center transition shrink-0 cursor-pointer ${
+                                        isEditing
+                                          ? "bg-emerald-600 text-white border-emerald-600"
+                                          : "bg-white text-slate-600 border-slate-300 hover:bg-slate-100"
+                                      }`}
+                                    >
+                                      {isEditing ? <Check className="w-3.5 h-3.5" /> : <Edit className="w-3.5 h-3.5" />}
+                                    </button>
+                                  </>
+                                );
+                              })()}
+
+                              {/* Desktop-only reorder/delete */}
+                              <div className="hidden sm:flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
+                                    if (idx <= 0) return;
+                                    const prevSubj = currentTTList[idx - 1].subject;
+                                    const currSubj = currentTTList[idx].subject;
+                                    currentTTList[idx - 1].subject = currSubj;
+                                    currentTTList[idx].subject = prevSubj;
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "മുകളിലേക്ക്" : "Move Up"}
+                                  className="h-9 w-8 bg-white hover:bg-emerald-50 text-slate-600 rounded-lg border border-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === arr.length - 1}
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
+                                    if (idx >= currentTTList.length - 1) return;
+                                    const nextSubj = currentTTList[idx + 1].subject;
+                                    const currSubj = currentTTList[idx].subject;
+                                    currentTTList[idx + 1].subject = currSubj;
+                                    currentTTList[idx].subject = nextSubj;
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "താഴേക്ക്" : "Move Down"}
+                                  className="h-9 w-8 bg-white hover:bg-emerald-50 text-slate-600 rounded-lg border border-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                                    const slotDates = currentTTList.map(item => item.dateStr);
+                                    currentTTList.splice(idx, 1);
+                                    const reindexed = currentTTList.map((item, i) => ({
+                                      ...item,
+                                      dayNum: i + 1,
+                                      dateStr: slotDates[i] || item.dateStr
+                                    }));
+                                    const updated = { ...classTimetableMap, [selectedTimetableClass]: reindexed };
+                                    setClassTimetableMap(updated);
+                                    localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                                  }}
+                                  title={lang === "ml" ? "ഒഴിവാക്കുക" : "Delete"}
+                                  className="h-9 w-8 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
                           </div>
 
                           {editingCustomSubjectIdx[idx] && (
@@ -18668,325 +15307,231 @@ _Principal / Headmaster, ${madrasaName}_`;
                                 setClassTimetableMap(updated);
                                 localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
                               }}
-                              className="w-full text-xs p-1.5 border border-emerald-500 rounded-lg bg-emerald-50/50 font-bold text-slate-900 shadow-2xs focus:ring-1 focus:ring-emerald-500 animate-in fade-in"
+                              className="w-full h-9 text-xs px-3 border-2 border-emerald-500 rounded-lg bg-emerald-50/40 font-bold text-slate-900 outline-none animate-in fade-in"
                             />
                           )}
                         </div>
+                      ))
+                    )}
+                  </div>
 
-                        {/* Actions (Move Up, Move Down, Delete) */}
-                        <div className="col-span-2 flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => {
-                              const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
-                              if (idx <= 0) return;
-                              const prevSubj = currentTTList[idx - 1].subject;
-                              const currSubj = currentTTList[idx].subject;
-                              currentTTList[idx - 1].subject = currSubj;
-                              currentTTList[idx].subject = prevSubj;
-                              const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
-                              setClassTimetableMap(updated);
-                              localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                            }}
-                            title={lang === "ml" ? "മുകളിലേക്ക് നീക്കുക" : "Move Up"}
-                            className="p-1.5 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-800 rounded-lg border border-slate-200 transition cursor-pointer disabled:opacity-30 disabled:pointer-events-none"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={idx === arr.length - 1}
-                            onClick={() => {
-                              const currentTTList = [...getTimetableForClass(selectedTimetableClass)].map(item => ({ ...item }));
-                              if (idx >= currentTTList.length - 1) return;
-                              const nextSubj = currentTTList[idx + 1].subject;
-                              const currSubj = currentTTList[idx].subject;
-                              currentTTList[idx + 1].subject = currSubj;
-                              currentTTList[idx].subject = nextSubj;
-                              const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
-                              setClassTimetableMap(updated);
-                              localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                            }}
-                            title={lang === "ml" ? "താഴേക്ക് നീക്കുക" : "Move Down"}
-                            className="p-1.5 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-800 rounded-lg border border-slate-200 transition cursor-pointer disabled:opacity-30 disabled:pointer-events-none"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                              const slotDates = currentTTList.map(item => item.dateStr);
-                              currentTTList.splice(idx, 1);
-                              const reindexed = currentTTList.map((item, i) => ({
-                                ...item,
-                                dayNum: i + 1,
-                                dateStr: slotDates[i] || item.dateStr
-                              }));
-                              const updated = { ...classTimetableMap, [selectedTimetableClass]: reindexed };
-                              setClassTimetableMap(updated);
-                              localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                            }}
-                            title={lang === "ml" ? "ഈ ദിവസം ഒഴിവാക്കുക" : "Delete Day Row"}
-                            className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 border border-rose-200 rounded-lg transition cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                {/* Add Subject Row & Quick Syllabus Chips */}
-                <div className="pt-2 space-y-2.5">
-                  <div className="flex justify-between items-center flex-wrap gap-2">
+                  {/* Add Subject Row & Quick Syllabus Chips */}
+                  <div className="pt-1 space-y-3">
                     <button
                       type="button"
                       onClick={() => {
                         setShowAddSubjectDropdown(prev => !prev);
                       }}
-                      className="text-xs bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white border border-emerald-700 font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                      className="w-full sm:w-auto min-h-[44px] px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 text-emerald-600" />
                       <span>
                         {lang === "ml"
-                          ? `+ വിഷയം / പരീക്ഷാ ദിവസം ചേർക്കുക (${getTimetableForClass(selectedTimetableClass).length}/12)`
-                          : `+ Add Subject / Exam Day (${getTimetableForClass(selectedTimetableClass).length}/12)`}
+                          ? `വിഷയം / ദിവസം ചേർക്കുക (${getTimetableForClass(selectedTimetableClass).length}/12)`
+                          : `Add Subject / Exam Day (${getTimetableForClass(selectedTimetableClass).length}/12)`}
                       </span>
                     </button>
 
-                    <span className="text-[10px] font-mono text-slate-400">
-                      💡 Super Admin Centralized Timetable Source
-                    </span>
-                  </div>
-
-                  {/* Inline Subject Selector Form / Dropdown Panel */}
-                  {showAddSubjectDropdown && (
-                    <div className="bg-emerald-50 p-3.5 rounded-2xl border-2 border-emerald-300 shadow-md space-y-3 animate-in fade-in duration-150">
-                      <div className="flex items-center justify-between">
-                        <label className="text-xs font-black text-emerald-950 flex items-center gap-1.5">
-                          <span>📚</span>
-                          <span>{lang === "ml" ? "ചേർക്കേണ്ട വിഷയം തിരഞ്ഞെടുക്കുക:" : "Select Subject to Add:"}</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setShowAddSubjectDropdown(false)}
-                          className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="space-y-2">
-                        <select
-                          value={selectedNewSubjectName}
-                          onChange={(e) => setSelectedNewSubjectName(e.target.value)}
-                          className="w-full text-xs p-2.5 border border-emerald-400 rounded-xl bg-white font-bold text-slate-800 shadow-2xs focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                        >
-                          <option value="">{lang === "ml" ? "-- വിഷയം തിരഞ്ഞെടുക്കുക (Select Subject) --" : "-- Choose Subject --"}</option>
-                          {(() => {
-                            const { defaultSubjects, customSubjects } = getSeparatedSubjectsForClass(selectedTimetableClass);
-                            return (
-                              <>
-                                {defaultSubjects.length > 0 && (
-                                  <optgroup label={lang === "ml" ? `⭐ ഔദ്യോഗിക സിലബസ് (${selectedTimetableClass})` : `⭐ Official Syllabus (${selectedTimetableClass})`}>
-                                    {defaultSubjects.map((sub) => (
-                                      <option key={sub.id} value={sub.nameMl}>
-                                        {sub.nameMl} ({sub.nameEn})
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                                {customSubjects.length > 0 && (
-                                  <optgroup label={lang === "ml" ? `✏️ കസ്റ്റം വിഷയങ്ങൾ (${selectedTimetableClass} Custom)` : `✏️ Custom Subjects (${selectedTimetableClass})`}>
-                                    {customSubjects.map((sub) => (
-                                      <option key={sub.id} value={sub.nameMl}>
-                                        {sub.nameMl} ({sub.nameEn})
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                              </>
-                            );
-                          })()}
-                          <optgroup label={lang === "ml" ? "📖 മറ്റ് പൊതുവിഷയങ്ങൾ (Common Subjects)" : "📖 Common Subjects"}>
-                            <option value="ഖുർആൻ">ഖുർആൻ (Quran)</option>
-                            <option value="ഫിഖ്ഹ്">ഫിഖ്ഹ് (Fiqh)</option>
-                            <option value="അഖീദ">അഖീദ (Aqeedah)</option>
-                            <option value="താരീഖ്">താരീഖ് (Thareeq)</option>
-                            <option value="തസ്‌കിയത്ത്">തസ്‌കിയത്ത് (Thaskiya)</option>
-                            <option value="അഖ്‌ലാഖ്">അഖ്‌ലാഖ് (Akhlaq)</option>
-                            <option value="ലിസാനുൽ ഖുർആൻ">ലിസാനുൽ ഖുർആൻ (Lisanul Quran)</option>
-                            <option value="തജ്‌വീദ്">തജ്‌വീദ് (Tajweed)</option>
-                            <option value="സ്പെഷ്യൽ പരീക്ഷ">സ്പെഷ്യൽ പരീക്ഷ (Special Exam)</option>
-                          </optgroup>
-                          <optgroup label={lang === "ml" ? "✍️ മറ്റ് പേര്" : "✍️ Custom Name"}>
-                            <option value="__custom__">{lang === "ml" ? "✏️ സ്വന്തമായി പേര് ടൈപ്പ് ചെയ്യുക..." : "✏️ Custom Subject Name..."}</option>
-                          </optgroup>
-                        </select>
-
-                        {selectedNewSubjectName === "__custom__" && (
-                          <input
-                            type="text"
-                            value={customNewSubjectName}
-                            placeholder={lang === "ml" ? "വിഷയത്തിന്റെ പേര് ടൈപ്പ് ചെയ്യുക..." : "Type custom subject name..."}
-                            onChange={(e) => setCustomNewSubjectName(e.target.value)}
-                            className="w-full text-xs p-2 border border-emerald-400 rounded-xl bg-white font-bold text-slate-900 shadow-2xs focus:ring-2 focus:ring-emerald-500 animate-in fade-in"
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex justify-end gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowAddSubjectDropdown(false)}
-                          className="px-3 py-1.5 bg-white text-slate-600 border border-slate-300 rounded-xl text-xs font-bold hover:bg-slate-100 transition cursor-pointer"
-                        >
-                          {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!selectedNewSubjectName || (selectedNewSubjectName === "__custom__" && !customNewSubjectName.trim())}
-                          onClick={() => {
-                            const chosen = selectedNewSubjectName === "__custom__" ? customNewSubjectName.trim() : selectedNewSubjectName;
-                            if (!chosen) return;
-                            const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                            const nextDay = currentTTList.length + 1;
-                            let nextDate = "18-07-2026 (Sat)";
-                            if (currentTTList.length > 0 && currentTTList[currentTTList.length - 1].dateStr) {
-                              const lastIso = toDateInputValue(currentTTList[currentTTList.length - 1].dateStr);
-                              if (lastIso) {
-                                const d = new Date(lastIso);
-                                d.setDate(d.getDate() + 1);
-                                if (d.getDay() === 5) {
-                                  d.setDate(d.getDate() + 1);
-                                }
-                                nextDate = formatDateWithDay(d.toISOString().split("T")[0]);
-                              }
-                            }
-                            const updatedList = [...currentTTList, { dayNum: nextDay, dateStr: nextDate, subject: chosen }];
-                            const updated = { ...classTimetableMap, [selectedTimetableClass]: updatedList };
-                            setClassTimetableMap(updated);
-                            try {
-                              localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                            } catch (e) {}
-                            showToast(
-                              lang === "ml"
-                                ? `✨ ${selectedTimetableClass}-ലേക്ക് "${chosen}" എന്ന വിഷയം വിജയകരമായി ചേർത്തു!`
-                                : `✨ Added "${chosen}" to ${selectedTimetableClass} schedule!`,
-                              "success"
-                            );
-                            setShowAddSubjectDropdown(false);
-                            setSelectedNewSubjectName("");
-                            setCustomNewSubjectName("");
-                          }}
-                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>{lang === "ml" ? "ഈ വിഷയം ചേർക്കുക" : "Add Selected Subject"}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick Directory Chips for Selected Class */}
-                  {(() => {
-                    const { defaultSubjects, customSubjects } = getSeparatedSubjectsForClass(selectedTimetableClass);
-                    const handleAddQuickChip = (subj: SubjectItem) => {
+                    {/* Clean One-Tap & Direct Subject Add Form (No Redundant Dropdown) */}
+                    {showAddSubjectDropdown && (() => {
                       const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
-                      if (currentTTList.length > 0 && (!currentTTList[currentTTList.length - 1].subject || currentTTList[currentTTList.length - 1].subject.startsWith("Subject "))) {
-                        currentTTList[currentTTList.length - 1].subject = subj.nameMl;
-                      } else {
+                      const existingNames = new Set(currentTTList.map(item => (item.subject || "").trim().toLowerCase()));
+                      const { defaultSubjects, customSubjects } = getSeparatedSubjectsForClass(selectedTimetableClass);
+                      const quickSuggestions = [...defaultSubjects, ...customSubjects]
+                        .map(s => s.nameMl)
+                        .filter((name, i, arr) => name && arr.indexOf(name) === i && !existingNames.has(name.trim().toLowerCase()));
+
+                      const appendSubjectToTimetable = (subjectName: string) => {
+                        const chosen = subjectName.trim();
+                        if (!chosen) return;
                         const nextDay = currentTTList.length + 1;
-                        let nextDate = "18-07-2026 (Sat)";
+                        let nextDate = formatDateWithDay(new Date().toISOString().split("T")[0]);
                         if (currentTTList.length > 0 && currentTTList[currentTTList.length - 1].dateStr) {
                           const lastIso = toDateInputValue(currentTTList[currentTTList.length - 1].dateStr);
                           if (lastIso) {
                             const d = new Date(lastIso);
                             d.setDate(d.getDate() + 1);
-                            if (d.getDay() === 5) {
-                              d.setDate(d.getDate() + 1);
-                            }
+                            if (d.getDay() === 5) d.setDate(d.getDate() + 1);
                             nextDate = formatDateWithDay(d.toISOString().split("T")[0]);
                           }
                         }
-                        currentTTList.push({ dayNum: nextDay, dateStr: nextDate, subject: subj.nameMl });
-                      }
-                      const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
-                      setClassTimetableMap(updated);
-                      try {
-                        localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
-                      } catch (e) {}
-                      showToast(
-                        lang === "ml"
-                          ? `✨ "${subj.nameMl}" വിഷയം ചേർത്തു!`
-                          : `✨ Added "${subj.nameMl}"!`,
-                        "success"
+                        const updatedList = [...currentTTList, { dayNum: nextDay, dateStr: nextDate, subject: chosen }];
+                        const updated = { ...classTimetableMap, [selectedTimetableClass]: updatedList };
+                        setClassTimetableMap(updated);
+                        try {
+                          localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                        } catch (e) {}
+                        showToast(
+                          lang === "ml"
+                            ? `"${chosen}" വിജയകരമായി ചേർത്തു!`
+                            : `Added "${chosen}" to ${selectedTimetableClass} schedule!`,
+                          "success"
+                        );
+                        setCustomNewSubjectName("");
+                      };
+
+                      return (
+                        <div className="bg-slate-50 p-3.5 rounded-2xl border border-emerald-200 space-y-3 animate-in fade-in duration-150">
+                          <div className="flex items-center justify-between">
+                            <label className="text-xs font-bold text-slate-900">
+                              {lang === "ml" ? "പുതിയ വിഷയം ചേർക്കുക" : "Add Subject"}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setShowAddSubjectDropdown(false)}
+                              className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-lg cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          {/* Direct Type & Add Input */}
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={customNewSubjectName}
+                              placeholder={lang === "ml" ? "വിഷയത്തിന്റെ പേര് ടൈപ്പ് ചെയ്യുക..." : "Type subject name..."}
+                              onChange={(e) => setCustomNewSubjectName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && customNewSubjectName.trim()) {
+                                  e.preventDefault();
+                                  appendSubjectToTimetable(customNewSubjectName);
+                                }
+                              }}
+                              className="flex-1 min-w-0 min-h-[42px] text-xs sm:text-sm px-3 border border-slate-300 focus:border-emerald-500 rounded-xl bg-white font-bold text-slate-900 outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={!customNewSubjectName.trim()}
+                              onClick={() => appendSubjectToTimetable(customNewSubjectName)}
+                              className="min-h-[42px] px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>{lang === "ml" ? "ചേർക്കുക" : "Add"}</span>
+                            </button>
+                          </div>
+
+                          {/* One-Tap Quick Syllabus Suggestions */}
+                          {quickSuggestions.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-slate-500">
+                                {lang === "ml" ? "ഒറ്റ ടാപ്പിൽ ചേർക്കാവുന്ന സിലബസ് വിഷയങ്ങൾ:" : "Quick-add syllabus subjects:"}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {quickSuggestions.map((subName) => (
+                                  <button
+                                    key={subName}
+                                    type="button"
+                                    onClick={() => appendSubjectToTimetable(subName)}
+                                    className="min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-xs font-bold text-slate-800 flex items-center gap-1 cursor-pointer transition"
+                                  >
+                                    <Plus className="w-3 h-3 text-emerald-600 shrink-0" />
+                                    <span>{subName}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       );
-                    };
+                    })()}
 
-                    if (defaultSubjects.length === 0 && customSubjects.length === 0) return null;
+                    {/* Quick Directory Chips for Selected Class */}
+                    {(() => {
+                      const { defaultSubjects, customSubjects } = getSeparatedSubjectsForClass(selectedTimetableClass);
+                      const handleAddQuickChip = (subj: SubjectItem) => {
+                        const currentTTList = [...getTimetableForClass(selectedTimetableClass)];
+                        if (currentTTList.length > 0 && (!currentTTList[currentTTList.length - 1].subject || currentTTList[currentTTList.length - 1].subject.startsWith("Subject "))) {
+                          currentTTList[currentTTList.length - 1].subject = subj.nameMl;
+                        } else {
+                          const nextDay = currentTTList.length + 1;
+                          let nextDate = "18-07-2026 (Sat)";
+                          if (currentTTList.length > 0 && currentTTList[currentTTList.length - 1].dateStr) {
+                            const lastIso = toDateInputValue(currentTTList[currentTTList.length - 1].dateStr);
+                            if (lastIso) {
+                              const d = new Date(lastIso);
+                              d.setDate(d.getDate() + 1);
+                              if (d.getDay() === 5) {
+                                d.setDate(d.getDate() + 1);
+                              }
+                              nextDate = formatDateWithDay(d.toISOString().split("T")[0]);
+                            }
+                          }
+                          currentTTList.push({ dayNum: nextDay, dateStr: nextDate, subject: subj.nameMl });
+                        }
+                        const updated = { ...classTimetableMap, [selectedTimetableClass]: currentTTList };
+                        setClassTimetableMap(updated);
+                        try {
+                          localStorage.setItem("madrasa_exam_timetable", JSON.stringify(updated));
+                        } catch (e) {}
+                        showToast(
+                          lang === "ml"
+                            ? `✨ "${subj.nameMl}" വിഷയം ചേർത്തു!`
+                            : `✨ Added "${subj.nameMl}"!`,
+                          "success"
+                        );
+                      };
 
-                    return (
-                      <div className="bg-emerald-50/60 p-2.5 rounded-xl border border-emerald-200/70 space-y-2">
-                        {defaultSubjects.length > 0 && (
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-bold text-emerald-900 flex items-center gap-1">
-                              <span>⭐</span>
-                              <span>{lang === "ml" ? `${selectedTimetableClass}-ന് ബാധകമായ ഔദ്യോഗിക സിലബസ്:` : `Official Syllabus for ${selectedTimetableClass}:`}</span>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {defaultSubjects.map((subj) => (
-                                <button
-                                  key={subj.id}
-                                  type="button"
-                                  onClick={() => handleAddQuickChip(subj)}
-                                  className="px-2 py-1 bg-white hover:bg-emerald-100 text-emerald-900 text-2xs font-bold rounded-lg border border-emerald-300 transition cursor-pointer flex items-center gap-1 shadow-2xs"
-                                >
-                                  <span>+ {subj.nameMl}</span>
-                                  <span className="text-[9px] text-emerald-600 font-sans">({subj.nameEn})</span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                      if (defaultSubjects.length === 0 && customSubjects.length === 0) return null;
 
-                        {customSubjects.length > 0 && (
-                          <div className="space-y-1 pt-1.5 border-t border-emerald-200/60">
-                            <div className="text-[10px] font-bold text-purple-900 flex items-center gap-1">
-                              <span>✏️</span>
-                              <span>{lang === "ml" ? `${selectedTimetableClass}-ലേക്ക് ചേർത്ത കസ്റ്റം വിഷയങ്ങൾ:` : `Custom Subjects for ${selectedTimetableClass}:`}</span>
+                      return (
+                        <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2.5">
+                          {defaultSubjects.length > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-bold text-slate-600">
+                                {lang === "ml" ? "വേഗത്തിൽ ചേർക്കാവുന്ന വിഷയങ്ങൾ (ടാപ്പ് ചെയ്യുക):" : "Quick Add Syllabus Subjects:"}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {defaultSubjects.map((subj) => (
+                                  <button
+                                    key={subj.id}
+                                    type="button"
+                                    onClick={() => handleAddQuickChip(subj)}
+                                    className="min-h-[36px] px-3 bg-white hover:bg-emerald-50 text-slate-800 hover:text-emerald-800 text-xs font-semibold rounded-xl border border-slate-200 hover:border-emerald-300 transition cursor-pointer flex items-center gap-1"
+                                  >
+                                    <Plus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                    <span>{subj.nameMl}</span>
+                                  </button>
+                                ))}
+                              </div>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {customSubjects.map((subj) => (
-                                <button
-                                  key={subj.id}
-                                  type="button"
-                                  onClick={() => handleAddQuickChip(subj)}
-                                  className="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-900 text-2xs font-bold rounded-lg border border-purple-300 transition cursor-pointer flex items-center gap-1 shadow-2xs"
-                                >
-                                  <span>+ {subj.nameMl}</span>
-                                  <span className="text-[9px] text-purple-600 font-sans">({subj.nameEn})</span>
-                                  <span className="text-[9px] bg-purple-200 text-purple-900 px-1 py-0.2 rounded font-mono">Custom</span>
-                                </button>
-                              ))}
+                          )}
+
+                          {customSubjects.length > 0 && (
+                            <div className="space-y-1.5 pt-2 border-t border-slate-200">
+                              <div className="text-[11px] font-bold text-slate-600">
+                                {lang === "ml" ? "കസ്റ്റം വിഷയങ്ങൾ:" : "Custom Subjects:"}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {customSubjects.map((subj) => (
+                                  <button
+                                    key={subj.id}
+                                    type="button"
+                                    onClick={() => handleAddQuickChip(subj)}
+                                    className="min-h-[36px] px-3 bg-white hover:bg-indigo-50 text-indigo-800 text-xs font-semibold rounded-xl border border-indigo-200 transition cursor-pointer flex items-center gap-1"
+                                  >
+                                    <Plus className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                    <span>{subj.nameMl}</span>
+                                  </button>
+                                ))}
+                              </div>
                             </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
+                  </>
+                )}
               </div>
 
-              {/* MODAL FOOTER */}
-              <div className="flex justify-between items-center border-t border-slate-100 pt-3.5">
-                <span className="text-2xs text-slate-500 font-medium">
-                  {lang === "ml" ? "💡 മാറ്റങ്ങൾ ക്ലൗഡിലേക്കും ലോക്കൽ സ്റ്റോറേജിലേക്കും സേവ് ചെയ്യപ്പെടും" : "💡 Changes auto-persist to LocalStorage & Cloud"}
+              {/* FIXED MOBILE-APP BOTTOM ACTION FOOTER */}
+              <div className="bg-white border-t border-slate-200 px-4 sm:px-6 py-3 pb-safe shrink-0 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5">
+                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                  {lang === "ml"
+                    ? "മാറ്റങ്ങൾ ഫോണിലും ക്ലൗഡിലും സുരക്ഷിതമായി സേവ് ആകും"
+                    : "Changes auto-persist to device & cloud"}
                 </span>
                 <button
                   type="button"
@@ -19006,10 +15551,10 @@ _Principal / Headmaster, ${madrasaName}_`;
                     } catch (e) {}
                     setShowTimetableModal(false);
                   }}
-                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-black transition shadow-sm cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[48px] sm:min-h-[44px] w-full sm:w-auto px-6 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white rounded-xl text-sm font-bold transition cursor-pointer flex items-center justify-center gap-2"
                 >
                   <Save className="w-4 h-4" />
-                  <span>{lang === "ml" ? "💾 സേവ് ചെയ്ത് അടയ്ക്കുക" : "💾 Save & Close"}</span>
+                  <span>{lang === "ml" ? "സേവ് ചെയ്ത് അടയ്ക്കുക" : "Save & Close"}</span>
                 </button>
               </div>
             </motion.div>
@@ -19020,28 +15565,28 @@ _Principal / Headmaster, ${madrasaName}_`;
       {/* SEATING SHUFFLE SAFETY WARNING MODAL (SAFEGUARD PRINTED STICKERS & HALL TICKETS) */}
       <AnimatePresence>
         {showShuffleWarningModal && (
-          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-2xl border-2 border-amber-400 shadow-2xl max-w-lg w-full p-6 space-y-5"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              className="bg-white rounded-t-3xl sm:rounded-3xl border border-amber-300 shadow-2xl max-w-lg w-full p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto"
             >
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
               <div className="flex items-start gap-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-600 border border-amber-300 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-6 h-6 animate-bounce" />
+                <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 border border-amber-200 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
-                      ⚠️ {lang === "ml" ? "അതീവ ശ്രദ്ധയ്ക്ക്" : "CRITICAL WARNING"}
-                    </span>
-                    <span className="text-2xs font-mono text-slate-400">
-                      {activeShift}
-                    </span>
+                  <div className="flex items-center gap-2 text-xs text-rose-700 font-bold">
+                    <span>{lang === "ml" ? "പ്രധാന ശ്രദ്ധയ്ക്ക്" : "Important Notice"}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-slate-500">{formatShiftLabel(activeShift, lang)}</span>
                   </div>
-                  <h3 className="font-display font-black text-slate-900 text-lg mt-1">
-                    {lang === "ml" ? "സീറ്റിംഗ് റീ-ഷഫിൾ ചെയ്യണോ?" : "Re-shuffle Seating Matrix?"}
+                  <h3 className="font-display font-bold text-slate-900 text-lg mt-0.5">
+                    {lang === "ml"
+                      ? "സ്ഥിര സീറ്റ് (എല്ലാ ദിവസവും ഒരേ സീറ്റ്) ക്രമീകരിക്കണോ?"
+                      : "Generate Fixed Seat (Same Seat Every Day)?"}
                   </h3>
                 </div>
               </div>
@@ -19049,27 +15594,27 @@ _Principal / Headmaster, ${madrasaName}_`;
               <div className="p-4 bg-amber-50/90 border border-amber-300/80 rounded-xl space-y-2.5 text-xs text-amber-950 leading-relaxed">
                 <p className="font-bold">
                   {lang === "ml"
-                    ? "📢 നിങ്ങൾ ഇതിനകം കുട്ടികളുടെ ഡെസ്ക് സ്റ്റിക്കറുകളോ (Desk Labels), ഹാൾ ടിക്കറ്റുകളോ പ്രിന്റ് ചെയ്ത് ബെഞ്ചുകളിൽ ഒട്ടിക്കുകയോ വിതരണം ചെയ്യുകയോ ചെയ്തിട്ടുണ്ടെങ്കിൽ:"
-                    : "📢 If you have already printed or pasted desk stickers, labels, or hall tickets:"}
+                    ? "📢 ഇതിൽ എല്ലാ പരീക്ഷാ ദിവസങ്ങളിലും കുട്ടികൾക്ക് ഒരേ ഹാളും ഒരേ ബെഞ്ചും ആയിരിക്കും. നിങ്ങൾ ഇതിനകം സ്റ്റിക്കറുകളോ ഹാൾ ടിക്കറ്റുകളോ പ്രിന്റ് ചെയ്തിട്ടുണ്ടെങ്കിൽ:"
+                    : "📢 Students keep the same hall and bench across all exam days. If you already printed desk stickers or hall tickets:"}
                 </p>
                 <div className="bg-white/80 p-3 rounded-lg border border-amber-200 space-y-1.5 text-[11px] font-medium text-slate-800">
                   <p>
                     {lang === "ml"
-                      ? "• വീണ്ടും ഷഫിൾ (Re-calculate) ചെയ്താൽ കുട്ടികളുടെ സീറ്റ് ക്രമം പൂർണ്ണമായും മാറും!"
-                      : "• Re-calculating will completely scramble seat assignments across benches!"}
+                      ? "• വീണ്ടും ക്രമീകരിച്ചാൽ കുട്ടികളുടെ സീറ്റ് സ്ഥാനങ്ങൾ പൂർണ്ണമായും മാറും."
+                      : "• Recalculating will reassign student seat positions across benches."}
                   </p>
                   <p className="text-rose-700 font-bold">
                     {lang === "ml"
-                      ? "• മുമ്പ് പ്രിന്റ് എടുത്ത എല്ലാ സ്റ്റിക്കറുകളും പഴയതായി മാറും (ഉപയോഗശൂന്യമാകും). അവ വീണ്ടും പ്രിന്റ് ചെയ്യേണ്ടി വരും!"
-                      : "• All previously printed stickers will be invalidated and must be reprinted!"}
+                      ? "• മുമ്പ് പ്രിന്റ് എടുത്ത സ്റ്റിക്കറുകൾ ഉണ്ടെങ്കിൽ അവ വീണ്ടും പ്രിന്റ് ചെയ്യേണ്ടി വരും."
+                      : "• Previously printed stickers will be outdated and must be reprinted."}
                   </p>
                 </div>
               </div>
 
-              {/* Dispersion Strategy Selector inside Modal */}
+              {/* Seating Arrangement Mode Selector inside Modal */}
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
-                  {lang === "ml" ? "സീറ്റിംഗ് വിന്യാസ രീതി (Dispersion Mode):" : "Seating Dispersion Mode:"}
+                <label className="block text-xs font-bold text-slate-700">
+                  {lang === "ml" ? "കുട്ടികളെ ഇരുത്തേണ്ട രീതി:" : "Seating Arrangement Style:"}
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <label className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition ${
@@ -19089,12 +15634,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                       className="mt-0.5 text-emerald-600 focus:ring-emerald-500"
                     />
                     <div>
-                      <div className="text-xs font-black text-slate-900 flex items-center gap-1">
-                        <span>⚡</span>
-                        <span>{lang === "ml" ? "Full Dispersion Mode" : "Full Dispersion (Max Distance)"}</span>
+                      <div className="text-xs font-bold text-slate-900">
+                        {lang === "ml" ? "ഒരേ ക്ലാസ്സുകാർ അടുത്തടുത്ത് ഇരിക്കാത്ത രീതി" : "Max Distance (Anti-Cheat)"}
                       </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
-                        {lang === "ml" ? "പരമാവധി അകലത്തിൽ ഒന്നിടവിട്ടുള്ള ക്രമീകരണം." : "Maximum physical distance between same-class students."}
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                        {lang === "ml" ? "കോപ്പിയടി തടയാൻ ഒരേ ക്ലാസ്സിലെ കുട്ടികളെ പരമാവധി അകലത്തിൽ ഇരുത്തുന്നു (ശുപാർശ ചെയ്യുന്നത്)." : "Maximum distance between same-class students."}
                       </div>
                     </div>
                   </label>
@@ -19116,12 +15660,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                       className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
                     />
                     <div>
-                      <div className="text-xs font-black text-slate-900 flex items-center gap-1">
-                        <span>📚</span>
-                        <span>{lang === "ml" ? "Standard Paired Mode" : "Standard Paired"}</span>
+                      <div className="text-xs font-bold text-slate-900">
+                        {lang === "ml" ? "സാധാരണ ക്രമത്തിലുള്ള രീതി" : "Standard Paired"}
                       </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
-                        {lang === "ml" ? "സാധാരണ രീതിയിലുള്ള സീറ്റിംഗ് വിന്യാസം." : "Standard sequential bench pairing."}
+                      <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                        {lang === "ml" ? "സാധാരണ ക്രമത്തിൽ ബെഞ്ചുകളിൽ ഇരുത്തുന്നു." : "Standard sequential bench pairing."}
                       </div>
                     </div>
                   </label>
@@ -19138,20 +15681,20 @@ _Principal / Headmaster, ${madrasaName}_`;
                 />
                 <div className="text-xs">
                   <span className="font-bold text-slate-800 block">
-                    {lang === "ml" ? "🔒 ഷഫിൾ ചെയ്ത ശേഷം സീറ്റിംഗ് സ്വയം ലോക്ക് ചെയ്യുക" : "🔒 Automatically lock seating after this shuffle"}
+                    {lang === "ml" ? "🔒 തയ്യാറാക്കിയ ശേഷം സീറ്റിംഗ് സ്വയം ലോക്ക് ചെയ്യുക" : "🔒 Automatically lock seating after generating"}
                   </span>
-                  <span className="text-[10px] text-slate-500">
-                    {lang === "ml" ? "ഭാവിയിൽ അറിയാതെ ഷഫിൾ ക്ലിക്ക് ചെയ്യുന്നത് തടയാൻ സഹായിക്കും" : "Prevents accidental re-shuffles while printing"}
+                  <span className="text-[11px] text-slate-500">
+                    {lang === "ml" ? "പ്രിന്റ് എടുക്കുമ്പോൾ അറിയാതെ സീറ്റുകൾ മാറിപ്പോകാതിരിക്കാൻ സഹായിക്കും" : "Prevents accidental re-shuffles while printing"}
                   </span>
                 </div>
               </label>
 
               {/* Action Buttons */}
-              <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2.5 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowShuffleWarningModal(false)}
-                  className="w-full sm:w-auto px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
+                  className="min-h-[44px] px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs transition cursor-pointer"
                 >
                   {lang === "ml" ? "റദ്ദാക്കുക (പഴയ ക്രമം നിലനിർത്തുക)" : "Cancel (Keep Current Seating)"}
                 </button>
@@ -19161,10 +15704,10 @@ _Principal / Headmaster, ${madrasaName}_`;
                     setShowShuffleWarningModal(false);
                     triggerAllocation(true);
                   }}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black rounded-xl text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+                  className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold rounded-2xl text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Shuffle className="w-4 h-4" />
-                  <span>{lang === "ml" ? "അതെ, പുനഃക്രമീകരിക്കുക (Confirm Re-shuffle)" : "Yes, Re-shuffle Seating"}</span>
+                  <span>{lang === "ml" ? "അതെ, സ്ഥിര സീറ്റ് ക്രമീകരിക്കുക" : "Yes, Generate Fixed Seating"}</span>
                 </button>
               </div>
             </motion.div>
@@ -19175,32 +15718,34 @@ _Principal / Headmaster, ${madrasaName}_`;
       {/* DAILY EXAM-DAY SHUFFLING MODAL */}
       <AnimatePresence>
         {showDailyShufflingModal && (
-          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              className="bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-2xl w-full p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto"
             >
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
               <div className="flex justify-between items-center border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-indigo-100 text-indigo-800 rounded-xl">
-                    <Calendar className="w-6 h-6" />
+                  <div className="w-10 h-10 bg-indigo-100 text-indigo-800 rounded-2xl flex items-center justify-center shrink-0">
+                    <Calendar className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-display font-black text-slate-900 text-lg">
-                      {lang === "ml" ? "ഡെയ്‌ലി പരീക്ഷാ ഷഫിൾ (Daily Exam-Day Shuffling)" : "Daily Exam-Day Seating Shuffling"}
+                    <h3 className="font-display font-bold text-slate-900 text-base sm:text-lg">
+                      {lang === "ml" ? "ഒരു ദിവസത്തെ മാത്രം ടൈംടേബിൾ സീറ്റിംഗ്" : "Single-Day Timetable Seating"}
                     </h3>
                     <p className="text-xs text-slate-500">
                       {lang === "ml" 
-                        ? "ഓരോ ദിവസവും പരീക്ഷയുള്ള ക്ലാസുകളിലെ കുട്ടികളെ മാത്രം തിരഞ്ഞെടുത്തു ചെറിയ ഹാളുകളിൽ ക്രമീകരിക്കുക." 
-                        : "Filter students by day's exam timetable so only active classes are seated."}
+                        ? "തിരഞ്ഞെടുത്ത ദിവസം പരീക്ഷയുള്ള ക്ലാസുകളിലെ കുട്ടികളെ മാത്രം ഹാളുകളിൽ ക്രമീകരിക്കുക." 
+                        : "Filter students by a day's exam timetable so only active classes are seated."}
                     </p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowDailyShufflingModal(false)}
-                  className="p-2 hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-lg transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-2xl transition cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -19209,8 +15754,8 @@ _Principal / Headmaster, ${madrasaName}_`;
               {/* Day Selector */}
               <div className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-2">
-                    {lang === "ml" ? "പരീക്ഷാ ദിവസം തിരഞ്ഞെടുക്കുക (Select Exam Day):" : "Select Exam Day:"}
+                  <label className="block text-xs font-bold text-slate-700 mb-2">
+                    {lang === "ml" ? "പരീക്ഷാ ദിവസം തിരഞ്ഞെടുക്കുക:" : "Select Exam Day:"}
                   </label>
                   <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
                     {[1, 2, 3, 4, 5, 6, 7].map(dNum => (
@@ -19218,13 +15763,13 @@ _Principal / Headmaster, ${madrasaName}_`;
                         key={dNum}
                         type="button"
                         onClick={() => setSelectedDailyExamDay(dNum)}
-                        className={`py-2 px-3 rounded-xl text-xs font-black transition cursor-pointer border ${
+                        className={`py-2 px-2.5 rounded-xl text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
                           selectedDailyExamDay === dNum
                             ? "bg-indigo-600 text-white border-indigo-700 shadow-sm"
                             : "bg-slate-50 text-slate-700 hover:bg-slate-100 border-slate-200"
                         }`}
                       >
-                        Day {dNum}
+                        {lang === "ml" ? `ദിവസം ${dNum}` : `Day ${dNum}`}
                       </button>
                     ))}
                   </div>
@@ -19232,8 +15777,8 @@ _Principal / Headmaster, ${madrasaName}_`;
 
                 {/* Allocation Strategy Selector */}
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-2">
-                    {lang === "ml" ? "സീറ്റിംഗ് അൽഗോരിതം തിരഞ്ഞെടുക്കുക (Allocation Method):" : "Choose Allocation Method:"}
+                  <label className="block text-xs font-bold text-slate-700 mb-2">
+                    {lang === "ml" ? "കുട്ടികളെ ഇരുത്തേണ്ട രീതി തിരഞ്ഞെടുക്കുക:" : "Choose Seating Style:"}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
@@ -19248,11 +15793,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                         className="mt-0.5 text-emerald-600"
                       />
                       <div>
-                        <div className="text-xs font-black text-slate-900">
-                          {lang === "ml" ? "⭐ ഫുൾ ഡിസ്പേർഷൻ (Full Dispersion - Max Distance)" : "⭐ Full Dispersion (Max Distance)"}
+                        <div className="text-xs font-bold text-slate-900">
+                          {lang === "ml" ? "ഒരേ ക്ലാസ്സുകാർ അടുത്തടുത്ത് ഇരിക്കാത്ത രീതി" : "Max Distance (Anti-Cheat)"}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {lang === "ml" ? "ഒരേ ക്ലാസിലെ കുട്ടികൾ അടുത്തടുത്ത് വരാത്ത രീതിയിലുള്ള ഏറ്റവും മികച്ച അൽഗോരിതം." : "Maximum separation between students of same class."}
+                          {lang === "ml" ? "ഒരേ ക്ലാസ്സിലെ കുട്ടികൾ അടുത്തടുത്ത് വരാത്ത ഏറ്റവും സുരക്ഷിതമായ രീതി." : "Maximum separation between students of same class."}
                         </div>
                       </div>
                     </label>
@@ -19269,11 +15814,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                         className="mt-0.5 text-indigo-600"
                       />
                       <div>
-                        <div className="text-xs font-black text-slate-900">
-                          {lang === "ml" ? "📌 സ്റ്റാൻഡേർഡ് സീക്വൻഷ്യൽ (Standard Sequential)" : "📌 Standard Sequential"}
+                        <div className="text-xs font-bold text-slate-900">
+                          {lang === "ml" ? "സാധാരണ ക്രമത്തിലുള്ള രീതി" : "Standard Sequential"}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {lang === "ml" ? "സാധാരണ ക്രമത്തിലുള്ള ലളിതമായ സീറ്റിംഗ് രീതി." : "Standard linear sequential sorting order."}
+                          {lang === "ml" ? "സാധാരണ ക്രമത്തിൽ ബെഞ്ചുകളിൽ ഇരുത്തുന്ന ലളിതമായ രീതി." : "Standard linear sequential sorting order."}
                         </div>
                       </div>
                     </label>
@@ -19283,23 +15828,27 @@ _Principal / Headmaster, ${madrasaName}_`;
                 {/* Summary of Active Classes for Selected Day */}
                 {(() => {
                   const filteredStus = getFilteredStudentsForDay(selectedDailyExamDay);
-                  const activeClsSet = Array.from(new Set(filteredStus.map(s => s.classLevel)));
+                  const activeClsSet: string[] = Array.from(new Set(filteredStus.map((s: { classLevel: string }) => String(s.classLevel))));
                   return (
                     <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
                       <div className="flex items-center justify-between font-bold text-slate-800">
-                        <span>Day {selectedDailyExamDay} - {lang === "ml" ? "പരീക്ഷയുള്ള ക്ലാസുകൾ & കുട്ടികൾ" : "Active Exam Cohort"}:</span>
-                        <span className="px-2 py-0.5 bg-indigo-100 text-indigo-900 rounded-md font-mono">{filteredStus.length} {lang === "ml" ? "കുട്ടികൾ" : "Students"}</span>
+                        <span>
+                          {lang === "ml"
+                            ? `ദിവസം ${selectedDailyExamDay} · പരീക്ഷയുള്ള ക്ലാസുകളും കുട്ടികളും`
+                            : `Day ${selectedDailyExamDay} · Active Exam Classes`}
+                        </span>
+                        <span className="text-indigo-700 font-bold tabular-nums">{filteredStus.length} {lang === "ml" ? "കുട്ടികൾ" : "Students"}</span>
                       </div>
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {activeClsSet.length > 0 ? (
-                          activeClsSet.map(c => (
-                            <span key={c} className="px-2 py-1 bg-white border border-slate-200 rounded-md text-slate-800 font-bold text-2xs shadow-2xs">
-                              {c}
+                          activeClsSet.map((c) => (
+                            <span key={c} className="px-2 py-1 bg-white border border-slate-200 rounded-md text-slate-800 font-bold text-xs shadow-2xs">
+                              {formatClassLabel(c, lang)}
                             </span>
                           ))
                         ) : (
                           <span className="text-rose-600 font-bold">
-                            {lang === "ml" ? "⚠️ ഈ ദിവസത്തേക്ക് ടൈംടേബിളിൽ ക്ലാസുകൾ ഒന്നും ക്രമീകരിച്ചിട്ടില്ല." : "⚠️ No classes scheduled for exam on this day in timetable."}
+                            {lang === "ml" ? "⚠️ ഈ ദിവസത്തേക്ക് ടൈംടേബിളിൽ പരീക്ഷയുള്ള ക്ലാസുകൾ ഇല്ല." : "⚠️ No classes scheduled for exam on this day in timetable."}
                           </span>
                         )}
                       </div>
@@ -19309,11 +15858,11 @@ _Principal / Headmaster, ${madrasaName}_`;
               </div>
 
               {/* Actions */}
-              <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
                 <button
                   type="button"
                   onClick={() => setShowDailyShufflingModal(false)}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
+                  className="min-h-[44px] px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs transition cursor-pointer"
                 >
                   {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
                 </button>
@@ -19329,8 +15878,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                       return;
                     }
                     try {
-                      const res = runSeatingAllocation(filteredStus, halls, activeShift, variationSeed, lang, dailyAllocationStrategy);
+                      const strategyMode = dailyAllocationStrategy === "standard" ? "standard_paired" : "full_dispersion";
+                      const res = runSeatingAllocation(filteredStus, halls, activeShift, variationSeed, lang, strategyMode);
                       setSeatingResult(res);
+                      setBatchResults((prev) => ({ ...prev, [selectedDailyExamDay]: res }));
+                      setSeatingMode("daily_shuffle");
                       setDailyShufflingResult({
                         dayNum: selectedDailyExamDay,
                         result: res,
@@ -19340,20 +15892,20 @@ _Principal / Headmaster, ${madrasaName}_`;
                       setShowDailyShufflingModal(false);
                       showToast(
                         lang === "ml"
-                          ? `✨ Day ${selectedDailyExamDay}-ലെ പരീക്ഷാ ക്ലാസുകൾ മാത്രം ഉൾപ്പെടുത്തി ഡെയ്‌ലി സീറ്റിംഗ് വിജയകരമായി ക്രമീകരിച്ചു! (${filteredStus.length} കുട്ടികൾ)`
+                          ? `✨ ദിവസം ${selectedDailyExamDay}-ലെ പരീക്ഷാ ക്ലാസുകൾക്കുള്ള സീറ്റിംഗ് തയ്യാറാക്കി! (${filteredStus.length} കുട്ടികൾ)`
                           : `✨ Daily seating for Day ${selectedDailyExamDay} successfully generated! (${filteredStus.length} students)`,
                         "success",
-                        lang === "ml" ? "ഡെയ്‌ലി ഷഫിൾ വിജയം" : "Daily Shuffling Complete"
+                        lang === "ml" ? "സീറ്റിംഗ് തയ്യാറായി" : "Daily Seating Complete"
                       );
                     } catch (err) {
                       console.error("Daily allocation error:", err);
-                      showToast("Error generating daily allocation", "error");
+                      showToast(lang === "ml" ? "സീറ്റിംഗ് തയ്യാറാക്കുന്നതിൽ പിഴവ് സംഭവിച്ചു" : "Error generating daily allocation", "error");
                     }
                   }}
-                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black rounded-xl text-xs shadow-md transition cursor-pointer flex items-center gap-2"
+                  className="min-h-[44px] px-5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>{lang === "ml" ? `Day ${selectedDailyExamDay} സീറ്റിംഗ് ജനറേറ്റ് ചെയ്യുക` : `Generate Day ${selectedDailyExamDay} Seating`}</span>
+                  <span>{lang === "ml" ? `ദിവസം ${selectedDailyExamDay} സീറ്റിംഗ് തയ്യാറാക്കുക` : `Generate Day ${selectedDailyExamDay} Seating`}</span>
                 </button>
               </div>
             </motion.div>
@@ -19364,32 +15916,36 @@ _Principal / Headmaster, ${madrasaName}_`;
       {/* BATCH 7-DAY EXAM SEATING GENERATION MODAL */}
       <AnimatePresence>
         {showBatchModal && (
-          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              className="bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-xl w-full p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto"
             >
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
               <div className="flex justify-between items-center border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-purple-100 text-purple-800 rounded-xl">
-                    <Sparkles className="w-6 h-6" />
+                  <div className="w-10 h-10 bg-indigo-100 text-indigo-800 rounded-2xl flex items-center justify-center shrink-0">
+                    <CalendarDays className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-display font-black text-slate-900 text-lg">
-                      {lang === "ml" ? "⚡ എല്ലാ പരീക്ഷാ ദിവസങ്ങളും ഒറ്റ ക്ലിക്കിൽ ജനറേറ്റ് ചെയ്യുക" : "⚡ Batch Generate All Exam Days Seating"}
-                    </h3>
-                    <p className="text-xs text-slate-500">
+                    <h3 className="font-display font-bold text-slate-900 text-base sm:text-lg">
                       {lang === "ml"
-                        ? "ഓരോ ദിവസത്തെയും ഒഫീഷ്യൽ ടൈംടേബിൾ അനുസരിച്ച് പരീക്ഷയുള്ള കുട്ടികളെ മാത്രം ഉൾപ്പെടുത്തി Day 1 മുതൽ Day 7 വരെ ഒറ്റ ക്ലിക്കിൽ സീറ്റിംഗ് തയ്യാറാക്കുക."
-                        : "Instantly create seating arrangements for all active exam days at once using official timetable filters."}
+                        ? "ടൈംടേബിൾ പ്രകാരം ദിവസേന മാറുന്ന സീറ്റിംഗ് (എല്ലാ ദിവസത്തെയും)"
+                        : "Timetable-Based Daily Seating (All Days at Once)"}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {lang === "ml"
+                        ? "ഇപ്പോൾ ഒരു തവണ ചെയ്താൽ മതി — 1 മുതൽ 7 വരെയുള്ള എല്ലാ ദിവസത്തെയും സീറ്റിംഗ് ഒന്നിച്ച് തയ്യാറാകും."
+                        : "Click once now to schedule rotating daily seats for all exam days (Day 1–7)."}
                     </p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowBatchModal(false)}
-                  className="p-2 hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-lg transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-2xl transition cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -19397,8 +15953,8 @@ _Principal / Headmaster, ${madrasaName}_`;
 
               <div className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-2">
-                    {lang === "ml" ? "സീറ്റിംഗ് അൽഗോരിതം തിരഞ്ഞെടുക്കുക (Allocation Method):" : "Choose Allocation Method:"}
+                  <label className="block text-xs font-bold text-slate-700 mb-2">
+                    {lang === "ml" ? "കുട്ടികളെ ഇരുത്തേണ്ട രീതി തിരഞ്ഞെടുക്കുക:" : "Choose Seating Style:"}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
@@ -19413,11 +15969,11 @@ _Principal / Headmaster, ${madrasaName}_`;
                         className="mt-0.5 text-emerald-600"
                       />
                       <div>
-                        <div className="text-xs font-black text-slate-900">
-                          {lang === "ml" ? "⭐ ഫുൾ ഡിസ്പേർഷൻ (Max Distance)" : "⭐ Full Dispersion (Max Distance)"}
+                        <div className="text-xs font-bold text-slate-900">
+                          {lang === "ml" ? "ഒരേ ക്ലാസ്സുകാർ അടുത്തടുത്ത് ഇരിക്കാത്ത രീതി" : "Max Distance (Anti-Cheat)"}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {lang === "ml" ? "ഒരേ ക്ലാസിലെ കുട്ടികൾ അടുത്തടുത്ത് വരാത്ത രീതിയിലുള്ള ഏറ്റവും മികച്ച അൽഗോരിതം." : "Maximum separation between students of same class."}
+                          {lang === "ml" ? "കോപ്പിയടി തടയാൻ ഒരേ ക്ലാസ്സിലെ കുട്ടികളെ പരമാവധി അകലത്തിൽ ഇരുത്തുന്നു (ശുപാർശ ചെയ്യുന്നത്)." : "Maximum separation between students of same class."}
                         </div>
                       </div>
                     </label>
@@ -19434,45 +15990,45 @@ _Principal / Headmaster, ${madrasaName}_`;
                         className="mt-0.5 text-indigo-600"
                       />
                       <div>
-                        <div className="text-xs font-black text-slate-900">
-                          {lang === "ml" ? "📌 സ്റ്റാൻഡേർഡ് സീക്വൻഷ്യൽ" : "📌 Standard Sequential"}
+                        <div className="text-xs font-bold text-slate-900">
+                          {lang === "ml" ? "സാധാരണ ക്രമത്തിലുള്ള രീതി" : "Standard Sequential"}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {lang === "ml" ? "സാധാരണ ക്രമത്തിലുള്ള ലളിതമായ സീറ്റിംഗ് രീതി." : "Standard linear sequential sorting order."}
+                          {lang === "ml" ? "സാധാരണ ക്രമത്തിൽ ബെഞ്ചുകളിൽ ഇരുത്തുന്ന ലളിതമായ രീതി." : "Standard linear sequential sorting order."}
                         </div>
                       </div>
                     </label>
                   </div>
                 </div>
 
-                <div className="p-4 bg-purple-50 rounded-xl border border-purple-200 text-xs text-purple-950 space-y-1">
+                <div className="p-4 bg-indigo-50 rounded-xl border border-indigo-200 text-xs text-indigo-950 space-y-1.5">
                   <div className="font-bold flex items-center gap-1.5">
-                    <Info className="w-4 h-4 text-purple-700 shrink-0" />
-                    <span>{lang === "ml" ? "എങ്ങനെയാണ് ഇത് പ്രവർത്തിക്കുന്നത്?" : "How Batch Generation Works:"}</span>
+                    <Info className="w-4 h-4 text-indigo-700 shrink-0" />
+                    <span>{lang === "ml" ? "ഇത് എങ്ങനെയാണ് പ്രവർത്തിക്കുന്നത്?" : "How Does This Work?"}</span>
                   </div>
-                  <p className="text-purple-900">
+                  <p className="text-indigo-900 leading-relaxed">
                     {lang === "ml"
-                      ? "ഓരോ ദിവസവും (Day 1 മുതൽ 7 വരെ) ഏതൊക്കെ ക്ലാസുകൾക്ക് പരീക്ഷയുണ്ടെന്ന് സിസ്റ്റം പരിശോധിക്കുകയും, ആ ക്ലാസുകളിലെ കുട്ടികളെ മാത്രം തിരഞ്ഞെടുത്തു ഒരേ ക്ലിക്കിൽ എല്ലാ ദിവസത്തെയും സീറ്റിംഗ് മാട്രിക്സ് റെഡിയാക്കുകയും ചെയ്യും."
-                      : "The system scans official timetables for each of the 7 days, filters active exam classes, and compiles complete seating charts for all days instantly."}
+                      ? "ടൈംടേബിൾ നോക്കി ഓരോ ദിവസവും പരീക്ഷയുള്ള ക്ലാസുകളെ മാത്രം തിരഞ്ഞെടുക്കുന്നു. ദിവസവും കുട്ടികളുടെ ഇരിപ്പിടം വേറെ ഹാളുകളിലേക്കോ, ഒരേ ഹാളിൽ തന്നെ വേറെ സ്ഥലങ്ങളിലേക്കോ മാറ്റി ക്രമീകരിക്കും. ഇനി ഓരോ ദിവസവും വന്ന് വീണ്ടും അമർത്തേണ്ടതില്ല — ഇപ്പോൾ ഒറ്റ തവണ ചെയ്താൽ 1 മുതൽ 7 വരെയുള്ള എല്ലാ ദിവസത്തെയും സീറ്റിംഗ് ഒന്നിച്ച് റെഡിയാകും."
+                      : "The system reads your timetable for every exam day (Day 1–7), seats only students who have exams that day, and rotates halls or bench positions across days. One single click schedules every day in advance — no need to tap daily."}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
                 <button
                   type="button"
                   onClick={() => setShowBatchModal(false)}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
+                  className="min-h-[44px] px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs transition cursor-pointer"
                 >
                   {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
                 </button>
                 <button
                   type="button"
                   onClick={handleBatchGenerateAllDays}
-                  className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-xl text-xs shadow-md transition cursor-pointer flex items-center gap-2"
+                  className="min-h-[44px] px-5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs shadow-sm transition cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
                 >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{lang === "ml" ? "⚡ എല്ലാ പരീക്ഷാ ദിവസങ്ങളും ജനറേറ്റ് ചെയ്യുക" : "⚡ Generate All Exam Days at Once"}</span>
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{lang === "ml" ? "എല്ലാ ദിവസത്തെയും സീറ്റിംഗ് ഇപ്പോൾ തയ്യാറാക്കുക" : "Schedule All Exam Days Now"}</span>
                 </button>
               </div>
             </motion.div>
@@ -19484,6 +16040,7 @@ _Principal / Headmaster, ${madrasaName}_`;
       <AnimatePresence>
         {showHallPlannerModal && (
           <HallPlannerModal
+            lang={lang}
             halls={halls}
             hallDayMapping={hallDayMapping}
             setHallDayMapping={setHallDayMapping}
@@ -19496,21 +16053,22 @@ _Principal / Headmaster, ${madrasaName}_`;
       {/* MADRASA WORKSPACES & REGISTRATION MODAL */}
       <AnimatePresence>
         {showNewMadrasaForm && (
-          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              className="bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl max-w-xl w-full p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto"
             >
+              <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
               <div className="flex justify-between items-center border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 bg-emerald-100 text-emerald-800 rounded-xl">
-                    <Building2 className="w-6 h-6" />
+                  <div className="w-10 h-10 bg-emerald-100 text-emerald-800 rounded-2xl flex items-center justify-center shrink-0">
+                    <Building2 className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="font-display font-black text-slate-900 text-lg">
-                      Madrasa Workspaces & Profile Registration
+                    <h3 className="font-display font-bold text-slate-900 text-base sm:text-lg">
+                      {lang === "ml" ? "മദ്റസ വർക്ക്സ്പേസ് & രജിസ്ട്രേഷൻ" : "Madrasa Workspaces & Registration"}
                     </h3>
                     <p className="text-xs text-slate-500">
                       {lang === "ml" ? "മദ്റസ സെർച്ച് ചെയ്യുക, വർക്ക്സ്പേസുകൾ മാറുക അല്ലെങ്കിൽ പുതിയ മദ്റസ ചേർക്കുക" : "Search madrasa profiles, switch workspaces, or register a new madrasa"}
@@ -19518,8 +16076,9 @@ _Principal / Headmaster, ${madrasaName}_`;
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowNewMadrasaForm(false)}
-                  className="p-2 hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-lg transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-slate-100 text-slate-400 hover:text-slate-700 rounded-2xl transition cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -19714,6 +16273,7 @@ _Principal / Headmaster, ${madrasaName}_`;
       <LicenseActivationModal
         isOpen={isLicenseActivationModalOpen}
         onClose={() => setIsLicenseActivationModalOpen(false)}
+        currentUser={currentUser}
         madrasaName={madrasaName}
         madrasaRegNo={madrasaRegNo}
         madrasaPlace={madrasaPlace}
@@ -19734,10 +16294,10 @@ _Principal / Headmaster, ${madrasaName}_`;
           activationKey={adminQuickActivateData.key}
           madrasaName={adminQuickActivateData.name}
           madrasaRegNo={adminQuickActivateData.regNo}
-          approverEmail={currentUser?.email || (typeof window !== "undefined" ? localStorage.getItem("user_email") || "" : "")}
+          approverEmail={firebaseUser?.email || currentUser?.email || ""}
           isAuthorized={Boolean(
-            (currentUser?.email && (isSuperAdminEmail(currentUser.email) || isAccountsEmail(currentUser.email))) ||
-            (typeof window !== "undefined" && (isSuperAdminEmail(localStorage.getItem("user_email")) || isAccountsEmail(localStorage.getItem("user_email"))))
+            isVerifiedSuperAdmin ||
+            (firebaseUser && !firebaseUser.isAnonymous && firebaseUser.emailVerified && firebaseUser.email && isAccountsEmail(firebaseUser.email))
           )}
           onActivateSuccess={(activatedLic) => {
             const key = adminQuickActivateData.key;
@@ -19789,6 +16349,7 @@ _Principal / Headmaster, ${madrasaName}_`;
         saveDataPrompt={authSaveDataPrompt}
         isSuperAdmin={isVerifiedSuperAdmin}
         onOpenSuperAdminTab={(tab) => {
+          if (!isVerifiedSuperAdmin) return;
           setSuperAdminTab(tab);
           setRoleMode("admin");
           sessionStorage.setItem("madrasa_active_view", "workspace");
@@ -19835,24 +16396,24 @@ _Principal / Headmaster, ${madrasaName}_`;
 
       {/* BENCH FIX CONFIRMATION MODAL (USER CONSENT REQUIRED) */}
       {benchFixModal && benchFixModal.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs no-print">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs no-print">
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200"
+            initial={{ opacity: 0, y: 24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 24 }}
+            className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 max-h-[92vh] overflow-y-auto"
           >
             {/* Modal Header */}
             <div className="p-5 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-xl shadow-xs">
+                <div className="w-10 h-10 rounded-2xl bg-white/25 flex items-center justify-center text-xl">
                   🛋️
                 </div>
                 <div>
-                  <h3 className="font-display font-black text-base leading-tight">
+                  <h3 className="font-display font-bold text-base leading-tight">
                     {lang === "ml" ? "ബെഞ്ചുകൾ ചേർക്കൽ സ്ഥിരീകരണം" : "Confirm Adding Benches"}
                   </h3>
-                  <p className="text-2xs font-medium text-amber-950 mt-0.5">
+                  <p className="text-xs font-medium text-amber-950 mt-0.5">
                     {benchFixModal.hallName}
                   </p>
                 </div>
@@ -19860,7 +16421,7 @@ _Principal / Headmaster, ${madrasaName}_`;
               <button
                 type="button"
                 onClick={() => setBenchFixModal(null)}
-                className="p-1.5 rounded-lg hover:bg-black/10 transition text-slate-900 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl hover:bg-black/10 transition text-slate-900 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -19998,11 +16559,11 @@ _Principal / Headmaster, ${madrasaName}_`;
             </div>
 
             {/* Modal Footer Buttons */}
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setBenchFixModal(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer"
+                className="min-h-[44px] px-4 rounded-2xl text-xs font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer"
               >
                 {lang === "ml" ? "വേണ്ട / റദ്ദാക്കുക" : "Cancel / Keep As Is"}
               </button>
@@ -20011,7 +16572,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                 onClick={() =>
                   handleConfirmSolveBenches(benchFixModal.hallId, benchFixModal.chosenExtra)
                 }
-                className="px-4 py-2 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 shadow-md transition flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-5 rounded-2xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 <span>
@@ -20027,16 +16588,17 @@ _Principal / Headmaster, ${madrasaName}_`;
 
       {/* AUTO ROLL NUMBER MODAL */}
       {isAutoRollModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 border border-slate-200 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 sm:p-6 border border-slate-200 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-300 flex items-center justify-center text-amber-600">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-300 flex items-center justify-center text-amber-600 shrink-0">
                   <Zap className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm text-slate-900">
-                    {lang === "ml" ? "⚡ ക്ലാസ്സ് റോൾ നമ്പർ മാനേജർ" : "⚡ Class Roll Number Manager"}
+                  <h3 className="font-bold text-sm text-slate-900">
+                    {lang === "ml" ? "ക്ലാസ്സ് റോൾ നമ്പർ മാനേജർ" : "Class Roll Number Manager"}
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {lang === "ml"
@@ -20048,7 +16610,7 @@ _Principal / Headmaster, ${madrasaName}_`;
               <button
                 type="button"
                 onClick={() => setIsAutoRollModalOpen(false)}
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -20166,7 +16728,7 @@ _Principal / Headmaster, ${madrasaName}_`;
               <button
                 type="button"
                 onClick={() => setIsAutoRollModalOpen(false)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 text-xs cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-5 rounded-2xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 text-xs cursor-pointer"
               >
                 {lang === "ml" ? "അടയ്ക്കുക (Close)" : "Close"}
               </button>
@@ -20177,21 +16739,22 @@ _Principal / Headmaster, ${madrasaName}_`;
 
       {/* SINGLE STUDENT EDIT MODAL (INCLUDES CUSTOM PIN, DOB, AADHAAR) */}
       {editingStudent && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 border border-slate-200 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 no-print">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 border border-slate-200 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="font-black text-sm text-slate-900">
-                  {lang === "ml" ? "വിദ്യാർത്ഥിയുടെ വിവരങ്ങളും കസ്റ്റം PIN-ഉം തിരുത്തുക" : "Edit Student & Custom Security PIN"}
+                <h3 className="font-bold text-sm text-slate-900">
+                  {lang === "ml" ? "വിദ്യാർത്ഥിയുടെ വിവരങ്ങൾ തിരുത്തുക" : "Edit Student & Custom Security PIN"}
                 </h3>
-                <p className="text-[11px] text-slate-500">
-                  {editingStudent.name} ({editingStudent.classLevel})
+                <p className="text-xs text-slate-500">
+                  {editingStudent.name} · {editingStudent.classLevel}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingStudent(null)}
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -20213,15 +16776,14 @@ _Principal / Headmaster, ${madrasaName}_`;
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    {lang === "ml" ? "അഡ്മിഷൻ നമ്പർ:" : "Adm No:"} *
+                    {lang === "ml" ? "അഡ്മിഷൻ നമ്പർ (നിർബന്ധമില്ല):" : "Adm No (Optional):"}
                   </label>
                   <input
                     type="text"
-                    required
                     value={editingStudent.admissionNumber || ""}
                     onChange={e => setEditingStudent({ ...editingStudent, admissionNumber: e.target.value })}
                     className="w-full p-2 rounded-xl border border-slate-300 font-mono font-bold text-slate-900"
-                    placeholder="1001"
+                    placeholder="Optional"
                   />
                 </div>
                 <div>
@@ -20298,53 +16860,31 @@ _Principal / Headmaster, ${madrasaName}_`;
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-bold text-slate-700">
-                    {lang === "ml" ? "അറബിക് പേര് (Arabic Name):" : "Arabic Name:"}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setEditingStudent({ ...editingStudent, })}
-                    className="text-[10px] text-emerald-700 hover:text-emerald-900 font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sparkles className="w-3 h-3 text-emerald-600" />
-                    <span>{lang === "ml" ? "ഓട്ടോ-ഫിൽ" : "Auto-Fill"}</span>
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  dir="rtl"
-                  value=""
-                  onChange={e => setEditingStudent({ ...editingStudent})}
-                  placeholder="محمد شافعي"
-                  className="w-full p-2 rounded-xl border border-slate-300 font-bold text-right text-emerald-800 font-display"
-                />
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    {lang === "ml" ? "ജനനത്തീയതി (DOB):" : "Date of Birth (DOB):"}
+                    {lang === "ml" ? "ജനനത്തീയതി (ഏത് ഫോർമാറ്റിലും):" : "DOB (Any Format):"}
                   </label>
                   <input
                     type="text"
                     value={editingStudent.dob || ""}
                     onChange={e => setEditingStudent({ ...editingStudent, dob: e.target.value })}
-                    placeholder="DD/MM/YYYY"
+                    placeholder="DD/MM/YYYY / 2015-05-14"
                     className="w-full p-2 rounded-xl border border-slate-300 font-mono text-slate-900"
                   />
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    {lang === "ml" ? "ആധാർ നമ്പർ (Aadhaar):" : "Aadhaar Number:"}
+                    {lang === "ml" ? "ആധാർ (അവസാന 6 അക്കം മാത്രം):" : "Aadhaar (Last 6 Digits):"}
                   </label>
                   <input
                     type="text"
-                    value={editingStudent.aadhaar || ""}
-                    onChange={e => setEditingStudent({ ...editingStudent, aadhaar: e.target.value })}
-                    placeholder="12-digit Aadhaar"
-                    className="w-full p-2 rounded-xl border border-slate-300 font-mono text-slate-900"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={sanitizeAadhaarLast6(editingStudent.aadhaar)}
+                    onChange={e => setEditingStudent({ ...editingStudent, aadhaar: sanitizeAadhaarLast6(e.target.value) })}
+                    placeholder="6 Digits (e.g. 482910)"
+                    className="w-full p-2 rounded-xl border border-slate-300 font-mono text-slate-900 tracking-wider"
                   />
                 </div>
               </div>
@@ -20373,19 +16913,19 @@ _Principal / Headmaster, ${madrasaName}_`;
                 </p>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setEditingStudent(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                  className="min-h-[44px] px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
                 >
                   {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer shadow-sm"
+                  className="min-h-[44px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-sm"
                 >
-                  {lang === "ml" ? "സേവ് ചെയ്യുക (Save)" : "Save Changes"}
+                  {lang === "ml" ? "സേവ് ചെയ്യുക" : "Save Changes"}
                 </button>
               </div>
             </form>
@@ -20413,17 +16953,13 @@ _Principal / Headmaster, ${madrasaName}_`;
         }}
       />
 
-      {/* PARTNER PROGRAM MODAL */}
-      <PartnerProgramModal
-        isOpen={isPartnerModalOpen}
-        onClose={() => setIsPartnerModalOpen(false)}
-        lang={lang}
-      />
-
       {/* INSTALL APP MODAL */}
       <InstallAppModal
         isOpen={isInstallModalOpen}
-        onClose={() => setIsInstallModalOpen(false)}
+        onClose={() => {
+          setIsInstallModalOpen(false);
+          try { sessionStorage.setItem("madrasa_install_dismissed", "true"); } catch {}
+        }}
         lang={lang}
         onNativeInstall={() => {
           if (deferredInstallPrompt) {
@@ -20447,7 +16983,7 @@ _Principal / Headmaster, ${madrasaName}_`;
             initial={{ opacity: 0, y: 50, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
-            className={`fixed bottom-6 right-6 z-50 p-4 rounded-2xl shadow-xl border max-w-sm flex items-start gap-3 text-xs ${
+            className={`fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-50 p-4 rounded-2xl shadow-xl border max-w-sm flex items-start gap-3 text-xs ${
               globalToast.type === "error"
                 ? "bg-rose-900 text-white border-rose-700"
                 : globalToast.type === "warning"
@@ -20480,13 +17016,6 @@ _Principal / Headmaster, ${madrasaName}_`;
           </motion.div>
         )}
       </AnimatePresence>
-      <AdminCleanupModal isOpen={isAdminCleanupModalOpen} onClose={() => setIsAdminCleanupModalOpen(false)} />
-      
-      {activeTab === "portal" && roleMode === "admin" && (
-        <button onClick={() => setIsAdminCleanupModalOpen(true)} className="fixed bottom-4 right-4 bg-red-600 text-white p-3 rounded-full shadow-lg z-[100]">
-          <Trash2 />
-        </button>
-      )}
 
       {/* Offline Status Connectivity Banner */}
       <OfflineIndicator />

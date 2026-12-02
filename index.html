@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="ml">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -12,10 +12,14 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     
-    <title>Madrasa Seating & Label Manager</title>
-    <meta name="description" content="An advanced Madrasa exam hall seating allocator, attendance tracker, timetable manager, and custom label printer." />
-    <meta property="og:title" content="Madrasa Seating & Label Manager" />
-    <meta property="og:description" content="An advanced Madrasa exam hall seating allocator, attendance tracker, timetable manager, and custom label printer." />
+    <title>Seat Manager — Madrasa Exam Seating, Hall Tickets, Results & Educational Guides</title>
+    <meta name="description" content="Complete Kerala Madrasa exam administration platform and educational guides for zig-zag hall seating, QR hall tickets, attendance registers, timetables, and student result portals." />
+    <meta property="og:title" content="Seat Manager — Madrasa Exam Seating, Hall Tickets & Educational Guides" />
+    <meta property="og:description" content="Educational guides and digital tools for Kerala Madrasa exam seating allocation, hall ticket printing, timetables, and online result portals." />
+    <meta name="google-adsense-account" content="ca-pub-8297291582513022" />
+
+    <!-- Google AdSense Official Verification & Ad Delivery Script -->
+    <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8297291582513022" crossorigin="anonymous"></script>
     <script>
       (function() {
         // 1. Filter out console errors regarding Vite HMR WebSocket in iFrame
@@ -51,7 +55,7 @@
           class DummyHmrSocket extends EventTarget {
             constructor(url, protocols) {
               super();
-              this.url = String(url);
+              Object.defineProperty(this, 'url', { value: String(url), writable: true, configurable: true });
               this.protocol = "vite-hmr";
               this.readyState = 0; // CONNECTING
               this.OPEN = 1;
@@ -73,9 +77,6 @@
             }
             send() {}
           }
-          try {
-            Object.setPrototypeOf(DummyHmrSocket.prototype, OrigWebSocket.prototype);
-          } catch (_) {}
 
           window.WebSocket = function(url, protocols) {
             if (protocols === "vite-hmr" || (typeof url === "string" && (url.includes("token=") || url.includes("vite")))) {
@@ -92,7 +93,7 @@
       })();
     </script>
   </head>
-  <body class="bg-slate-900 text-slate-900 antialiased select-none-touch overflow-x-hidden min-h-screen">
+  <body class="bg-[#F8FAFC] text-slate-900 antialiased select-none-touch overflow-x-clip w-full min-h-screen">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

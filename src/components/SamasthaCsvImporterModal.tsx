@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   Upload,
   FileSpreadsheet,
@@ -6,16 +6,29 @@ import {
   AlertCircle,
   ExternalLink,
   X,
-  FileText,
   AlertTriangle,
   Users,
   ClipboardList,
   Sparkles,
   Layers,
-  Check,
+  Download,
+  Trash2,
+  RotateCcw,
 } from "lucide-react";
 import * as XLSX from "xlsx";
-import { Student } from "../types";
+import {
+  Student,
+  sanitizeAadhaarLast6,
+  formatDobReadable,
+  calculateMeeladCategory,
+} from "../types";
+import {
+  buildDeterministicStudentId,
+  downloadMasterStudentExcel,
+  getAutoMeeladCategorySetting,
+  normalizeHubDivision,
+  normalizeHubGender,
+} from "../utils/centralHubSync";
 
 interface SamasthaCsvImporterModalProps {
   isOpen: boolean;
@@ -23,9 +36,13 @@ interface SamasthaCsvImporterModalProps {
   onImportStudents: (importedStudents: Student[]) => void;
   defaultClass?: string;
   defaultDivision?: string;
+  lockedClassLevel?: string;
+  lockedDivision?: string;
+  madrasaName?: string;
   existingStudentsCount?: number;
   existingStudents?: Student[];
   isDark?: boolean;
+  initialMode?: "admission_register" | "class_wise";
 }
 
 // Mojibake decoder to restore genuine Arabic text from UTF-8 / Windows-1256 misinterpretations
@@ -88,7 +105,7 @@ export function normalizeClassLevel(raw: string | number | undefined | null): st
   }
   const romanMap: Record<string, number> = {
     i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6,
-    vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12
+    vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12,
   };
   const lower = str.toLowerCase().replace(/[^a-z]/g, "");
   if (romanMap[lower]) {
@@ -123,29 +140,47 @@ export default function SamasthaCsvImporterModal({
   onImportStudents,
   defaultClass = "Class 1",
   defaultDivision = "A",
-  existingStudentsCount = 0,
+  lockedClassLevel,
+  lockedDivision,
+  madrasaName = "Madrasa",
+  existingStudents = [],
   isDark = false,
+  initialMode = "admission_register",
 }: SamasthaCsvImporterModalProps) {
-  // "class_wise": Individual class & division CSVs (default active)
-  // "admission_register": Single file for entire madrasa (temporarily disabled as requested)
-  const [activeTab, setActiveTab] = useState<"admission_register" | "class_wise">("class_wise");
+  const [activeTab, setActiveTab] = useState<"admission_register" | "class_wise">(
+    "class_wise"
+  );
 
   const [file, setFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string>("");
   const [rawText, setRawText] = useState<string>("");
 
-  const [targetClass, setTargetClass] = useState<string>(defaultClass);
-  const [targetDivision, setTargetDivision] = useState<string>(defaultDivision);
+  const [targetClass, setTargetClass] = useState<string>(lockedClassLevel || defaultClass);
+  const [targetDivision, setTargetDivision] = useState<string>(
+    lockedDivision && lockedDivision !== "All" ? lockedDivision : defaultDivision
+  );
   const [parsedStudents, setParsedStudents] = useState<Student[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
 
-  // Detected classes inside parsed data
   const [detectedMultipleClasses, setDetectedMultipleClasses] = useState<string[]>([]);
-  // Selected classes to import from Admission Register (by default: all classes in data)
   const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
 
-  const parseTextContent = (text: string, sourceName: string, mode: "admission_register" | "class_wise") => {
+  useEffect(() => {
+    if (lockedClassLevel) {
+      setTargetClass(lockedClassLevel);
+      setActiveTab("class_wise");
+    }
+    if (lockedDivision && lockedDivision !== "All") {
+      setTargetDivision(lockedDivision);
+    }
+  }, [lockedClassLevel, lockedDivision]);
+
+  const parseTextContent = (
+    text: string,
+    _sourceName: string,
+    mode: "admission_register" | "class_wise"
+  ) => {
     if (!text || !text.trim()) {
       setErrorMsg("ഫയലിൽ വിവരങ്ങൾ ഒന്നും കണ്ടെത്താൻ കഴിഞ്ഞില്ല.");
       setIsProcessing(false);
@@ -154,48 +189,103 @@ export default function SamasthaCsvImporterModal({
 
     const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length < 2) {
-      setErrorMsg("ഈ ഡാറ്റയിൽ ആവശ്യമായ വരികൾ ഇല്ല. കുറഞ്ഞത് തലക്കെട്ടും (Header) ഒരു വിദ്യാർത്ഥിയുടെ വിവരവും വേണം.");
+      setErrorMsg(
+        "ഈ ഡാറ്റയിൽ ആവശ്യമായ വരികൾ ഇല്ല. കുറഞ്ഞത് തലക്കെട്ടും (Header) ഒരു വിദ്യാർത്ഥിയുടെ വിവരവും വേണം."
+      );
       setIsProcessing(false);
       return;
     }
 
     const delimiter = detectDelimiter(lines[0]);
-    // Header detection
     const headerCols = parseCSVLine(lines[0], delimiter).map((h) =>
       h.toLowerCase().replace(/[^a-z0-9]/g, "")
     );
 
-    // Find column indices
-    const idIdx = headerCols.findIndex((h) => h === "samasthaid" || h === "studentid" || h === "regid" || h === "registrationid" || h === "id" || h === "uid");
-    
-    // Explicit Roll Number column in CSV
-    const rollNoIdx = headerCols.findIndex((h) => h === "rollno" || h === "roll" || h === "rollnumber" || h === "classrollno" || h.includes("rollno") || h.includes("rollnum"));
-
-    const nameIdx = headerCols.findIndex(
-      (h) => (h === "name" || h === "studentname" || h.includes("name")) && !h.includes("arabic") && !h.includes("father") && !h.includes("mother")
+    // Smart column index matcher covering BOTH Samastha CSV AND 17-Field Master Excel
+    const idIdx = headerCols.findIndex(
+      (h) =>
+        h === "samasthaid" ||
+        h === "studentid" ||
+        h === "regid" ||
+        h === "registrationid" ||
+        h === "id" ||
+        h === "uid"
     );
-    
-    const fatherIdx = headerCols.findIndex((h) => (h === "father" || h.includes("father") || h.includes("guardian") || h.includes("parent")) && !h.includes("arabic"));
-    
-    const dobIdx = headerCols.findIndex((h) => h === "dob" || h.includes("birth"));
-    
-    const aadhaarIdx = headerCols.findIndex((h) => h.includes("adhaar") || h.includes("aadhaar") || h.includes("adhar"));
-    
-    const genderIdx = headerCols.findIndex((h) => h === "gender" || h.includes("gender") || h.includes("sex"));
-    
-    const addressIdx = headerCols.findIndex((h) => h.includes("permanentaddress") || h.includes("address") || h.includes("place"));
-    
-    const mobileIdx = headerCols.findIndex((h) => h.includes("mobile") || h.includes("phone") || h.includes("contact") || h.includes("whatsapp"));
-    
-    // Adm. No (specifically avoiding Adm. Date and Roll No)
-    const admNoIdx = headerCols.findIndex((h) => (h === "admno" || h === "adno" || h.includes("adm") || h.includes("admission")) && !h.includes("date") && !h.includes("roll"));
-    
-    // Class column (e.g. "Class", "Std")
-    const classIdx = headerCols.findIndex((h) => h === "class" || h === "std" || h === "standard" || h.startsWith("class"));
-    
-    // Division column if present
-    const divIdx = headerCols.findIndex((h) => h === "division" || h === "div" || h === "section");
+    const rollNoIdx = headerCols.findIndex(
+      (h) =>
+        h === "rollno" ||
+        h === "roll" ||
+        h === "rollnumber" ||
+        h === "classrollno" ||
+        h.includes("rollno") ||
+        h.includes("rollnum")
+    );
+    const nameIdx = headerCols.findIndex(
+      (h) =>
+        (h === "name" || h === "studentname" || h.includes("studentname") || h.includes("name")) &&
+        !h.includes("arabic") &&
+        !h.includes("father") &&
+        !h.includes("mother") &&
+        !h.includes("guardian")
+    );
+    const fatherIdx = headerCols.findIndex(
+      (h) =>
+        (h === "father" ||
+          h.includes("father") ||
+          h.includes("guardian") ||
+          h.includes("parentname")) &&
+        !h.includes("arabic") &&
+        !h.includes("phone")
+    );
+    const dobIdx = headerCols.findIndex((h) => h === "dob" || h.includes("dob") || h.includes("birth"));
+    const aadhaarIdx = headerCols.findIndex(
+      (h) => h.includes("adhaar") || h.includes("aadhaar") || h.includes("adhar")
+    );
+    const genderIdx = headerCols.findIndex(
+      (h) => h === "gender" || h.includes("gender") || h.includes("sex")
+    );
+    const addressIdx = headerCols.findIndex(
+      (h) =>
+        h.includes("permanentaddress") ||
+        h.includes("address") ||
+        h.includes("place")
+    );
+    const mobileIdx = headerCols.findIndex(
+      (h) =>
+        h.includes("mobile") ||
+        h.includes("phone") ||
+        h.includes("contact") ||
+        h.includes("whatsapp")
+    );
+    const admNoIdx = headerCols.findIndex(
+      (h) =>
+        (h === "admno" || h === "adno" || h.includes("adm") || h.includes("admission")) &&
+        !h.includes("date") &&
+        !h.includes("roll")
+    );
+    const classIdx = headerCols.findIndex(
+      (h) => h === "class" || h === "std" || h === "standard" || h.startsWith("class")
+    );
+    const divIdx = headerCols.findIndex(
+      (h) => h === "division" || h === "div" || h === "section"
+    );
+    const shiftIdx = headerCols.findIndex((h) => h === "shift" || h.includes("shift"));
+    const customPinIdx = headerCols.findIndex(
+      (h) =>
+        h.includes("custompin") ||
+        h.includes("parentpin") ||
+        h.includes("customparentpin") ||
+        h === "pin"
+    );
+    const houseIdx = headerCols.findIndex(
+      (h) => h.includes("house") || h.includes("team") || h.includes("group")
+    );
+    const categoryIdx = headerCols.findIndex(
+      (h) => h.includes("meelad") || h.includes("category") || h.includes("festival")
+    );
+    const statusIdx = headerCols.findIndex((h) => h === "status" || h.includes("status"));
 
+    const autoCalcMeelad = getAutoMeeladCategorySetting();
     const studentsList: Student[] = [];
     const classesSeen = new Set<string>();
 
@@ -203,62 +293,94 @@ export default function SamasthaCsvImporterModal({
       const row = parseCSVLine(lines[i], delimiter);
       if (row.length < 2) continue;
 
-      const rawName = (nameIdx !== -1 ? row[nameIdx] : row[2]) || "";
+      const rawName = (nameIdx !== -1 ? row[nameIdx] : row[0] || row[2]) || "";
       if (!rawName.trim()) continue;
 
-
-      const rawAdm = (admNoIdx !== -1 ? row[admNoIdx] : row[11]) || "";
-      const admissionNumber = rawAdm.trim() || `ADM-${i}`;
+      // Admission Number is OPTIONAL (never mandatory!)
+      const rawAdm = (admNoIdx !== -1 ? row[admNoIdx] : "") || "";
+      const admissionNumber = rawAdm.trim();
 
       const rawRoll = (rollNoIdx !== -1 ? row[rollNoIdx] : "") || "";
+      const rawDob = (dobIdx !== -1 ? row[dobIdx] : "") || "";
+      const formattedDob = formatDobReadable(rawDob) || rawDob.trim();
 
-      const rawDob = (dobIdx !== -1 ? row[dobIdx] : row[6]) || "";
+      // Strictly retain only last 6 digits for privacy
       const rawAadhaar = (aadhaarIdx !== -1 ? row[aadhaarIdx] : "") || "";
-      const rawGender = (genderIdx !== -1 ? row[genderIdx] : row[7]) || "MALE";
-      const gender: "Male" | "Female" = rawGender.toUpperCase().includes("FEM") ? "Female" : "Male";
+      const cleanAadhaarLast6 = sanitizeAadhaarLast6(rawAadhaar);
 
-      const rawFather = (fatherIdx !== -1 ? row[fatherIdx] : row[4]) || "";
-      const rawPhone = (mobileIdx !== -1 ? row[mobileIdx] : row[9]) || "";
-      const rawAddress = (addressIdx !== -1 ? row[addressIdx] : row[8]) || "";
-      const rawSamasthaId = (idIdx !== -1 ? row[idIdx] : (headerCols.length > 1 && headerCols[1] === "id" ? row[1] : "")) || "";
+      const rawGender = (genderIdx !== -1 ? row[genderIdx] : "Male") || "Male";
+      const gender = normalizeHubGender(rawGender);
 
-      // Store default fallback accessPin from Aadhaar last 4 or Adm No
-      const cleanAadhaar = rawAadhaar.replace(/\D/g, "");
-      const pin =
-        cleanAadhaar.length >= 4
-          ? cleanAadhaar.slice(-4)
-          : admissionNumber.replace(/\D/g, "").slice(-4) || admissionNumber || "1234";
+      const rawFather = (fatherIdx !== -1 ? row[fatherIdx] : "") || "";
+      const rawPhone = (mobileIdx !== -1 ? row[mobileIdx] : "") || "";
+      const rawAddress = (addressIdx !== -1 ? row[addressIdx] : "") || "";
+      const rawSamasthaId =
+        (idIdx !== -1
+          ? row[idIdx]
+          : headerCols.length > 1 && headerCols[1] === "id"
+          ? row[1]
+          : "") || "";
 
-      // Class assignment logic:
+      const rawShift = (shiftIdx !== -1 ? row[shiftIdx] : "") || "Shift 1";
+      const rawCustomPin = (customPinIdx !== -1 ? row[customPinIdx] : "") || "";
+      const rawHouse = (houseIdx !== -1 ? row[houseIdx] : "") || "";
+      const rawCategory = (categoryIdx !== -1 ? row[categoryIdx] : "") || "";
+      const rawStatus = (statusIdx !== -1 ? row[statusIdx] : "") || "Active";
+      const isActive = !/inactive|archived|disabled/i.test(rawStatus);
+
+      // Class & Division resolution
       let studentClass = targetClass;
       let studentDiv = targetDivision || "A";
 
       if (mode === "admission_register") {
-        // In Admission Register, read class directly from student's row
         if (classIdx !== -1 && row[classIdx]) {
           studentClass = normalizeClassLevel(row[classIdx]);
-        } else if (row[12]) {
-          studentClass = normalizeClassLevel(row[12]);
         }
-        // Division is always 'A' for single-division madrasas
-        studentDiv = "A";
+        // Respect Division column if present! Never overwrite non-empty division with "A"
+        if (divIdx !== -1 && row[divIdx] && row[divIdx].trim()) {
+          studentDiv = normalizeHubDivision(row[divIdx]);
+        } else {
+          studentDiv = "A";
+        }
       } else {
-        // In Class-wise mode:
-        // Use user selected targetClass & targetDivision
-        studentClass = targetClass;
-        studentDiv = targetDivision || "A";
-        // If file happens to specify a division column, respect it
-        if (divIdx !== -1 && row[divIdx]) {
-          studentDiv = row[divIdx].trim().toUpperCase() || studentDiv;
+        studentClass = lockedClassLevel || targetClass;
+        studentDiv =
+          lockedDivision && lockedDivision !== "All"
+            ? lockedDivision
+            : targetDivision || "A";
+        if (divIdx !== -1 && row[divIdx] && row[divIdx].trim() && (!lockedDivision || lockedDivision === "All")) {
+          studentDiv = normalizeHubDivision(row[divIdx]);
         }
       }
 
-      if (studentClass) {
-        classesSeen.add(studentClass);
+      if (lockedClassLevel && normalizeClassLevel(studentClass) !== normalizeClassLevel(lockedClassLevel)) {
+        continue;
       }
+
+      if (studentClass) classesSeen.add(studentClass);
+
+      const pin =
+        rawCustomPin.trim() ||
+        (cleanAadhaarLast6.length >= 4 ? cleanAadhaarLast6.slice(-4) : "") ||
+        admissionNumber.replace(/\D/g, "").slice(-4) ||
+        rawRoll.replace(/\D/g, "").slice(-4) ||
+        "1234";
+
+      const festivalCategory =
+        rawCategory.trim() ||
+        (autoCalcMeelad ? calculateMeeladCategory(formattedDob, studentClass, true) : "");
+
+      const deterministicId = buildDeterministicStudentId({
+        samasthaId: rawSamasthaId.trim(),
+        admissionNumber,
+        classLevel: studentClass,
+        division: studentDiv,
+        name: rawName.trim(),
+        rollNo: rawRoll.trim(),
+      });
 
       studentsList.push({
-        id: `st-samastha-${rawSamasthaId || admissionNumber}-${Date.now()}-${i}`,
+        id: deterministicId,
         admissionNumber,
         rollNo: rawRoll.trim() || undefined,
         rollNumber: rawRoll.trim() || undefined,
@@ -266,19 +388,28 @@ export default function SamasthaCsvImporterModal({
         gender,
         classLevel: studentClass,
         division: studentDiv,
-        shift: "Shift 1",
-        dob: rawDob.trim(),
+        shift: rawShift.trim() || "Shift 1",
+        dob: formattedDob,
         fatherName: rawFather.trim(),
         phone: rawPhone.trim(),
         address: rawAddress.trim(),
-        aadhaar: rawAadhaar.trim(),
+        aadhaar: cleanAadhaarLast6,
         samasthaId: rawSamasthaId.trim() || undefined,
+        customPin: rawCustomPin.trim() || undefined,
         accessPin: pin,
+        houseTeam: rawHouse.trim() || undefined,
+        festivalCategory,
+        isActive,
+        isPlaceholder: false,
+        sourceModule: "import",
+        updatedAt: new Date().toISOString(),
       });
     }
 
     if (studentsList.length === 0) {
-      setErrorMsg("ഫയലിൽ സാധുവായ വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ കണ്ടെത്താനായില്ല. സമസ്ത പോർട്ടലിൽ നിന്നും ഡൗൺലോഡ് ചെയ്ത ശരിയായ CSV അല്ലെങ്കിൽ Excel ഫയൽ തന്നെയെന്ന് ഉറപ്പാക്കുക.");
+      setErrorMsg(
+        "ഫയലിൽ സാധുവായ വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ കണ്ടെത്താനായില്ല. ശരിയായ CSV അല്ലെങ്കിൽ 17-Column Master Excel ഫയൽ തന്നെയെന്ന് ഉറപ്പാക്കുക."
+      );
     } else {
       const sortedClasses = Array.from(classesSeen).sort((a, b) => {
         const numA = parseInt(a.replace(/\D/g, "") || "0", 10);
@@ -288,7 +419,6 @@ export default function SamasthaCsvImporterModal({
 
       setParsedStudents(studentsList);
       setDetectedMultipleClasses(sortedClasses);
-      // Pre-select all detected classes by default
       setSelectedClasses(sortedClasses);
       setErrorMsg(null);
     }
@@ -303,31 +433,33 @@ export default function SamasthaCsvImporterModal({
 
     try {
       const lowerName = selectedFile.name.toLowerCase();
-      // Check if file is Excel (.xlsx or .xls)
       if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
         const arrayBuffer = await selectedFile.arrayBuffer();
-        const workbook = XLSX.read(arrayBuffer, { type: "array" });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-        const csvText = XLSX.utils.sheet_to_csv(worksheet);
+        const workbook = XLSX.read(arrayBuffer, { type: "array", cellDates: true });
+        // Prefer "Students_Data" sheet if present, otherwise first sheet
+        const targetSheetName =
+          workbook.SheetNames.find((n) => n.toLowerCase().includes("student")) ||
+          workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[targetSheetName];
+        const csvText = XLSX.utils.sheet_to_csv(worksheet, { dateNF: "dd/mm/yyyy" });
         setRawText(csvText);
         parseTextContent(csvText, selectedFile.name, mode);
         return;
       }
 
-      // Check if file is CSV / text
       const reader = new FileReader();
       reader.onload = async (event) => {
         try {
           const text = event.target?.result as string;
           setRawText(text || "");
-          // In case an Excel file was uploaded with .csv or generic extension
           if (text && (text.startsWith("PK\x03\x04") || text.includes("\x00\x00"))) {
             const arrayBuffer = await selectedFile.arrayBuffer();
-            const workbook = XLSX.read(arrayBuffer, { type: "array" });
-            const firstSheetName = workbook.SheetNames[0];
-            const worksheet = workbook.Sheets[firstSheetName];
-            const csvText = XLSX.utils.sheet_to_csv(worksheet);
+            const workbook = XLSX.read(arrayBuffer, { type: "array", cellDates: true });
+            const targetSheetName =
+              workbook.SheetNames.find((n) => n.toLowerCase().includes("student")) ||
+              workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[targetSheetName];
+            const csvText = XLSX.utils.sheet_to_csv(worksheet, { dateNF: "dd/mm/yyyy" });
             setRawText(csvText);
             parseTextContent(csvText, selectedFile.name, mode);
           } else {
@@ -365,9 +497,22 @@ export default function SamasthaCsvImporterModal({
     processFile(droppedFile, activeTab);
   };
 
+  const handleClearFile = () => {
+    setFile(null);
+    setFileName("");
+    setRawText("");
+    setParsedStudents([]);
+    setDetectedMultipleClasses([]);
+    setSelectedClasses([]);
+    setErrorMsg(null);
+    setIsProcessing(false);
+    const inputEl = document.getElementById("samastha-file-input") as HTMLInputElement | null;
+    if (inputEl) inputEl.value = "";
+  };
+
   const handleSwitchTab = (newTab: "admission_register" | "class_wise") => {
+    if (lockedClassLevel && newTab === "admission_register") return;
     setActiveTab(newTab);
-    // If rawText already exists, immediately re-parse with the new mode
     if (rawText) {
       setIsProcessing(true);
       setTimeout(() => {
@@ -376,14 +521,12 @@ export default function SamasthaCsvImporterModal({
     }
   };
 
-  // Breakdown by class for Admission Register
   const classBreakdown = useMemo(() => {
     const counts: Record<string, number> = {};
     parsedStudents.forEach((st) => {
       const cls = st.classLevel || "Class 1";
       counts[cls] = (counts[cls] || 0) + 1;
     });
-    // Sort logically by class number
     return Object.entries(counts).sort((a, b) => {
       const numA = parseInt(a[0].replace(/\D/g, "") || "0", 10);
       const numB = parseInt(b[0].replace(/\D/g, "") || "0", 10);
@@ -391,7 +534,6 @@ export default function SamasthaCsvImporterModal({
     });
   }, [parsedStudents]);
 
-  // Filtered students based on selected classes (in Admission Register mode)
   const filteredStudents = useMemo(() => {
     if (activeTab === "admission_register") {
       if (selectedClasses.length === 0) return [];
@@ -407,20 +549,21 @@ export default function SamasthaCsvImporterModal({
     if (filteredStudents.length === 0) return;
 
     if (activeTab === "admission_register") {
-      // In Admission Register mode, preserve each student's class and default division to A
       const updated = filteredStudents.map((st) => ({
         ...st,
         classLevel: st.classLevel || "Class 1",
-        division: "A",
+        division: normalizeHubDivision(st.division),
       }));
       onImportStudents(updated);
       onClose();
     } else {
-      // In Class & Division mode, apply selected targetClass & targetDivision
       const updated = parsedStudents.map((st) => ({
         ...st,
-        classLevel: targetClass,
-        division: targetDivision || "A",
+        classLevel: lockedClassLevel || targetClass,
+        division:
+          lockedDivision && lockedDivision !== "All"
+            ? lockedDivision
+            : st.division || targetDivision || "A",
       }));
       onImportStudents(updated);
       onClose();
@@ -428,31 +571,41 @@ export default function SamasthaCsvImporterModal({
   };
 
   const allDetectedClassesList = classBreakdown.map(([cls]) => cls);
-  const isAllClassesSelected = allDetectedClassesList.length > 0 && selectedClasses.length === allDetectedClassesList.length;
+  const isAllClassesSelected =
+    allDetectedClassesList.length > 0 && selectedClasses.length === allDetectedClassesList.length;
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[94vh] flex flex-col overflow-hidden text-slate-900">
-        
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in">
+      <div
+        className={`rounded-t-3xl sm:rounded-3xl border shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden ${
+          isDark
+            ? "bg-slate-900 border-slate-800 text-slate-100"
+            : "bg-white border-slate-200 text-slate-900"
+        }`}
+      >
+        {/* Mobile Sheet Drag Handle */}
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
+
         {/* MODAL HEADER */}
-        <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between bg-emerald-50/70 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
+        <div
+          className={`p-4 sm:p-5 border-b flex items-center justify-between gap-3 shrink-0 ${
+            isDark ? "bg-emerald-950/40 border-slate-800" : "bg-emerald-50/70 border-slate-200"
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-sm sm:text-base text-slate-900">
-                  സമസ്ത പോർട്ടൽ ഡാറ്റ ഇമ്പോർട്ട് (Import Samastha Students)
-                </h3>
-                <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300 hidden sm:inline-block">
-                  online.samastha.info
-                </span>
-              </div>
-              <p className="text-[11px] sm:text-xs text-slate-600">
-                സമസ്ത ഓൺലൈൻ പോർട്ടലിലെ CSV അല്ലെങ്കിൽ Excel (.xlsx / .xls) ഫയൽ വഴി കുട്ടികളെ അപ്‌ലോഡ് ചെയ്യാം.
+            <div className="min-w-0">
+              <h3 className="font-extrabold text-sm sm:text-base truncate">
+                സമസ്ത CSV & മാസ്റ്റർ Excel ഇമ്പോർട്ട്
+              </h3>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                17-Column Master Excel അല്ലെങ്കിൽ സമസ്ത പോർട്ടൽ CSV അപ്‌ലോഡ് ചെയ്യാം
               </p>
             </div>
           </div>
@@ -460,30 +613,36 @@ export default function SamasthaCsvImporterModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition cursor-pointer shrink-0"
+            aria-label="Close"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* MODE SELECTOR TABS */}
-        <div className="p-3 bg-slate-100/80 border-b border-slate-200 grid grid-cols-2 gap-2 shrink-0">
+        <div
+          className={`p-2.5 border-b grid grid-cols-2 gap-2 shrink-0 ${
+            isDark ? "bg-slate-950/40 border-slate-800" : "bg-slate-100/80 border-slate-200"
+          }`}
+        >
           <button
             type="button"
-            disabled={true}
-            className="p-2.5 sm:p-3 rounded-2xl font-bold flex items-center justify-center gap-2 text-xs border border-slate-200/80 bg-slate-100/60 text-slate-400 opacity-60 cursor-not-allowed select-none"
-            title="ഈ ടാബ് ഇപ്പോൾ താൽക്കാലികമായി നിർത്തിവെച്ചിരിക്കുന്നു (Temporarily Disabled)"
+            disabled={Boolean(lockedClassLevel)}
+            onClick={() => handleSwitchTab("admission_register")}
+            className={`min-h-[44px] p-2.5 rounded-2xl font-bold transition flex items-center justify-center gap-2 text-xs border ${
+              lockedClassLevel
+                ? "opacity-50 cursor-not-allowed border-transparent text-slate-400"
+                : activeTab === "admission_register"
+                ? "bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-300 border-emerald-500 shadow-sm cursor-pointer"
+                : "bg-transparent text-slate-600 dark:text-slate-400 border-transparent hover:bg-white/60 cursor-pointer"
+            }`}
           >
-            <ClipboardList className="w-4 h-4 shrink-0 text-slate-400" />
+            <ClipboardList className="w-4 h-4 shrink-0" />
             <div className="text-left">
-              <div className="flex items-center gap-1.5 font-extrabold">
-                <span className="line-through decoration-slate-400">സമസ്ത അഡ്മിഷൻ രജിസ്റ്റർ</span>
-                <span className="text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded-md font-bold">
-                  താൽക്കാലികമായി നിർത്തിവെച്ചു (Disabled)
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-400 font-normal hidden sm:block">
-                ക്ലാസ്സ് & ഡിവിഷൻ ലിസ്റ്റ് ടാബ് ഉപയോഗിക്കുക
+              <div className="font-extrabold leading-tight">എല്ലാ ക്ലാസ്സുകളും / Excel</div>
+              <p className="text-[10px] opacity-75 font-normal hidden sm:block">
+                Master Excel & Admission Register
               </p>
             </div>
           </button>
@@ -491,176 +650,197 @@ export default function SamasthaCsvImporterModal({
           <button
             type="button"
             onClick={() => handleSwitchTab("class_wise")}
-            className={`p-2.5 sm:p-3 rounded-2xl font-bold transition flex items-center justify-center gap-2 text-xs cursor-pointer border ${
+            className={`min-h-[44px] p-2.5 rounded-2xl font-bold transition flex items-center justify-center gap-2 text-xs cursor-pointer border ${
               activeTab === "class_wise"
-                ? "bg-white text-emerald-900 border-emerald-500 shadow-sm ring-2 ring-emerald-500/20"
-                : "bg-transparent text-slate-600 border-transparent hover:bg-white/60 hover:text-slate-900"
+                ? "bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-300 border-emerald-500 shadow-sm"
+                : "bg-transparent text-slate-600 dark:text-slate-400 border-transparent hover:bg-white/60"
             }`}
           >
-            <Users className={`w-4 h-4 shrink-0 ${activeTab === "class_wise" ? "text-emerald-600" : "text-slate-400"}`} />
+            <Users className="w-4 h-4 shrink-0" />
             <div className="text-left">
-              <div className="flex items-center gap-1.5 font-extrabold">
-                <span>ക്ലാസ്സ് & ഡിവിഷൻ ലിസ്റ്റ്</span>
-                <span className="text-[9px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-md font-bold">
-                  Divisions (A, B, C)
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-500 font-normal hidden sm:block">
-                ഓരോ ക്ലാസ്സും ഡിവിഷനും പ്രത്യേകം ഡൗൺലോഡ് ചെയ്ത് അപ്‌ലോഡ് ചെയ്യാൻ
+              <div className="font-extrabold leading-tight">ക്ലാസ്സ് & ഡിവിഷൻ ലിസ്റ്റ്</div>
+              <p className="text-[10px] opacity-75 font-normal hidden sm:block">
+                ഒരു ക്ലാസ്സ് & ഡിവിഷൻ ഫയൽ
               </p>
             </div>
           </button>
         </div>
 
         {/* MODAL BODY */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
-
-          {/* TAB 1 CONTENT: ADMISSION REGISTER (ALL CLASSES IN 1 FILE) */}
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs flex-1">
           {activeTab === "admission_register" && (
-            <div className="space-y-4">
-              {/* CRITICAL WARNING / DISCLAIMER CARD */}
-              <div className="p-4 rounded-2xl bg-amber-50/90 border-2 border-amber-300 text-amber-950 space-y-2 shadow-xs">
-                <div className="flex items-center gap-2 font-black text-xs sm:text-sm text-amber-900">
-                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-                  <span>പ്രത്യേക ശ്രദ്ധയ്ക്ക് (Important Notice for Admission Register):</span>
+            <div className="space-y-3">
+              {/* 17-FIELD SAMPLE DOWNLOAD BANNER (ONLY ON MASTER EXCEL TAB) */}
+              <div
+                className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                  isDark
+                    ? "bg-slate-950/60 border-slate-800"
+                    : "bg-amber-50/80 border-amber-200/80"
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    17-Column Master Excel ടെംപ്ലേറ്റ് ലഭ്യമാണ്
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Adm No നിർബന്ധമില്ല · DOB ഏത് ഫോർമാറ്റിലും · ആധാർ അവസാന 6 അക്കം മാത്രം
+                  </p>
                 </div>
-                
-                <p className="text-xs font-semibold leading-relaxed text-amber-900">
-                  സമസ്ത അഡ്മിഷൻ രജിസ്റ്റർ (Admission Register) ഫയലിൽ <strong>ക്ലാസ്സ് (Class)</strong> വിവരങ്ങൾ മാത്രമേ ഉള്ളൂ; <strong>ഡിവിഷൻ (A, B, C...) രേഖപ്പെടുത്തിയിട്ടില്ല</strong>.
-                </p>
-
-                <div className="p-3 bg-white/90 rounded-xl border border-amber-200 text-xs space-y-2">
-                  <div className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <p className="font-bold text-slate-800 leading-relaxed">
-                      <span className="text-emerald-800 font-black">✅ ഡിവിഷൻ ഇല്ലാത്ത മദ്റസകൾക്ക് മാത്രം (Single Division):</span> നിങ്ങളുടെ മദ്റസയിൽ ക്ലാസ്സുകൾക്ക് പ്രത്യേക ഡിവിഷനുകൾ ഇല്ലെങ്കിൽ, ഈ ഒരൊറ്റ ഫയൽ അപ്‌ലോഡ് ചെയ്ത് 1 മുതൽ 12 വരെയുള്ള <strong>മുഴുവൻ ക്ലാസ്സുകളിലെയും കുട്ടികളെ ഒറ്റ ക്ലിക്കിൽ</strong> ഇവിടെ ഇമ്പോർട്ട് ചെയ്യാം!
-                    </p>
-                  </div>
-                  <div className="flex items-start gap-2 pt-1 border-t border-amber-100">
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                    <p className="font-bold text-slate-700 leading-relaxed">
-                      <span className="text-rose-700 font-black">⚠️ ഡിവിഷൻ ഉള്ള മദ്റസകൾ:</span> നിങ്ങളുടെ മദ്റസയിൽ ഒരേ ക്ലാസ്സിന് ഒന്നിലധികം ഡിവിഷനുകൾ (ഉദാ: 5A, 5B, 5C...) ഉണ്ടെങ്കിൽ, <strong>ദയവായി ഈ ടാബ് ഉപയോഗിക്കരുത്</strong>. പകരം മുകളിലെ രണ്ടാമത്തെ ടാബ് ആയ <strong>'ക്ലാസ്സ് & ഡിവിഷൻ ലിസ്റ്റ്'</strong> വഴി ഓരോ ഡിവിഷനിലെയും ഫയലുകൾ പ്രത്യേകം അപ്‌ലോഡ് ചെയ്യുക.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => downloadMasterStudentExcel("sample", existingStudents, madrasaName)}
+                    className="min-h-[44px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>സാമ്പിൾ Excel (.xlsx)</span>
+                  </button>
+                  {existingStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => downloadMasterStudentExcel("export", existingStudents, madrasaName)}
+                      className="min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 shrink-0 text-emerald-600" />
+                      <span className="hidden sm:inline">നിലവിലെ ലിസ്റ്റ് എക്സ്പോർട്ട്</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* HOW TO GET ADMISSION REGISTER BANNER */}
-              <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
-                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">1</span>
-                    <span>സമസ്ത പോർട്ടലിൽ നിന്നും അഡ്മിഷൻ രജിസ്റ്റർ ഡൗൺലോഡ് ചെയ്യുക:</span>
+                  <div className="font-bold flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                      1
+                    </span>
+                    <span>1 മുതൽ 12 വരെയുള്ള എല്ലാ ക്ലാസ്സുകളും ഒറ്റ മാസ്റ്റർ Excel / സമസ്ത CSV ഫയലിൽ ഇമ്പോർട്ട് ചെയ്യാം</span>
                   </div>
-                  <p className="text-[11px] text-slate-600">
-                    സമസ്ത സൈറ്റിൽ ലോഗിൻ ചെയ്ത് <strong>Admission Register</strong> പേജിൽ നിന്നും CSV അല്ലെങ്കിൽ Excel ഫയൽ ഡൗൺലോഡ് ചെയ്യുക.
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    ഫയലിൽ Class, Division കോളങ്ങൾ ഉണ്ടെങ്കിൽ മുഴുവൻ വിദ്യാർത്ഥികളും അതത് ക്ലാസ്സുകളിലേക്ക് ഒന്നിച്ച് ചേർക്കപ്പെടും.
                   </p>
                 </div>
-
                 <a
                   href="https://online.samastha.info/madrasa/students.php"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer text-xs"
+                  className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center justify-center gap-1.5 shrink-0 shadow-xs text-xs"
                 >
-                  <span>🌐 സമസ്ത പോർട്ടൽ</span>
+                  <span>സമസ്ത പോർട്ടൽ (പുതിയ ടാബിൽ)</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
             </div>
           )}
 
-          {/* TAB 2 CONTENT: CLASS & DIVISION WISE (FOR MADRASAS WITH DIVISIONS) */}
           {activeTab === "class_wise" && (
-            <div className="space-y-4">
-              {/* STEP 1: SAMASTHA DIRECT PORTAL LINK BANNER */}
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">1</span>
-                    <span>സമസ്ത പോർട്ടലിൽ നിന്നും ക്ലാസ്സ്/ഡിവിഷൻ ഫയൽ ഡൗൺലോഡ് ചെയ്യുക:</span>
+            <div className="space-y-3">
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-700">
+                  <div className="space-y-0.5">
+                    <p className="font-extrabold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                        1
+                      </span>
+                      <span>സമസ്ത പോർട്ടലിൽ നിന്ന് ക്ലാസ്സ് & ഡിവിഷൻ തിരിച്ച് CSV ഡൗൺലോഡ് ചെയ്യുക</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      സമസ്ത പോർട്ടലിൽ ക്ലാസ്സ് വൈസ് CSV ലഭ്യമാണ്. അവിടെ നിന്ന് ഡൗൺലോഡ് ചെയ്ത് ഇവിടെ നൽകുക.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    ക്ലാസ്സും ഡിവിഷനും തിരഞ്ഞെടുത്ത് വിദ്യാർത്ഥികളുടെ ലിസ്റ്റ് <strong>CSV</strong> അല്ലെങ്കിൽ <strong>Excel</strong> ആയി ഡൗൺലോഡ് ചെയ്യുക.
-                  </p>
+                  <a
+                    href="https://online.samastha.info/madrasa/students.php"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center justify-center gap-1.5 shrink-0 shadow-xs text-xs"
+                  >
+                    <span>സമസ്ത പോർട്ടൽ</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
                 </div>
 
-                <a
-                  href="https://online.samastha.info/madrasa/students.php"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center gap-1.5 shrink-0 shadow-xs cursor-pointer text-xs"
-                >
-                  <span>🌐 പോർട്ടൽ തുറക്കുക</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-
-              {/* STEP 2: TARGET CLASS & DIVISION SELECTORS */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      ക്ലാസ്സ് (Target Class):
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                      <span>ക്ലാസ്സ് (Target Class):</span>
+                      <span className="text-[10px] text-emerald-600 font-semibold">Smart Label</span>
                     </label>
                     <select
                       value={targetClass}
+                      disabled={Boolean(lockedClassLevel)}
                       onChange={(e) => setTargetClass(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-900 text-xs outline-none focus:border-emerald-600"
+                      className="w-full min-h-[44px] p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs outline-none focus:border-emerald-600 disabled:opacity-60"
                     >
-                      {["Class 1", "Class 2", "Class 3", "Class 4", "Class 5", "Class 6", "Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12"].map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
+                      {[
+                        "Class 1", "Class 2", "Class 3", "Class 4", "Class 5", "Class 6",
+                        "Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12",
+                      ].map((c) => {
+                        const countInC = existingStudents.filter(
+                          (s) => s.isActive !== false && normalizeClassLevel(s.classLevel) === c
+                        ).length;
+                        return (
+                          <option key={c} value={c}>
+                            {c} {countInC > 0 ? `· ${countInC} കുട്ടികൾ` : ""}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      ഡിവിഷൻ (Division):
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                      <span>ഡിവിഷൻ (Division):</span>
+                      <span className="text-[10px] text-emerald-600 font-semibold">Smart Select</span>
                     </label>
                     <select
                       value={targetDivision}
+                      disabled={Boolean(lockedDivision && lockedDivision !== "All")}
                       onChange={(e) => setTargetDivision(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-900 text-xs outline-none focus:border-emerald-600"
+                      className="w-full min-h-[44px] p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-xs outline-none focus:border-emerald-600 disabled:opacity-60"
                     >
-                      {["A", "B", "C", "D", "E", "General"].map((d) => (
-                        <option key={d} value={d}>Division {d}</option>
-                      ))}
+                      {["A", "B", "C", "D", "E", "General"].map((d) => {
+                        const countInDiv = existingStudents.filter(
+                          (s) =>
+                            s.isActive !== false &&
+                            normalizeClassLevel(s.classLevel) === targetClass &&
+                            normalizeHubDivision(s.division || "A") === d
+                        ).length;
+                        return (
+                          <option key={d} value={d}>
+                            Division {d} {countInDiv > 0 ? `(${countInDiv} കുട്ടികൾ)` : ""}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-600 bg-white rounded-xl p-2.5 border border-slate-200">
-                  ℹ️ നിങ്ങൾ അപ്‌ലോഡ് ചെയ്യുന്ന ഫയലിലെ എല്ലാ കുട്ടികളെയും <strong>{targetClass} - Division {targetDivision}</strong> ലേക്ക് ചേർക്കുന്നതാണ്.
-                </p>
               </div>
 
-              {/* SMART NOTIFICATION IF MULTIPLE CLASSES DETECTED IN THIS FILE */}
-              {detectedMultipleClasses.length > 1 && (
-                <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              {detectedMultipleClasses.length > 1 && !lockedClassLevel && (
+                <div className="p-3.5 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="space-y-0.5">
                     <p className="font-extrabold text-xs flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-blue-600" />
-                      <span>ഈ ഫയലിൽ ഒന്നിലധികം ക്ലാസ്സുകളുണ്ട് ({detectedMultipleClasses.length} ക്ലാസ്സുകൾ)!</span>
+                      <Sparkles className="w-4 h-4 text-sky-600" />
+                      <span>ഈ ഫയലിൽ {detectedMultipleClasses.length} ക്ലാസ്സുകൾ കണ്ടെത്തി!</span>
                     </p>
-                    <p className="text-[11px] text-blue-700">
-                      ഇത് അഡ്മിഷൻ രജിസ്റ്റർ ആണെങ്കിൽ, ക്ലാസ്സ് നഷ്ടപ്പെടാതെ എല്ലാ ക്ലാസ്സുകളിലേക്കും ഒരുമിച്ച് അപ്‌ലോഡ് ചെയ്യാൻ 'അഡ്മിഷൻ രജിസ്റ്റർ' മോഡിലേക്ക് മാറാം.
+                    <p className="text-[11px] opacity-85">
+                      എല്ലാ ക്ലാസ്സുകളെയും അവരവരുടെ ക്ലാസ്സിലേക്ക് ഇമ്പോർട്ട് ചെയ്യാൻ Multi-Class മോഡിലേക്ക് മാറാം.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleSwitchTab("admission_register")}
-                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl transition text-[11px] shrink-0 cursor-pointer shadow-xs"
+                    className="min-h-[44px] px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-extrabold rounded-xl transition text-xs shrink-0 cursor-pointer"
                   >
-                    അഡ്മിഷൻ രജിസ്റ്ററിലേക്ക് മാറുക
+                    Multi-Class-ലേക്ക് മാറുക
                   </button>
                 </div>
               )}
             </div>
           )}
 
-          {/* STEP 3: UNIFIED FILE SELECTION DROPZONE & BUTTON */}
-          <div className="space-y-3 pt-1">
-            {/* HIDDEN INPUT FOR FILE SELECTION */}
+          {/* FILE DROPZONE */}
+          <div className="space-y-3">
             <input
               id="samastha-file-input"
               type="file"
@@ -669,112 +849,118 @@ export default function SamasthaCsvImporterModal({
               className="hidden"
             />
 
-            {/* DROP AREA */}
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={handleDrop}
+              onClick={() => document.getElementById("samastha-file-input")?.click()}
               className={`border-2 border-dashed rounded-3xl p-5 sm:p-6 text-center transition cursor-pointer ${
                 file
-                  ? "border-emerald-500 bg-emerald-50/50"
-                  : "border-slate-300 hover:border-emerald-500 hover:bg-slate-50"
+                  ? "border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/30"
+                  : "border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:bg-slate-50 dark:hover:bg-slate-800/40"
               }`}
-              onClick={() => document.getElementById("samastha-file-input")?.click()}
             >
-              <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center mx-auto mb-2.5">
                 <Upload className="w-6 h-6" />
               </div>
 
               {fileName ? (
-                <div className="space-y-1">
-                  <p className="font-extrabold text-sm text-emerald-950 flex items-center justify-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <div className="space-y-2">
+                  <p className="font-extrabold text-sm text-emerald-900 dark:text-emerald-200 flex items-center justify-center gap-1.5 break-all">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>{fileName}</span>
                   </p>
-                  <p className="text-[11px] text-emerald-700">മറ്റൊരു ഫയൽ മാറ്റാൻ ഇവിടെ വീണ്ടും ക്ലിക്ക് ചെയ്യുക</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                      മറ്റൊരു ഫയൽ മാറ്റാൻ ടാപ്പ് ചെയ്യുക
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleClearFile();
+                      }}
+                      className="min-h-[36px] px-3 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 rounded-xl text-[11px] font-extrabold transition flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>ഫയൽ ക്ലിയർ ചെയ്യുക (Clear)</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-1">
-                  <p className="font-bold text-sm text-slate-800">
-                    {activeTab === "admission_register"
-                      ? "സമസ്ത അഡ്മിഷൻ രജിസ്റ്റർ CSV അല്ലെങ്കിൽ Excel ഫയൽ ഇവിടെ ഇടുക"
-                      : "സമസ്ത ക്ലാസ്സ് ലിസ്റ്റ് CSV അല്ലെങ്കിൽ Excel ഫയൽ ഇവിടെ ഇടുക"}
+                  <p className="font-bold text-sm">
+                    Excel (.xlsx / .xls) അല്ലെങ്കിൽ സമസ്ത CSV ഫയൽ അപ്‌ലോഡ് ചെയ്യുക
                   </p>
-                  <p className="text-[11px] text-slate-500">
-                    .CSV, .XLSX, .XLS ഫോർമാറ്റിലുള്ള ഫയലുകൾ സപ്പോർട്ട് ചെയ്യുന്നു (Drag & Drop or Click)
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Android / iPhone / Desktop എന്നിവയിൽ നേരിട്ട് ഫയൽ തിരഞ്ഞെടുക്കാം
                   </p>
                 </div>
               )}
             </div>
 
-            {/* SINGLE UNIFIED BUTTON FOR FILE SELECTION */}
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => document.getElementById("samastha-file-input")?.click()}
-                className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-extrabold rounded-2xl transition flex items-center justify-center gap-2.5 cursor-pointer shadow-md text-xs sm:text-sm"
+                className="flex-1 min-h-[48px] px-5 py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-extrabold rounded-2xl transition flex items-center justify-center gap-2 cursor-pointer shadow-md text-xs sm:text-sm"
               >
-                <FileSpreadsheet className="w-5 h-5 text-emerald-100" />
-                <span>ഫയൽ തിരഞ്ഞെടുക്കുക (Select CSV / Excel)</span>
+                <FileSpreadsheet className="w-5 h-5 shrink-0" />
+                <span>{fileName ? "മറ്റൊരു ഫയൽ തിരഞ്ഞെടുക്കുക" : "ഫയൽ തിരഞ്ഞെടുക്കുക (Select Excel / CSV)"}</span>
               </button>
-            </div>
 
-            <p className="text-center text-[11px] text-slate-500">
-              💡 ഫോണിലും (Android) കമ്പ്യൂട്ടറിലും സമസ്തയിൽ നിന്നുള്ള ഫയലുകൾ ഈ ഒറ്റ ബട്ടൺ വഴി നേരിട്ട് തിരഞ്ഞെടുക്കാം.
-            </p>
+              {(fileName || parsedStudents.length > 0 || errorMsg) && (
+                <button
+                  type="button"
+                  onClick={handleClearFile}
+                  className="min-h-[48px] px-4 py-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-extrabold rounded-2xl transition flex items-center justify-center gap-1.5 cursor-pointer text-xs shrink-0"
+                  title="അപ്‌ലോഡ് ചെയ്ത ഫയൽ ക്ലിയർ ചെയ്യുക"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span>ക്ലിയർ (Clear)</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* ERROR ALERT */}
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 font-bold flex items-center gap-2">
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 font-bold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* PARSED PREVIEW STATS & CLASS CHOOSER */}
           {parsedStudents.length > 0 && (
-            <div className="space-y-3 pt-2">
-              
-              {/* ADMISSION REGISTER CLASS SELECTION BOX (CHOOSE SPECIFIC CLASSES OR ALL CLASSES) */}
+            <div className="space-y-3 pt-1">
               {activeTab === "admission_register" && classBreakdown.length > 0 && (
-                <div className="p-4 rounded-2xl bg-emerald-50/70 border-2 border-emerald-300 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div>
-                      <div className="flex items-center gap-1.5 font-black text-xs sm:text-sm text-emerald-950">
-                        <Layers className="w-4 h-4 text-emerald-700" />
-                        <span>ഇമ്പോർട്ട് ചെയ്യേണ്ട ക്ലാസ്സുകൾ തിരഞ്ഞെടുക്കുക (Select Classes to Import):</span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 mt-0.5">
-                        ആവശ്യമുള്ള ക്ലാസ്സുകൾ മാത്രം ടിക്ക് ചെയ്യാം, അല്ലെങ്കിൽ എല്ലാ ക്ലാസ്സുകളും ഒരുമിച്ച് തിരഞ്ഞെടുക്കാം.
-                      </p>
+                <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-black text-xs sm:text-sm">
+                      <Layers className="w-4 h-4 text-emerald-600" />
+                      <span>ക്ലാസ്സുകൾ തിരഞ്ഞെടുക്കുക:</span>
                     </div>
-
-                    {/* QUICK TOGGLE BUTTONS */}
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setSelectedClasses(allDetectedClassesList)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                        className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-black transition cursor-pointer border ${
                           isAllClassesSelected
-                            ? "bg-emerald-700 text-white border-emerald-800 shadow-xs ring-2 ring-emerald-500/30"
-                            : "bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100"
+                            ? "bg-emerald-700 text-white border-emerald-800"
+                            : "bg-white dark:bg-slate-800 text-emerald-900 dark:text-emerald-300 border-emerald-300"
                         }`}
                       >
-                        ✓ എല്ലാ ക്ലാസ്സുകളും ({parsedStudents.length})
+                        ✓ എല്ലാം ({parsedStudents.length})
                       </button>
-                      
                       <button
                         type="button"
                         onClick={() => setSelectedClasses([])}
-                        className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                        className="min-h-[36px] px-2.5 py-1 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold cursor-pointer"
                       >
-                        ✕ എല്ലാം ഒഴിവാക്കുക
+                        ഒഴിവാക്കുക
                       </button>
                     </div>
                   </div>
 
-                  {/* SELECTABLE CLASS PILLS */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                     {classBreakdown.map(([cls, count]) => {
                       const isSelected = selectedClasses.includes(cls);
                       return (
@@ -788,155 +974,114 @@ export default function SamasthaCsvImporterModal({
                               setSelectedClasses([...selectedClasses, cls]);
                             }
                           }}
-                          className={`p-2 rounded-xl text-xs font-black transition flex items-center justify-between gap-2 cursor-pointer border shadow-2xs ${
+                          className={`min-h-[44px] p-2 rounded-xl text-xs font-black transition flex items-center justify-between gap-2 cursor-pointer border ${
                             isSelected
-                              ? `${getClassBadgeStyle(cls)} ring-2 ring-emerald-500/40 shadow-xs scale-[1.01]`
-                              : "bg-white text-slate-400 border-slate-200 opacity-60 hover:opacity-100 hover:border-slate-300"
+                              ? `${getClassBadgeStyle(cls)} ring-2 ring-emerald-500/40`
+                              : "bg-white dark:bg-slate-900 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60"
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 overflow-hidden">
-                            <div className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] font-black shrink-0 border ${
-                              isSelected ? "bg-emerald-600 text-white border-emerald-700" : "bg-slate-100 text-transparent border-slate-300"
-                            }`}>
-                              {isSelected ? "✓" : ""}
-                            </div>
-                            <span className="truncate">{cls}</span>
-                          </div>
-                          
-                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                            isSelected ? "bg-white/90 text-slate-900" : "bg-slate-100 text-slate-500"
-                          }`}>
+                          <span className="truncate">{cls}</span>
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-white/90 text-slate-900">
                             {count}
                           </span>
                         </button>
                       );
                     })}
                   </div>
-
-                  {/* SELECTION SUMMARY STATUS BAR */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-2 border-t border-emerald-200/80 font-bold">
-                    <span className="text-slate-700">
-                      തിരഞ്ഞെടുത്ത ക്ലാസ്സുകൾ: <strong className="text-emerald-950 font-black">{selectedClasses.length} / {classBreakdown.length}</strong>
-                    </span>
-                    <span className="text-emerald-900">
-                      ഇമ്പോർട്ട് ചെയ്യുന്ന കുട്ടികൾ: <strong className="text-emerald-950 font-black">{filteredStudents.length} / {parsedStudents.length}</strong>
-                    </span>
-                  </div>
                 </div>
               )}
 
-              {/* OVERALL STATS BAR */}
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                  <span className="font-black text-sm text-slate-900">
+                  <span className="font-black text-sm">
                     {filteredStudents.length} കുട്ടികൾ ഇമ്പോർട്ടിനായി തയ്യാർ!
                   </span>
-                  {activeTab === "admission_register" && filteredStudents.length !== parsedStudents.length && (
-                    <span className="text-[11px] text-slate-500 font-normal">
-                      (ആകെ {parsedStudents.length} കുട്ടികളിൽ)
-                    </span>
-                  )}
                 </div>
-
-                <div className="flex items-center gap-2 text-xs font-bold">
-                  <span className="text-blue-800 bg-blue-100/80 px-2.5 py-0.5 rounded-lg border border-blue-200">
-                    👦 ആൺകുട്ടികൾ: {boysCount}
-                  </span>
-                  <span className="text-pink-800 bg-pink-100/80 px-2.5 py-0.5 rounded-lg border border-pink-200">
-                    👧 പെൺകുട്ടികൾ: {girlsCount}
-                  </span>
+                <div className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  ആൺ: {boysCount} · പെൺ: {girlsCount}
                 </div>
               </div>
 
-              {/* WARNING IF NO CLASSES ARE CHECKED */}
               {activeTab === "admission_register" && selectedClasses.length === 0 && (
                 <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 font-bold flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>നിങ്ങൾ ക്ലാസ്സുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല. മുകളിലെ ക്ലാസ്സ് ബാഡ്ജുകളിൽ ക്ലിക്ക് ചെയ്യുകയോ 'എല്ലാ ക്ലാസ്സുകളും' ബട്ടൺ അമർത്തുകയോ ചെയ്യുക.</span>
+                  <span>കുറഞ്ഞത് ഒരു ക്ലാസ്സെങ്കിലും തിരഞ്ഞെടുക്കുക.</span>
                 </div>
               )}
 
-              {/* STUDENT PREVIEW TABLE */}
               {filteredStudents.length > 0 && (
-                <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-60 overflow-y-auto">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden max-h-56 overflow-y-auto">
                   <table className="w-full text-left text-xs border-collapse">
-                    <thead className="bg-slate-100 sticky top-0 text-[11px] font-extrabold text-slate-700 border-b border-slate-200">
+                    <thead className="bg-slate-100 dark:bg-slate-800 sticky top-0 text-[11px] font-extrabold border-b border-slate-200 dark:border-slate-700">
                       <tr>
-                        <th className="p-2.5">റോൾ/Adm</th>
-                        <th className="p-2.5">പേര് (Name)</th>
-                        <th className="p-2.5">അറബിക് പേര്</th>
-                        <th className="p-2.5">ക്ലാസ്സ് (Class)</th>
+                        <th className="p-2.5">റോൾ / Adm</th>
+                        <th className="p-2.5">പേര്</th>
+                        <th className="p-2.5">ക്ലാസ്സ് · ഡിവിഷൻ</th>
                         <th className="p-2.5">ലിംഗം</th>
-                        <th className="p-2.5">ഫോൺ നമ്പർ</th>
-                        <th className="p-2.5">രക്ഷിതാവ് (Father)</th>
+                        <th className="p-2.5">DOB / ആധാർ (Last 6)</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredStudents.slice(0, 20).map((st, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50 transition">
-                          <td className="p-2 font-mono font-bold text-slate-700">{st.admissionNumber}</td>
-                          <td className="p-2 font-bold text-slate-900">{st.name}</td>
-                          <td className="p-2">
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${getClassBadgeStyle(st.classLevel || targetClass)}`}>
-                              {st.classLevel || targetClass}
-                            </span>
-                          </td>
-                          <td className="p-2">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              st.gender === "Male" ? "bg-blue-50 text-blue-700" : "bg-pink-50 text-pink-700"
-                            }`}>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredStudents.slice(0, 20).map((st, idx) => {
+                        const previewCls = activeTab === "class_wise" ? (lockedClassLevel || targetClass) : st.classLevel;
+                        const previewDiv = activeTab === "class_wise"
+                          ? (lockedDivision && lockedDivision !== "All" ? lockedDivision : st.division || targetDivision || "A")
+                          : st.division;
+                        return (
+                          <tr key={st.admissionNumber ? `${st.admissionNumber}-${idx}` : `csv-st-${idx}`}>
+                            <td className="p-2 font-mono text-[11px] font-bold">
+                              {st.rollNo || st.admissionNumber || "-"}
+                            </td>
+                            <td className="p-2 font-bold">{st.name}</td>
+                            <td className="p-2 text-[11px] font-bold">
+                              {previewCls} · Div {previewDiv}
+                            </td>
+                            <td className="p-2 text-[11px]">
                               {st.gender === "Male" ? "ആൺ" : "പെൺ"}
-                            </span>
-                          </td>
-                          <td className="p-2 font-mono text-[11px] text-slate-600">{st.phone || "-"}</td>
-                          <td className="p-2 text-slate-700 text-[11px]">{st.fatherName || "-"}</td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="p-2 font-mono text-[11px] text-slate-500">
+                              {st.dob || "-"} {st.aadhaar ? `· ***${st.aadhaar}` : ""}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
-
-              {filteredStudents.length > 20 && (
-                <p className="text-[10px] text-slate-500 text-center">
-                  (ബാക്കി {filteredStudents.length - 20} കുട്ടികളുടെ വിവരങ്ങളും ഇമ്പോർട്ടിൽ ഉൾപ്പെടുന്നതാണ്)
-                </p>
-              )}
             </div>
           )}
-
         </div>
 
-        {/* MODAL FOOTER */}
-        <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
+        {/* STICKY MODAL FOOTER */}
+        <div
+          className={`p-4 border-t flex items-center justify-between gap-2 shrink-0 ${
+            isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
+          }`}
+        >
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-xl border border-slate-300 transition cursor-pointer text-xs"
+            className="min-h-[44px] px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-300 font-bold rounded-xl border border-slate-300 dark:border-slate-700 transition cursor-pointer text-xs"
           >
-            റദ്ദാക്കുക (Cancel)
+            റദ്ദാക്കുക
           </button>
 
           <button
             type="button"
             disabled={filteredStudents.length === 0 || isProcessing}
             onClick={handleApplyImport}
-            className="px-5 sm:px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center gap-2 cursor-pointer shadow-md disabled:opacity-50 text-xs sm:text-sm"
+            className="min-h-[48px] flex-1 sm:flex-initial px-5 sm:px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition flex items-center justify-center gap-2 cursor-pointer shadow-md disabled:opacity-50 text-xs sm:text-sm"
           >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">
               {activeTab === "admission_register"
-                ? isAllClassesSelected
-                  ? `മുഴുവൻ ക്ലാസ്സുകളിലെയും (${filteredStudents.length} കുട്ടികൾ) ഇമ്പോർട്ട് ചെയ്യുക`
-                  : selectedClasses.length > 0
-                  ? `തിരഞ്ഞെടുത്ത ${selectedClasses.length} ക്ലാസ്സുകളിലെ (${filteredStudents.length} കുട്ടികൾ) ഇമ്പോർട്ട് ചെയ്യുക`
-                  : `ഒരു ക്ലാസ്സെങ്കിലും തിരഞ്ഞെടുക്കുക`
-                : `${targetClass} (${targetDivision}) ലേക്ക് ${parsedStudents.length} കുട്ടികളെ ചേർക്കുക`}
+                ? `${filteredStudents.length} കുട്ടികളെ ഇമ്പോർട്ട് ചെയ്യുക`
+                : `${targetClass} (${targetDivision}) · ${parsedStudents.length} കുട്ടികളെ ചേർക്കുക`}
             </span>
           </button>
         </div>
-
       </div>
     </div>
   );

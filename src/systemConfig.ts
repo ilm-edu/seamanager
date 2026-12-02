@@ -1,6 +1,7 @@
-import { doc, getDoc, setDoc, onSnapshot } from "firebase/firestore";
+import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 import { SuperAdminUser, AccountsUser } from "./types";
+import { getSuperAdminAuthHeaders } from "./utils/adminAuthHeaders";
 
 export type { SuperAdminUser, AccountsUser };
 
@@ -50,9 +51,9 @@ export const defaultAppModulesStatus: Record<AppModuleKey, AppModuleSetting> = {
     id: "result",
     nameEn: "Exam Result Management",
     nameMl: "പരീക്ഷാ ഫല മാനേജ്മെന്റ്",
-    status: "active", // can be toggled to maintenance/coming_soon/hidden
-    statusNoticeMl: "പരീക്ഷാ ഫല മാനേജ്‌മെന്റ് സിസ്റ്റം ഉടൻ പൂർണ്ണമായും സജ്ജമാകും.",
-    statusNoticeEn: "Exam result management system is being updated.",
+    status: "active",
+    statusNoticeMl: "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+    statusNoticeEn: "Fully live and active.",
     badgeTextMl: "സജീവം • Live",
     showToPublic: true,
   },
@@ -60,10 +61,10 @@ export const defaultAppModulesStatus: Record<AppModuleKey, AppModuleSetting> = {
     id: "tarbiyah",
     nameEn: "Tarbiyah & Continuous Evaluation",
     nameMl: "തർബിയ്യത്ത് & നിരന്തര മൂല്യനിർണ്ണയം",
-    status: "maintenance", // by default under maintenance/coming soon as user requested
-    statusNoticeMl: "തർബിയ്യത്ത് & നിരന്തര മൂല്യനിർണ്ണയ ആപ്പ് നിർമ്മാണത്തിലാണ്. ഉടൻ തന്നെ ലഭ്യമാകും.",
-    statusNoticeEn: "Tarbiyah continuous evaluation module is under development and will be live soon.",
-    badgeTextMl: "നിർമ്മാണത്തിലാണ് • In Progress",
+    status: "active",
+    statusNoticeMl: "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+    statusNoticeEn: "Fully live and active.",
+    badgeTextMl: "സജീവം • Live",
     showToPublic: true,
   }
 };
@@ -177,12 +178,6 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
       };
       saveLocalSystemConfig(merged);
       try { sessionStorage.setItem("madrasa_sys_cfg_loaded", "1"); } catch (e) {}
-      // Warm up server cache so subsequent visitors use 0 Firestore reads
-      fetch("/api/system-config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(merged)
-      }).catch(() => {});
       return merged;
     }
   } catch (e) {
@@ -197,13 +192,16 @@ export async function updateRemoteSystemConfig(config: SystemConfig): Promise<bo
   let firestoreSuccess = false;
   let serverSuccess = false;
 
+  // Clean undefined properties so Firestore setDoc never throws an unsupported field value error
+  const cleanPayload = JSON.parse(JSON.stringify({
+    ...config,
+    updatedAt: new Date().toISOString()
+  }));
+
   // 1. Save to Cloud Firestore
   try {
     const docRef = doc(db, "system_settings", "global_config");
-    await setDoc(docRef, {
-      ...config,
-      updatedAt: new Date().toISOString(),
-    }, { merge: true });
+    await setDoc(docRef, cleanPayload, { merge: true });
     firestoreSuccess = true;
   } catch (e) {
     console.warn("Could not update remote system config on Firestore:", e);
@@ -211,10 +209,11 @@ export async function updateRemoteSystemConfig(config: SystemConfig): Promise<bo
 
   // 2. Save to Server Persistence API
   try {
+    const authHeaders = await getSuperAdminAuthHeaders(true);
     const res = await fetch("/api/system-config", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config)
+      headers: authHeaders,
+      body: JSON.stringify(cleanPayload)
     });
     if (res.ok) {
       serverSuccess = true;
@@ -269,6 +268,21 @@ export async function addSuperAdminUser(email: string, name?: string, addedBy?: 
   };
 
   await updateRemoteSystemConfig(updatedConfig);
+
+  // Also sync admin record to Firestore /admins/ collection for firestore.rules authorization
+  try {
+    const safeDocId = cleanEmail.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    await setDoc(doc(db, "admins", safeDocId), {
+      email: cleanEmail,
+      name: newAdmin.name,
+      role: "superadmin",
+      addedAt: newAdmin.addedAt,
+      addedBy: newAdmin.addedBy
+    }, { merge: true });
+  } catch (err) {
+    console.warn("Could not write admin record to Firestore /admins/:", err);
+  }
+
   return { success: true, list: updatedList };
 }
 
@@ -301,6 +315,15 @@ export async function removeSuperAdminUser(email: string): Promise<{ success: bo
   };
 
   await updateRemoteSystemConfig(updatedConfig);
+
+  // Remove admin record from Firestore /admins/
+  try {
+    const safeDocId = cleanEmail.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    await deleteDoc(doc(db, "admins", safeDocId));
+  } catch (err) {
+    console.warn("Could not remove admin from Firestore /admins/:", err);
+  }
+
   return { success: true, list: updatedList };
 }
 

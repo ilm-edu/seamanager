@@ -42,24 +42,25 @@ export default function SaveWorkPromptModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-200 no-print">
       <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden text-slate-800">
-        {/* Header with Emerald & Amber Accent */}
-        <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white p-6 relative">
+        {/* Header */}
+        <div className="bg-white border-b border-slate-200 text-slate-900 p-5 sm:p-6 relative">
           <button
             onClick={handleDismiss}
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-full bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            aria-label="Close"
+            className="absolute top-4 right-4 min-h-[44px] min-w-[44px] text-slate-500 hover:text-slate-900 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
           
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shadow-inner">
-              <Cloud className="w-6 h-6 animate-pulse" />
+          <div className="flex items-center gap-3.5 pr-10">
+            <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
+              <Cloud className="w-5 h-5" />
             </div>
             <div>
-              <span className="text-3xs font-extrabold uppercase tracking-widest text-amber-300 bg-amber-950/70 px-2 py-0.5 rounded-md border border-amber-500/30">
+              <span className="inline-block text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                 {lang === "ml" ? "ഡാറ്റാ സുരക്ഷ" : "Data Preservation"}
               </span>
-              <h2 className="text-base sm:text-lg font-black tracking-tight text-white mt-1">
+              <h2 className="text-base sm:text-lg font-display font-bold tracking-tight text-slate-900 mt-0.5">
                 {lang === "ml" ? "ഡാറ്റ പിന്നീട് ലഭിക്കാൻ ലോഗിൻ ചെയ്യണോ?" : "Save Your Entered Madrasa Data?"}
               </h2>
             </div>

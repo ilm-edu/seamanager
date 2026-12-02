@@ -1,0 +1,358 @@
+{
+  "OyzQ7Og6dcWKLoi13EeBCyNaMtC3": {
+    "pendingPatches": [],
+    "pinSecurityByUsthad": {},
+    "instId": "OyzQ7Og6dcWKLoi13EeBCyNaMtC3",
+    "madrasaProfile": {
+      "madrasaName": "Hidayathul Islam Higher secondary Madrasa",
+      "madrasaRegNo": "1664",
+      "madrasaPlace": "Mowancheri",
+      "madrasaWhatsapp": "9995669170",
+      "academicYear": "2025-2026",
+      "autoCalculateMeeladCategory": true,
+      "siblingSecurityMode": "strict_family_phone",
+      "studentPinSource": "dob",
+      "activeExamTerm": "annual",
+      "seatingPublished": false,
+      "timetablePublished": false,
+      "seatingMode": "fixed"
+    },
+    "usthads": [],
+    "students": [],
+    "deletedStudentIds": [
+      {
+        "deletedBy": "Sadar Admin",
+        "studentId": "stu-sam-g01664023",
+        "deletedAt": "2026-11-16T05:57:11.253Z",
+        "classLevel": "Class 1",
+        "name": "ADAM AIZAN.O.P"
+      },
+      {
+        "deletedBy": "Sadar Admin",
+        "classLevel": "Class 1",
+        "studentId": "stu-sam-g01664027",
+        "name": "IHAAN ISMAYIL",
+        "deletedAt": "2026-11-16T05:57:12.873Z"
+      },
+      {
+        "deletedAt": "2026-11-16T05:57:14.157Z",
+        "classLevel": "Class 1",
+        "studentId": "stu-sam-g01664012",
+        "name": "Shan riyas",
+        "deletedBy": "Sadar Admin"
+      },
+      {
+        "classLevel": "Class 1",
+        "name": "Ayisha Ayrin TV",
+        "deletedAt": "2026-11-16T05:57:15.321Z",
+        "deletedBy": "Sadar Admin",
+        "studentId": "stu-sam-g01664028"
+      },
+      {
+        "deletedAt": "2026-11-16T05:57:17.499Z",
+        "name": "Fathima.op",
+        "deletedBy": "Sadar Admin",
+        "classLevel": "Class 1",
+        "studentId": "stu-sam-g01664008"
+      },
+      {
+        "studentId": "stu-sam-g01664018",
+        "name": "Hannah fatwima",
+        "deletedBy": "Sadar Admin",
+        "deletedAt": "2026-11-16T05:57:25.890Z",
+        "classLevel": "Class 1"
+      }
+    ],
+    "classDivisionsMap": {
+      "Class 4": [
+        {
+          "id": "c4-A",
+          "boys": 0,
+          "girls": 0,
+          "division": "A"
+        },
+        {
+          "division": "B",
+          "boys": 0,
+          "id": "c-Class 4-B-1792309218263",
+          "girls": 0
+        }
+      ],
+      "Class 5": [
+        {
+          "boys": 0,
+          "girls": 0,
+          "division": "A",
+          "id": "c5-A"
+        }
+      ],
+      "Class 11": [
+        {
+          "boys": 0,
+          "girls": 0,
+          "id": "c11-A",
+          "division": "A"
+        }
+      ],
+      "Class 2": [
+        {
+          "boys": 0,
+          "id": "c-Class 2-B-1792308896730",
+          "girls": 0,
+          "division": "B"
+        },
+        {
+          "id": "Class 2-A-1796031145474",
+          "girls": 0,
+          "boys": 0,
+          "division": "A"
+        }
+      ],
+      "Class 12": [
+        {
+          "boys": 0,
+          "division": "A",
+          "id": "c12-A",
+          "girls": 0
+        }
+      ],
+      "Class 6": [
+        {
+          "id": "c6-A",
+          "girls": 0,
+          "division": "A",
+          "boys": 0
+        }
+      ],
+      "Class 10": [
+        {
+          "boys": 0,
+          "id": "c10-A",
+          "division": "A",
+          "girls": 0
+        }
+      ],
+      "Class 8": [
+        {
+          "girls": 0,
+          "division": "A",
+          "id": "c8-A",
+          "boys": 0
+        }
+      ],
+      "Class 3": [
+        {
+          "id": "c3-A",
+          "boys": 0,
+          "division": "A",
+          "girls": 0
+        },
+        {
+          "girls": 0,
+          "division": "B",
+          "id": "Class 3-B-1796031144216",
+          "boys": 0
+        }
+      ],
+      "Class 9": [
+        {
+          "id": "c9-A",
+          "division": "A",
+          "girls": 0,
+          "boys": 0
+        }
+      ],
+      "Class 1": [
+        {
+          "girls": 0,
+          "division": "A",
+          "id": "c1-A",
+          "boys": 0
+        },
+        {
+          "boys": 0,
+          "division": "B",
+          "id": "Class 1-B-1796031146884",
+          "girls": 0
+        }
+      ],
+      "Class 7": [
+        {
+          "girls": 0,
+          "division": "A",
+          "id": "c7-A",
+          "boys": 0
+        }
+      ]
+    },
+    "classTimetables": {},
+    "examTitle": "വാർഷിക പൊതുപരീക്ഷ ഫലം 2026",
+    "examTerm": "annual",
+    "examSettings": {
+      "defaultMaxMark": 50,
+      "defaultPassMark": 18,
+      "defaultWorkingDays": 180,
+      "classWorkingDays": {},
+      "subjectRules": {
+        "ഖുർആൻ": {
+          "subject": "ഖുർആൻ",
+          "maxMark": 50,
+          "passMark": 20
+        },
+        "തഫ്ഹീമുത്തിലാവ": {
+          "subject": "തഫ്ഹീമുത്തിലാവ",
+          "maxMark": 50,
+          "passMark": 20
+        },
+        "ദുറൂസ് അറബി മലയാളം": {
+          "subject": "ദുറൂസ് അറബി മലയാളം",
+          "maxMark": 50,
+          "passMark": 20
+        },
+        "കേട്ടെഴുത്ത്": {
+          "subject": "കേട്ടെഴുത്ത്",
+          "maxMark": 50,
+          "passMark": 20
+        }
+      },
+      "gradeRules": [
+        {
+          "id": "g_aplus",
+          "grade": "A+",
+          "label": "മുമ്താസ് (A+ Distinction)",
+          "minMark": 45,
+          "maxMark": 50,
+          "minPercentage": 90,
+          "maxPercentage": 100,
+          "isPass": true
+        },
+        {
+          "id": "g_a",
+          "grade": "A",
+          "label": "ജയ്യിദ് ജിദ്ദൻ (A First Class)",
+          "minMark": 40,
+          "maxMark": 44,
+          "minPercentage": 80,
+          "maxPercentage": 89,
+          "isPass": true
+        },
+        {
+          "id": "g_bplus",
+          "grade": "B+",
+          "label": "ജയ്യിദ് പ്ലസ് (B+ High Second)",
+          "minMark": 35,
+          "maxMark": 39,
+          "minPercentage": 70,
+          "maxPercentage": 79,
+          "isPass": true
+        },
+        {
+          "id": "g_b",
+          "grade": "B",
+          "label": "ജയ്യിദ് (B Second Class)",
+          "minMark": 30,
+          "maxMark": 34,
+          "minPercentage": 60,
+          "maxPercentage": 69,
+          "isPass": true
+        },
+        {
+          "id": "g_cplus",
+          "grade": "C+",
+          "label": "മഖ്ബൂൽ പ്ലസ് (C+ High Third)",
+          "minMark": 25,
+          "maxMark": 29,
+          "minPercentage": 50,
+          "maxPercentage": 59,
+          "isPass": true
+        },
+        {
+          "id": "g_c",
+          "grade": "C",
+          "label": "മഖ്ബൂൽ (C Third Class)",
+          "minMark": 20,
+          "maxMark": 24,
+          "minPercentage": 40,
+          "maxPercentage": 49,
+          "isPass": true
+        },
+        {
+          "id": "g_dplus",
+          "grade": "D+",
+          "label": "പാസ്സ് (D+ Pass)",
+          "minMark": 18,
+          "maxMark": 19,
+          "minPercentage": 36,
+          "maxPercentage": 39,
+          "isPass": true
+        },
+        {
+          "id": "g_d",
+          "grade": "D",
+          "label": "പരാജയം (D Not Passed / തോറ്റു)",
+          "minMark": 0,
+          "maxMark": 17,
+          "minPercentage": 0,
+          "maxPercentage": 35,
+          "isPass": false
+        }
+      ],
+      "displayMode": "marks_and_grades",
+      "showRank": false,
+      "showPercentage": true,
+      "showTotalMarks": true,
+      "showAttendance": true,
+      "showSubjectMarks": true,
+      "enableAnnualSplitMarks": false,
+      "ignoreCePracticalSplits": false,
+      "collapseAllSplitsToTe": false,
+      "useLocalMaxOverride": false,
+      "showSubMarksInReport": true,
+      "showSubColumnsInPrintMarklist": true,
+      "passCriteria": "all_subjects",
+      "publicSearchMethod": "dropdown",
+      "publicAccessMode": "direct",
+      "securityMode": "direct",
+      "accessPassword": "",
+      "requireCaptcha": true,
+      "scheduleEnabled": false,
+      "scheduledPublishTime": "",
+      "countdownTitle": "പരീക്ഷാ ഫലപ്രഖ്യാപനം ഉടൻ",
+      "publishedClasses": {},
+      "absentFail": true,
+      "siblingSecurityMode": "strict_family_phone"
+    },
+    "resultsClasses": {},
+    "classSubmissions": {},
+    "resultsByTerm": {
+      "quarterly": {
+        "examTitle": "പാദവാർഷിക പരീക്ഷ ഫലം 2026",
+        "classes": {},
+        "classSubmissions": {},
+        "isPublishedToParents": false,
+        "updatedAt": "2026-12-01T17:30:54.540Z"
+      },
+      "annual": {
+        "examTitle": "വാർഷിക പൊതുപരീക്ഷ ഫലം 2026",
+        "classes": {},
+        "classSubmissions": {},
+        "isPublishedToParents": false,
+        "updatedAt": "2026-12-01T17:56:39.118Z"
+      },
+      "half_yearly": {
+        "examTitle": "അർദ്ധവാർഷിക പരീക്ഷ ഫലം 2026",
+        "classes": {},
+        "classSubmissions": {},
+        "isPublishedToParents": false,
+        "updatedAt": "2026-12-01T17:31:02.954Z"
+      }
+    },
+    "seatingSummary": {},
+    "dailySeatingSummary": {},
+    "meeladData": null,
+    "feeRules": [],
+    "feePayments": [],
+    "feeRefunds": [],
+    "updatedAt": "2026-12-01T17:56:39.119Z"
+  }
+}

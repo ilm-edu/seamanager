@@ -9,10 +9,10 @@ import {
   AlertCircle,
   Calendar,
   Key,
-  Package,
   Settings,
   ExternalLink,
-  ArrowRight
+  ArrowRight,
+  X
 } from "lucide-react";
 import { 
   SaaSInstitutionProfile, 
@@ -23,6 +23,7 @@ import {
   isSuperAdminEmail
 } from "../authService";
 import { Language } from "../translations";
+import { InlineLoginSpinner } from "./PortalLoadingSkeleton";
 
 export type { SaaSInstitutionProfile };
 
@@ -35,7 +36,7 @@ interface AuthModalProps {
   lang: Language;
   saveDataPrompt?: boolean;
   isSuperAdmin?: boolean;
-  onOpenSuperAdminTab?: (tab: "madrasas" | "timetables" | "orders" | "commercial" | "system_settings") => void;
+  onOpenSuperAdminTab?: (tab: "madrasas" | "timetables" | "system_settings") => void;
   onOpenQuickLicenseModal?: () => void;
 }
 
@@ -211,21 +212,20 @@ export default function AuthModal({
         setTimeout(() => onClose(), 500);
       }
     } catch (err: any) {
-      console.error("Google login error:", err);
       const code = err?.code || "";
       const msg = err?.message || "";
-      if (msg === "POPUP_BLOCKED" || code === "auth/popup-blocked" || code === "auth/cancelled-popup-request" || msg.includes("popup")) {
-        setIsPopupBlocked(true);
-        setErrorMsg(
-          lang === "ml" 
-            ? "ഗൂഗിൾ ലോഗിൻ പോപ്പപ്പ് ബ്രൗസർ തടഞ്ഞു (Popup Blocked). താഴെ കാണുന്ന ബട്ടൺ വഴി ലോഗിൻ ചെയ്യാൻ ശ്രമിക്കുക."
-            : "Google login popup was blocked. Please click 'Try Alternative Login' below."
-        );
-      } else if (code === "auth/popup-closed-by-user") {
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
         setErrorMsg(
           lang === "ml"
-            ? "ലോഗിൻ വിൻഡോ ക്ലോസ് ചെയ്തു (Popup closed by user). വീണ്ടും ശ്രമിക്കുക."
-            : "Sign-in popup was closed before completing. Please try again."
+            ? "ഗൂഗിൾ ലോഗിൻ വിൻഡോ പൂർത്തിയാകുന്നതിന് മുമ്പ് അടച്ചു. വീണ്ടും ശ്രമിക്കുക."
+            : "Sign-in window was closed before completing. Please try again."
+        );
+      } else if (msg === "POPUP_BLOCKED" || code === "auth/popup-blocked") {
+        setIsPopupBlocked(true);
+        setErrorMsg(
+          lang === "ml"
+            ? "ഗൂഗിൾ ലോഗിൻ പോപ്പപ്പ് ബ്രൗസർ തടഞ്ഞു (Popup Blocked). താഴെ കാണുന്ന ബട്ടൺ വഴി ലോഗിൻ ചെയ്യാൻ ശ്രമിക്കുക."
+            : "Google login popup was blocked. Please click 'Try Alternative Login' below."
         );
       } else if (code === "auth/network-request-failed") {
         setErrorMsg(
@@ -236,11 +236,12 @@ export default function AuthModal({
       } else if (code === "auth/operation-not-supported-in-this-environment") {
         setErrorMsg(
           lang === "ml"
-            ? "ഈ ബ്രൗസർ എൻവയോൺമെന്റിൽ ലോഗിൻ തടസ്സപ്പെട്ടു. ദയവായി താഴെയുള്ള ഡയറക്ട് ലോഗിൻ അല്ലെങ്കിൽ ക്വിക്ക് QR ഉപയോഗിക്കുക."
-            : "Redirect login is not supported in this frame. Please use Direct Sign-in or QR Login."
+            ? "ഈ ബ്രൗസർ എൻവയോൺമെന്റിൽ ലോഗിൻ തടസ്സപ്പെട്ടു. ദയവായി താഴെയുള്ള ക്വിക്ക് QR ലോഗിൻ ഉപയോഗിക്കുക."
+            : "Redirect login is not supported in this frame. Please use Quick QR Login below."
         );
       } else {
-        setErrorMsg(err.message || (lang === "ml" ? "ഗൂഗിൾ ലോഗിൻ ചെയ്യുന്നതിൽ തടസ്സം നേരിട്ടു." : "Google Sign-In failed. Please try again."));
+        console.error("Google login error:", err);
+        setErrorMsg(err?.message || (lang === "ml" ? "ഗൂഗിൾ ലോഗിൻ ചെയ്യുന്നതിൽ തടസ്സം നേരിട്ടു." : "Google Sign-In failed. Please try again."));
       }
       setLoading(false);
     }
@@ -280,47 +281,79 @@ export default function AuthModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden text-slate-800">
-        {/* Header */}
-        <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-slate-900 text-white p-6 relative">
-          <button
-            onClick={onClose}
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-full bg-white/10 hover:bg-white/20 transition cursor-pointer"
-          >
-            ✕
-          </button>
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-400">
-              <User className="w-6 h-6" />
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#F8FAFC] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden text-slate-900"
+      >
+        {/* Sticky Clean Enterprise Light Sheet Header */}
+        <div className="bg-white border-b border-slate-200 px-5 pt-2.5 sm:pt-5 pb-4 shrink-0">
+          <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto mb-3 sm:hidden" />
+
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
+                <User className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="inline-block text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                  {saveDataPrompt
+                    ? (lang === "ml" ? "ഡാറ്റ സുരക്ഷിതമാക്കാം" : "Save Your Data")
+                    : (lang === "ml" ? "യൂസർ അക്കൗണ്ട്" : "User Account")}
+                </span>
+                <h2 className="text-base sm:text-lg font-display font-bold tracking-tight text-slate-900 mt-0.5 truncate">
+                  {currentUser
+                    ? (lang === "ml" ? "സ്ഥാപനത്തിന്റെ അക്കൗണ്ട്" : "Institution Account")
+                    : saveDataPrompt
+                    ? (lang === "ml" ? "ഡാറ്റ സേവ് ചെയ്യാൻ ലോഗിൻ ചെയ്യുക" : "Login to Save & Sync Data")
+                    : (lang === "ml" ? "സ്ഥാപന ലോഗിൻ / രജിസ്ട്രേഷൻ" : "Institution Login & Registration")}
+                </h2>
+              </div>
             </div>
-            <div>
-              <span className="text-3xs font-extrabold uppercase tracking-widest text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-500/30">
-                {saveDataPrompt ? (lang === "ml" ? "ഡാറ്റ സുരക്ഷിതമാക്കാം" : "Save Your Data") : "User Account"}
-              </span>
-              <h2 className="text-lg font-black tracking-tight text-white mt-1">
-                {currentUser 
-                  ? (lang === "ml" ? "സ്ഥാപനത്തിന്റെ അക്കൗണ്ട്" : "Institution Account") 
-                  : saveDataPrompt
-                  ? (lang === "ml" ? "ഡാറ്റ തിരികെ ലഭിക്കാൻ ലോഗിൻ ചെയ്യുക" : "Login to Save & Sync Data")
-                  : (lang === "ml" ? "സ്ഥാപന ലോഗിൻ / രജിസ്ട്രേഷൻ" : "Institution Login & Portal Access")}
-              </h2>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {/* In-Modal Language Toggle */}
+              <div className="flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = lang === "ml" ? "en" : "ml";
+                    try { localStorage.setItem("madrasa_app_lang", next); window.location.reload(); } catch {}
+                  }}
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer bg-white text-slate-900 shadow-2xs"
+                  title="Switch Language"
+                >
+                  <span>{lang === "ml" ? "മലയാളം" : "English"}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
         </div>
 
-        {/* Body */}
-        <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+        {/* Scrollable Sheet Body */}
+        <div className="p-4 sm:p-5 space-y-4 flex-1 overflow-y-auto pb-safe">
           {saveDataPrompt && !currentUser && (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start gap-2.5">
-              <span className="text-base shrink-0">💾</span>
+              <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <strong className="font-bold block">
+                <strong className="font-bold block text-amber-950">
                   {lang === "ml" ? "തയ്യാറാക്കിയ വിവരങ്ങൾ നഷ്ടപ്പെടാതെ സൂക്ഷിക്കാം" : "Save Your Progress to Cloud"}
                 </strong>
-                <span className="text-amber-800 text-2xs leading-relaxed">
+                <span className="text-amber-800 text-[11px] leading-relaxed">
                   {lang === "ml"
-                    ? "ഇപ്പോൾ ലോഗിൻ ചെയ്താൽ നിങ്ങൾ നൽകിയ കുട്ടികളുടെ ലിസ്റ്റും സീറ്റിംഗും ഏത് മൊബൈലിൽ നിന്നും കമ്പ്യൂട്ടറിൽ നിന്നും വീണ്ടും ലഭ്യമാകും."
+                    ? "ഇപ്പോൾ ലോഗിൻ ചെയ്താൽ കുട്ടികളുടെ ലിസ്റ്റും സീറ്റിംഗും ഏത് ഫോണിൽ നിന്നും കമ്പ്യൂട്ടറിൽ നിന്നും വീണ്ടും ലഭ്യമാകും."
                     : "Logging in ensures your entered students, halls, and seating arrangements are safely backed up to the cloud."}
                 </span>
               </div>
@@ -328,100 +361,104 @@ export default function AuthModal({
           )}
 
           {errorMsg && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-2 text-xs text-red-800">
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-2 text-xs text-red-800">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
               <span className="leading-relaxed">{errorMsg}</span>
             </div>
           )}
 
           {successMsg && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2 text-xs text-emerald-800 font-bold">
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2 text-xs text-emerald-800 font-bold">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
               <span>{successMsg}</span>
             </div>
           )}
 
           {currentUser ? (
-            /* Logged In State */
+            /* Logged In State (Clean Enterprise Light) */
             <div className="space-y-4">
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                  <div>
-                    <span className="text-3xs font-bold text-slate-400 uppercase tracking-wider">Active Institution</span>
-                    <h3 className="text-base font-black text-slate-900">{currentInstitution?.name || "Institution"}</h3>
-                    <p className="text-xs text-slate-500 font-mono">{currentInstitution?.regNo} • {currentInstitution?.place}</p>
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {lang === "ml" ? "സജീവ സ്ഥാപനം" : "Active Institution"}
+                    </span>
+                    <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">
+                      {currentInstitution?.name || (lang === "ml" ? "മദ്റസ" : "Institution")}
+                    </h3>
+                    {(currentInstitution?.regNo || currentInstitution?.place) && (
+                      <p className="text-xs text-slate-500 font-mono mt-0.5 truncate">
+                        {[currentInstitution?.regNo, currentInstitution?.place].filter(Boolean).join(" · ")}
+                      </p>
+                    )}
                   </div>
-                  <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-3xs font-extrabold rounded-full uppercase">
-                    {currentInstitution?.role || "Active"}
+                  <span className="px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold rounded-lg shrink-0">
+                    {currentInstitution?.role || (lang === "ml" ? "സജീവം" : "Active")}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-slate-400 text-3xs block">Logged in User:</span>
-                    <span className="font-bold text-slate-700 font-mono truncate block">
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="min-w-0">
+                    <span className="text-slate-500 text-[11px] block">
+                      {lang === "ml" ? "ലോഗിൻ ചെയ്ത യൂസർ" : "Logged in User"}
+                    </span>
+                    <span className="font-bold text-slate-800 font-mono truncate block mt-0.5">
                       {currentInstitution?.role === "superadmin"
                         ? (currentUser.displayName || "Super Admin")
                         : (currentUser.email || currentUser.displayName)}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 text-3xs block">Cloud Sync:</span>
-                    <span className="font-bold text-emerald-700 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Connected
+                    <span className="text-slate-500 text-[11px] block">
+                      {lang === "ml" ? "ക്ലൗഡ് സിങ്ക്" : "Cloud Sync"}
+                    </span>
+                    <span className="font-bold text-emerald-700 flex items-center gap-1 mt-0.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{lang === "ml" ? "കണക്റ്റഡ്" : "Connected"}</span>
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* EXCLUSIVE SUPERADMIN POWER SUITE - STRICTLY RESTRICTED TO edavachalniyas@gmail.com */}
+              {/* SUPERADMIN SUITE (CLEAN ENTERPRISE LIGHT - STRICT VERIFIED SESSION ONLY) */}
               {Boolean(
                 currentUser &&
-                (isSuperAdmin || (currentUser.email && isSuperAdminEmail(currentUser.email)) || currentUser.email === "edavachalniyas@gmail.com")
+                isSuperAdmin &&
+                currentUser.email &&
+                isSuperAdminEmail(currentUser.email)
               ) && (
-                <div className="rounded-2xl border-2 border-purple-500/40 bg-gradient-to-b from-purple-950/90 via-slate-900 to-slate-950 p-4 text-white shadow-xl space-y-3.5">
-                  {/* Executive Header */}
-                  <div className="flex items-center justify-between border-b border-purple-500/30 pb-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-purple-600/40 border border-purple-400/50 flex items-center justify-center text-amber-300 shadow-xs">
-                        <ShieldCheck className="w-5 h-5 text-amber-300" />
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
+                        <ShieldCheck className="w-5 h-5" />
                       </div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 font-mono">
-                            Super Admin Executive Suite
-                          </span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                        </div>
-                        <h4 className="text-xs font-black text-white">
-                          {lang === "ml" ? "സൂപ്പർ അഡ്മിൻ എക്സിക്യൂട്ടീവ് ടൂളുകൾ" : "Master Admin Controls"}
+                      <div className="min-w-0">
+                        <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                          {lang === "ml" ? "സൂപ്പർ അഡ്മിൻ ടൂളുകൾ" : "Super Admin Controls"}
                         </h4>
+                        <span className="text-[11px] font-mono text-slate-500 truncate block">
+                          {currentUser.email}
+                        </span>
                       </div>
                     </div>
-                    <span className="text-3xs font-mono font-bold px-2 py-0.5 rounded-md bg-purple-900/80 text-purple-200 border border-purple-400/30">
-                      edavachalniyas@gmail.com
-                    </span>
                   </div>
 
-                  {/* Primary Power Cards: Timetables & User License Issuance */}
+                  {/* Primary Power Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {/* 1. Timetable Management */}
-                    <div className="bg-slate-900/90 border border-indigo-500/30 hover:border-indigo-400 rounded-xl p-3 flex flex-col justify-between gap-2.5 transition group shadow-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col justify-between gap-2.5">
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
                             <Calendar className="w-4 h-4" />
                           </div>
-                          <span className="text-3xs font-mono font-bold text-indigo-300 bg-indigo-950/80 px-1.5 py-0.5 rounded border border-indigo-500/30">
-                            SKIMVB · KJM
-                          </span>
+                          <h5 className="text-xs font-bold text-slate-900">
+                            {lang === "ml" ? "ടൈംടേബിൾ മാനേജ്മെന്റ്" : "Timetables"}
+                          </h5>
                         </div>
-                        <h5 className="text-xs font-bold text-white group-hover:text-indigo-300 transition">
-                          {lang === "ml" ? "ടൈംടേബിൾ മാനേജ്മെന്റ്" : "Timetable Management"}
-                        </h5>
-                        <p className="text-3xs text-slate-400 leading-relaxed">
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
                           {lang === "ml"
-                            ? "സമസ്ത (SKIMVB), KJM സെൻട്രൽ ബോർഡ് പരീക്ഷ ടൈംടേബിളുകൾ എഡിറ്റ് ചെയ്യുക, തീയതികൾ പബ്ലിഷ് ചെയ്യുക."
-                            : "Central board exam timetables, master subjects catalog, dates & public release."}
+                            ? "സെൻട്രൽ ബോർഡ് ടൈംടേബിളുകളും വിഷയങ്ങളും നിയന്ത്രിക്കുക."
+                            : "Central board exam timetables & subjects."}
                         </p>
                       </div>
                       <button
@@ -430,32 +467,27 @@ export default function AuthModal({
                           onClose();
                           onOpenSuperAdminTab?.("timetables");
                         }}
-                        className="w-full py-1.5 px-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-98 text-white font-bold rounded-lg text-2xs transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                        className="w-full min-h-[40px] px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <Calendar className="w-3 h-3" />
-                        <span>{lang === "ml" ? "ടൈംടേബിൾ മാറ്റം വരുത്തുക" : "Manage Timetables"}</span>
-                        <ArrowRight className="w-3 h-3" />
+                        <span>{lang === "ml" ? "തുറക്കുക" : "Manage"}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
-                    {/* 2. User License Issuance */}
-                    <div className="bg-slate-900/90 border border-amber-500/30 hover:border-amber-400 rounded-xl p-3 flex flex-col justify-between gap-2.5 transition group shadow-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col justify-between gap-2.5">
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <div className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-300">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
                             <Key className="w-4 h-4" />
                           </div>
-                          <span className="text-3xs font-mono font-bold text-amber-300 bg-amber-950/80 px-1.5 py-0.5 rounded border border-amber-500/30">
-                            Quick Activate
-                          </span>
+                          <h5 className="text-xs font-bold text-slate-900">
+                            {lang === "ml" ? "മദ്റസ ലൈസൻസ്" : "Licenses"}
+                          </h5>
                         </div>
-                        <h5 className="text-xs font-bold text-white group-hover:text-amber-300 transition">
-                          {lang === "ml" ? "മദ്റസ ലൈസൻസ് നൽകൽ" : "User License Issuance"}
-                        </h5>
-                        <p className="text-3xs text-slate-400 leading-relaxed">
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
                           {lang === "ml"
-                            ? "മദ്റസകൾക്ക് 1-വർഷ പ്രിന്റ് പാസ് നൽകുക, ആക്റ്റിവേഷൻ കീ നൽകി WhatsApp വഴി അയക്കുക."
-                            : "Activate 1-year licenses for institutions and send instant WhatsApp access keys."}
+                            ? "മദ്റസകൾക്ക് ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യുക."
+                            : "Activate licenses & send access keys."}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -465,10 +497,10 @@ export default function AuthModal({
                             onClose();
                             onOpenQuickLicenseModal?.();
                           }}
-                          className="flex-1 py-1.5 px-2 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 active:scale-98 text-white font-extrabold rounded-lg text-2xs transition flex items-center justify-center gap-1 shadow-xs cursor-pointer"
+                          className="flex-1 min-h-[40px] px-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <Key className="w-3 h-3" />
-                          <span>{lang === "ml" ? "ലൈസൻസ് നൽകുക" : "Issue License"}</span>
+                          <Key className="w-3.5 h-3.5" />
+                          <span>{lang === "ml" ? "ആക്ടിവേറ്റ്" : "Issue"}</span>
                         </button>
                         <button
                           type="button"
@@ -476,92 +508,62 @@ export default function AuthModal({
                             onClose();
                             onOpenSuperAdminTab?.("madrasas");
                           }}
-                          className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg text-2xs transition border border-slate-700 cursor-pointer"
-                          title="Open Full Directory"
+                          className="min-h-[40px] px-2.5 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-xl text-xs transition border border-slate-300 cursor-pointer"
                         >
-                          {lang === "ml" ? "ഡയറക്ടറി" : "Directory"}
+                          {lang === "ml" ? "ലിസ്റ്റ്" : "List"}
                         </button>
                       </div>
                     </div>
                   </div>
 
-                  {/* Secondary Power Action Shortcuts */}
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  {/* Secondary Shortcuts */}
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         onClose();
-                        onOpenSuperAdminTab?.("orders");
+                        onOpenSuperAdminTab?.("system_settings");
                       }}
-                      className="p-2.5 bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-purple-500/40 rounded-xl flex items-center gap-2 text-left transition cursor-pointer"
+                      className="min-h-[44px] px-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl flex items-center justify-center gap-2 text-xs font-bold text-slate-700 transition cursor-pointer"
                     >
-                      <Package className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-white truncate">
-                          {lang === "ml" ? "കൊറിയർ ഓർഡറുകൾ" : "Courier Orders"}
-                        </div>
-                        <div className="text-3xs text-slate-400 truncate">
-                          {lang === "ml" ? "പ്രിന്റ് & ട്രാക്കിംഗ്" : "Print & Dispatch"}
-                        </div>
-                      </div>
+                      <Settings className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span className="truncate">{lang === "ml" ? "സെറ്റിംഗ്സ്" : "Settings"}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => {
                         onClose();
-                        onOpenSuperAdminTab?.("commercial");
+                        onOpenSuperAdminTab?.("madrasas");
                       }}
-                      className="p-2.5 bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-purple-500/40 rounded-xl flex items-center gap-2 text-left transition cursor-pointer"
+                      className="min-h-[44px] px-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-800 transition cursor-pointer"
                     >
-                      <Settings className="w-4 h-4 text-purple-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-white truncate">
-                          {lang === "ml" ? "സിസ്റ്റം കോൺഫിഗ്" : "System & Pricing"}
-                        </div>
-                        <div className="text-3xs text-slate-400 truncate">
-                          {lang === "ml" ? "നിരക്കുകൾ & UPI" : "Pricing & Modules"}
-                        </div>
-                      </div>
+                      <span className="truncate">{lang === "ml" ? "അഡ്മിൻ പോർട്ടൽ" : "Admin Portal"}</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>
-
-                  {/* Master SuperAdmin Console Full Access Button */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenSuperAdminTab?.("madrasas");
-                    }}
-                    className="w-full py-2 px-3 bg-purple-600/30 hover:bg-purple-600/50 border border-purple-400/40 text-purple-200 hover:text-white rounded-xl text-2xs font-extrabold transition flex items-center justify-center gap-2 cursor-pointer shadow-xs"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
-                    <span>{lang === "ml" ? "സൂപ്പർ അഡ്മിൻ പോർട്ടൽ മുഴുവനായി തുറക്കുക" : "Open Full Super Admin Console"}</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </button>
                 </div>
               )}
 
-              {/* LINK COMPUTER / OTHER DEVICE VIA QR BUTTON */}
-              <div className="p-3 bg-purple-50/70 border border-purple-200/80 rounded-2xl space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-purple-950">
-                    <span>📲</span>
-                    <span>{lang === "ml" ? "ലാപ്‌ടോപ്പ് / കമ്പ്യൂട്ടറിലേക്ക് ലോഗിൻ ചെയ്യാം" : "Link Computer via QR"}</span>
+              {/* LINK COMPUTER VIA QR */}
+              <div className="p-3.5 bg-white border border-slate-200 rounded-2xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-900">
+                    {lang === "ml" ? "ലാപ്‌ടോപ്പ് / കമ്പ്യൂട്ടർ ലിങ്ക് ചെയ്യാം (QR)" : "Link Computer via QR"}
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowLinkComputerInput(!showLinkComputerInput)}
-                    className="text-3xs font-extrabold text-purple-800 bg-purple-100 hover:bg-purple-200 px-2.5 py-1 rounded-lg transition"
+                    className="min-h-[36px] px-3 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition cursor-pointer shrink-0"
                   >
                     {showLinkComputerInput ? (lang === "ml" ? "മറയ്ക്കുക" : "Hide") : (lang === "ml" ? "ലിങ്ക് ചെയ്യുക" : "Authorize")}
                   </button>
                 </div>
                 {showLinkComputerInput && (
-                  <div className="space-y-3 pt-2">
-                    <p className="text-[11px] text-slate-600">
+                  <div className="space-y-3 pt-2 border-t border-slate-100">
+                    <p className="text-xs text-slate-600">
                       {lang === "ml"
-                        ? "ലാപ്‌ടോപ്പിലെ ലോഗിൻ കോഡ് ഇവിടെ നൽകുക അല്ലെങ്കിൽ സ്കാൻ ചെയ്യുക:"
+                        ? "ലാപ്‌ടോപ്പിലെ ലോഗിൻ കോഡ് നൽകുകയോ QR സ്കാൻ ചെയ്യുകയോ ചെയ്യുക:"
                         : "Enter the code shown on your laptop screen or scan the QR code to authorize:"}
                     </p>
 
@@ -571,101 +573,105 @@ export default function AuthModal({
                         <button
                           type="button"
                           onClick={stopScanning}
-                          className="absolute top-2 right-2 bg-red-500 text-white p-1 rounded-full text-xs"
+                          className="absolute top-2 right-2 bg-red-600 text-white min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center cursor-pointer"
                         >
-                          ✕
+                          <X className="w-4 h-4" />
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
                         onClick={startScanning}
-                        className="w-full py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs transition cursor-pointer"
+                        className="w-full min-h-[44px] bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs transition cursor-pointer border border-slate-200"
                       >
-                        📷 {lang === "ml" ? "QR സ്കാൻ ചെയ്യുക" : "Scan QR Code"}
+                        {lang === "ml" ? "ക്യാമറ വഴി QR സ്കാൻ ചെയ്യുക" : "Scan QR Code with Camera"}
                       </button>
                     )}
 
                     <div className="flex gap-2">
                       <input
                         type="text"
-                        placeholder="Enter QR Code (e.g. qr_1729...)"
+                        placeholder={lang === "ml" ? "QR കോഡ് നൽകുക..." : "Enter QR Code..."}
                         value={linkQrInput}
                         onChange={(e) => setLinkQrInput(e.target.value)}
-                        className="flex-1 bg-white border border-purple-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-850"
+                        className="flex-1 min-h-[44px] bg-white border border-slate-300 rounded-xl px-3 text-xs font-mono text-slate-900 focus:border-emerald-500 outline-none"
                       />
                       <button
                         type="button"
                         onClick={handleAuthorizeDesktop}
                         disabled={isAuthorizingDesktop || !linkQrInput.trim()}
-                        className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs transition disabled:opacity-50"
+                        className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition disabled:opacity-50 cursor-pointer"
                       >
-                        {isAuthorizingDesktop ? "..." : "Approve"}
+                        {isAuthorizingDesktop ? <InlineLoginSpinner label="..." /> : (lang === "ml" ? "അംഗീകരിക്കുക" : "Approve")}
                       </button>
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="flex-1 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-sm"
+                  className="flex-1 min-h-[48px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm transition cursor-pointer"
                 >
-                  {lang === "ml" ? "ഡാഷ്‌ബോർഡിലേക്ക് തുടരുക" : "Continue to Dashboard"}
+                  {lang === "ml" ? "തുടരുക" : "Continue"}
                 </button>
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-red-50 text-slate-700 hover:text-red-700 font-bold rounded-xl text-xs transition cursor-pointer border border-slate-200"
+                  className="min-h-[48px] px-4 bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-bold rounded-xl text-xs transition cursor-pointer border border-slate-300 hover:border-rose-200 flex items-center gap-1.5"
                 >
-                  <LogOut className="w-3.5 h-3.5 inline mr-1" /> {lang === "ml" ? "ലോഗ് ഔട്ട്" : "Sign Out"}
+                  <LogOut className="w-4 h-4" />
+                  <span>{lang === "ml" ? "ലോഗ് ഔട്ട്" : "Sign Out"}</span>
                 </button>
               </div>
             </div>
           ) : (
-            /* Non-Logged In State - Emerald Executive Design */
+            /* Logged-Out State (Clean Enterprise Light Mobile Sheet) */
             <div className="space-y-4">
-              <div className="bg-emerald-950/5 border border-emerald-900/10 p-4 rounded-2xl text-center space-y-1.5">
-                <span className="text-3xs font-black uppercase tracking-widest text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
-                  {lang === "ml" ? "സുരക്ഷിത ക്ലൗഡ് കണക്ഷൻ" : "Secure Cloud Authentication"}
-                </span>
-                <p className="text-xs text-slate-700 font-medium">
+              <div className="bg-white border border-slate-200 p-4 rounded-2xl text-center space-y-1.5">
+                <p className="text-xs sm:text-sm text-slate-700 font-medium leading-relaxed">
                   {lang === "ml"
-                    ? "മദ്റസയുടെ വിവരങ്ങൾ സുരക്ഷിതമായി ക്ലൗഡിൽ സൂക്ഷിക്കാനും എവിടെനിന്നും മാനേജ് ചെയ്യാനും ലോഗിൻ ചെയ്യുക."
-                    : "Sign in to securely sync and access your Madrasa exam data anywhere across devices."}
+                    ? "മദ്റസയുടെ വിവരങ്ങൾ ക്ലൗഡിൽ സുരക്ഷിതമായി സൂക്ഷിക്കാനും ഏത് ഫോണിൽ നിന്നും എടുക്കാനും ലോഗിൻ ചെയ്യുക."
+                    : "Sign in to securely sync and access your Madrasa exam data across devices."}
                 </p>
               </div>
 
-              {/* Google 1-Click Sign-In Button */}
+              {/* Google 1-Click Sign-In Primary Button */}
               <button
                 type="button"
                 onClick={() => handleGoogleSignIn()}
                 disabled={loading}
-                className="w-full py-3.5 px-4 bg-white hover:bg-slate-50 text-slate-900 font-black border-2 border-slate-300 hover:border-emerald-600 rounded-2xl text-xs sm:text-sm transition cursor-pointer flex items-center justify-center gap-3 shadow-md hover:shadow-lg disabled:opacity-50 group"
+                className="w-full min-h-[52px] px-4 bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-900 font-bold border-2 border-slate-300 hover:border-emerald-600 rounded-2xl text-sm transition cursor-pointer flex items-center justify-center gap-3 shadow-xs disabled:opacity-70"
               >
-                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                  <path
-                    fill="#4285F4"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                  />
-                </svg>
-                <span className="group-hover:text-emerald-950 font-extrabold">
-                  {lang === "ml" ? "ഗൂഗിൾ അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക" : "Continue with Google Account"}
-                </span>
+                {loading ? (
+                  <InlineLoginSpinner label={lang === "ml" ? "ഗൂഗിൾ ലോഗിൻ ചെയ്യുന്നു..." : "Signing in with Google..."} />
+                ) : (
+                  <>
+                    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                      />
+                    </svg>
+                    <span>
+                      {lang === "ml" ? "ഗൂഗിൾ അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക" : "Continue with Google"}
+                    </span>
+                  </>
+                )}
               </button>
 
               {/* Alternative Login Method (for mobile/popup issues) */}
@@ -674,63 +680,56 @@ export default function AuthModal({
                   type="button"
                   onClick={() => handleGoogleSignIn("redirect")}
                   disabled={loading}
-                  className="w-full py-2.5 px-4 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold border border-amber-200 rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-2 animate-pulse"
+                  className="w-full min-h-[44px] px-4 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold border border-amber-200 rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-2"
                 >
-                  <span>🔄</span>
                   <span>{lang === "ml" ? "മറ്റൊരു രീതിയിൽ ലോഗിൻ ചെയ്യാൻ ശ്രമിക്കുക" : "Try Alternative Login Method"}</span>
                 </button>
               )}
 
-
-
-
               {/* QR CODE QUICK CROSS-DEVICE LOGIN SECTION */}
-              <div className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/80 shadow-2xs">
-                <div className="p-3.5 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs font-black">📱</span>
-                    <div>
-                      <span className="text-xs font-black text-slate-900 block">
-                        {lang === "ml" ? "ഫോൺ വഴി ക്വിക്ക് ലോഗിൻ (QR)" : "Instant QR Cross-Device Login"}
-                      </span>
-                      <span className="text-3xs text-slate-500 block">
-                        {lang === "ml" ? "മൊബൈൽ ക്യാമറ ഉപയോഗിച്ച് സ്കാൻ ചെയ്യാം" : "Scan using your logged-in phone camera"}
-                      </span>
-                    </div>
+              <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
+                <div className="p-3.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-slate-900 block">
+                      {lang === "ml" ? "ഫോൺ വഴി ക്വിക്ക് ലോഗിൻ (QR)" : "Quick QR Login"}
+                    </span>
+                    <span className="text-[11px] text-slate-500 block mt-0.5">
+                      {lang === "ml" ? "മൊബൈൽ ക്യാമറ ഉപയോഗിച്ച് സ്കാൻ ചെയ്യാം" : "Scan using your logged-in phone"}
+                    </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowQRBox(!showQRBox)}
-                    className="text-xs font-extrabold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 px-3 py-1.5 rounded-xl transition cursor-pointer shadow-2xs"
+                    className="min-h-[38px] px-3 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition cursor-pointer shrink-0"
                   >
-                    {showQRBox ? (lang === "ml" ? "മറയ്ക്കുക" : "Hide QR") : (lang === "ml" ? "QR കാണിക്കുക" : "Show QR Code")}
+                    {showQRBox ? (lang === "ml" ? "മറയ്ക്കുക" : "Hide QR") : (lang === "ml" ? "QR കാണിക്കുക" : "Show QR")}
                   </button>
                 </div>
 
                 {showQRBox && (
-                  <div className="p-4 space-y-3 bg-white animate-in fade-in duration-150 text-center">
-                    <p className="text-[11px] text-slate-600 leading-relaxed max-w-xs mx-auto">
+                  <div className="p-4 border-t border-slate-100 space-y-3 bg-slate-50/50 animate-in fade-in duration-150 text-center">
+                    <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
                       {lang === "ml"
-                        ? "നിങ്ങളുടെ മൊബൈൽ ഫോണിൽ ഇതിനകം ലോഗിൻ ചെയ്ത അക്കൗണ്ട് തുറന്ന്, ഈ QR കോഡ് ക്യാമറ ഉപയോഗിച്ച് സ്കാൻ ചെയ്യുക."
-                        : "Open your logged-in mobile phone camera and scan this QR code to instantly sign in on this computer."}
+                        ? "ലോഗിൻ ചെയ്ത മൊബൈലിൽ നിന്ന് ഈ QR കോഡ് സ്കാൻ ചെയ്യുക."
+                        : "Scan this QR code from your logged-in mobile phone."}
                     </p>
 
                     {qrDataUrl ? (
-                      <div className="flex flex-col items-center justify-center p-3 bg-slate-50 rounded-2xl border-2 border-emerald-400/70 shadow-inner inline-block mx-auto">
-                        <img src={qrDataUrl} alt="Login QR Code" className="w-44 h-44 object-contain rounded-xl bg-white p-1 border border-slate-200" />
+                      <div className="inline-flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-emerald-200 mx-auto max-w-full">
+                        <img src={qrDataUrl} alt="Login QR Code" className="w-44 h-44 mx-auto block object-contain rounded-xl bg-white p-1 border border-slate-100" />
                         <div className="mt-3 text-center">
                           <p className="text-[10px] text-slate-500 font-bold uppercase">{lang === "ml" ? "അല്ലെങ്കിൽ ഈ കോഡ് നൽകുക" : "Or enter short code"}</p>
-                          <span className="text-2xl font-black text-emerald-950 tracking-widest bg-emerald-100 px-3 py-1 rounded-xl border-2 border-emerald-300 font-mono">
+                          <span className="inline-block mt-1 text-2xl font-bold text-emerald-900 tracking-widest bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200 font-mono tabular-nums">
                             {shortCodeStr}
                           </span>
                         </div>
-                        <span className="text-[10px] font-mono text-emerald-700 font-bold mt-2 animate-pulse flex items-center gap-1">
-                          <span>⏳</span> <span>{lang === "ml" ? "മൊബൈൽ അനുമതിക്കായി കാത്തിരിക്കുന്നു..." : "Waiting for phone authorization..."}</span>
+                        <span className="text-[11px] text-emerald-700 font-semibold mt-2 text-center">
+                          {lang === "ml" ? "മൊബൈൽ അനുമതിക്കായി കാത്തിരിക്കുന്നു..." : "Waiting for phone authorization..."}
                         </span>
                       </div>
                     ) : (
-                      <div className="py-8 text-xs text-slate-500 font-mono animate-pulse">
-                        Generating QR Session...
+                      <div className="py-8 text-xs text-slate-500 font-mono">
+                        {lang === "ml" ? "QR കോഡ് തയ്യാറാക്കുന്നു..." : "Generating QR Session..."}
                       </div>
                     )}
 
@@ -738,57 +737,21 @@ export default function AuthModal({
                       <button
                         type="button"
                         onClick={initQrSession}
-                        className="text-3xs font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                        className="text-xs font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
                       >
-                        🔄 {lang === "ml" ? "QR കോഡ് റിഫ്രഷ് ചെയ്യുക" : "Refresh QR Code"}
+                        {lang === "ml" ? "QR കോഡ് പുതുക്കുക" : "Refresh QR Code"}
                       </button>
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="pt-2 text-center">
-                <button
-                  type="button"
-                  onClick={() => setShowDirectInput(!showDirectInput)}
-                  className="text-xs font-bold text-slate-500 hover:text-slate-800 underline cursor-pointer"
-                >
-                  {showDirectInput ? (lang === "ml" ? "ലോഗിൻ ബോക്സ് മറയ്ക്കുക" : "Hide Login Box") : (lang === "ml" ? "ഇമെയിൽ / ഫോൺ ഉപയോഗിച്ച് ലോഗിൻ ചെയ്യുക" : "Sign in with Email / Phone")}
-                </button>
-
-                {showDirectInput && (
-                  <div className="p-3.5 mt-3 bg-slate-50 border-2 border-emerald-500/30 rounded-2xl space-y-2.5 shadow-xs animate-in fade-in">
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        placeholder={lang === "ml" ? "ഇമെയിൽ അല്ലെങ്കിൽ വാട്ട്സ്ആപ്പ് ഫോൺ നമ്പർ" : "Email or WhatsApp Phone Number"}
-                        value={directInputVal}
-                        onChange={(e) => setDirectInputVal(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") handleDirectSignIn(); }}
-                        className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleDirectSignIn}
-                        disabled={loading || !directInputVal.trim()}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white font-black rounded-xl text-xs transition disabled:opacity-50 cursor-pointer shadow-xs"
-                      >
-                        {loading ? "..." : (lang === "ml" ? "ലോഗിൻ" : "Sign In")}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-2xl space-y-1 text-2xs text-emerald-950">
-                <div className="flex items-center gap-1.5 font-bold text-emerald-900">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{lang === "ml" ? "എൻക്രിപ്റ്റഡ് ക്ലൗഡ് ഡാറ്റ സിങ്ക്" : "Encrypted Cloud Data Sync"}</span>
-                </div>
-                <p className="leading-relaxed text-emerald-800 text-[11px]">
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-900">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed text-[11px] text-emerald-800">
                   {lang === "ml"
-                    ? "ഗൂഗിൾ അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുന്നതിലൂടെ നിങ്ങളുടെ ഡാറ്റ സുരക്ഷിതമായി ക്ലൗഡിൽ സൂക്ഷിക്കപ്പെടും."
-                    : "Signing in with your Google Account ensures your entered students and seating remain safe in the cloud."}
+                    ? "നിങ്ങളുടെ മദ്റസയിലെ ഡാറ്റ എൻക്രിപ്റ്റ് ചെയ്ത് സുരക്ഷിതമായി ക്ലൗഡിൽ സൂക്ഷിക്കും."
+                    : "Your Madrasa data is encrypted and safely backed up to the cloud."}
                 </p>
               </div>
             </div>

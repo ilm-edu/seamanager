@@ -1,0 +1,20 @@
+{
+  "adsEnabled": true,
+  "adMode": "hybrid",
+  "adsensePublisherId": "ca-pub-8297291582513022",
+  "adsenseSlots": {
+    "bannerTop": "",
+    "bannerBottom": "",
+    "printInterstitial": ""
+  },
+  "printInterstitialSeconds": 3,
+  "pricingPlans": {
+    "seating_3m": 99,
+    "seating_1y": 199,
+    "result_3m": 99,
+    "result_1y": 199,
+    "tarbiyah_3m": 99,
+    "tarbiyah_1y": 199,
+    "vip_1y": 399
+  }
+}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Download, Smartphone, Monitor, CheckCircle2, X, Share, PlusSquare, ArrowRight, ShieldCheck } from "lucide-react";
+import { Download, Smartphone, Monitor, CheckCircle2, X, Share, PlusSquare, ShieldCheck, Zap, WifiOff, Sparkles } from "lucide-react";
 import { Language } from "../translations";
 
 interface InstallAppModalProps {
@@ -45,14 +45,14 @@ export default function InstallAppModal({
         <div className="bg-gradient-to-r from-emerald-800 to-teal-900 p-5 text-white flex items-start justify-between">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/20 flex items-center justify-center text-emerald-300 shadow-inner">
-              <Download className="w-6 h-6" />
+              <Download className="w-6 h-6 animate-bounce" />
             </div>
             <div>
               <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/30 text-emerald-200 text-[10px] font-black uppercase tracking-wider mb-0.5">
                 ⚡ Progressive Web App (PWA)
               </div>
               <h2 className="text-lg font-black leading-tight">
-                {lang === "ml" ? "ആപ്പ് ഫോണിലും കമ്പ്യൂട്ടറിലും ഇൻസ്റ്റാൾ ചെയ്യാം" : "Install App on Phone & Desktop"}
+                {lang === "ml" ? "മദ്റസ ആപ്പ് ഫോണിൽ ഇൻസ്റ്റാൾ ചെയ്യാം" : "Install Madrasa App on Phone & PC"}
               </h2>
             </div>
           </div>
@@ -82,33 +82,68 @@ export default function InstallAppModal({
             </div>
           ) : (
             <>
+              {/* PWA Benefits Grid */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-black text-emerald-900 text-xs">
+                    <Zap className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{lang === "ml" ? "ഫുൾ-സ്ക്രീൻ വേഗത" : "Full-Screen Speed"}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    {lang === "ml" ? "ബ്രൗസർ ബാറുകളില്ലാതെ തടസ്സമില്ലാത്ത ഉപയോഗം." : "No browser address bar distractions."}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-teal-50/70 border border-teal-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-black text-teal-900 text-xs">
+                    <WifiOff className="w-4 h-4 text-teal-600 shrink-0" />
+                    <span>{lang === "ml" ? "ഓഫ്‌ലൈൻ പിന്തുണ" : "Offline Ready"}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    {lang === "ml" ? "നെറ്റ് കുറവായാലും ഹാൾ & കുട്ടികൾ സേഫ്." : "Access students & halls reliably."}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-black text-purple-900 text-xs">
+                    <Smartphone className="w-4 h-4 text-purple-600 shrink-0" />
+                    <span>{lang === "ml" ? "1-ടാപ്പ് ഹോം സ്ക്രീൻ" : "Home Screen Icon"}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    {lang === "ml" ? "പ്ലേ സ്റ്റോർ ആപ്പ് പോലെ ഐക്കൺ വഴി തുറക്കാം." : "Launch instantly from home screen."}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-1">
+                  <div className="flex items-center gap-1.5 font-black text-amber-900 text-xs">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>{lang === "ml" ? "ഓട്ടോ അപ്ഡേറ്റ്" : "Auto Updates"}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    {lang === "ml" ? "പുതിയ ഫീച്ചറുകൾ തനിയെ അപ്ഡേറ്റ് ആകും." : "Seamless background updates."}
+                  </p>
+                </div>
+              </div>
+
               {/* Native Quick Install Button if supported */}
               {canNativeInstall && onNativeInstall && (
-                <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-300 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-extrabold text-emerald-950 text-sm">
-                      {lang === "ml" ? "ഡയറക്റ്റ് വൺ-ക്ലിക്ക് ഇൻസ്റ്റാളേഷൻ:" : "Direct 1-Click Installation:"}
-                    </span>
-                    <span className="text-[10px] font-black bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded-full">
-                      Fastest
-                    </span>
-                  </div>
+                <div className="pt-1">
                   <button
                     type="button"
                     onClick={() => {
                       onNativeInstall();
                       onClose();
                     }}
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black text-sm rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-sm rounded-2xl shadow-lg shadow-emerald-900/20 transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 border border-emerald-400/30"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>{lang === "ml" ? "ഇപ്പോൾ ഇൻസ്റ്റാൾ ചെയ്യുക (Install App)" : "Install App Now"}</span>
+                    <Download className="w-5 h-5 animate-bounce" />
+                    <span>{lang === "ml" ? "ഇപ്പോൾ ഇൻസ്റ്റാൾ ചെയ്യുക (Install App Now)" : "Install App Now"}</span>
                   </button>
                 </div>
               )}
 
               {/* Device Selector Tabs */}
-              <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
+              <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl mt-2">
                 <button
                   type="button"
                   onClick={() => setDeviceType("android")}
@@ -142,7 +177,7 @@ export default function InstallAppModal({
               </div>
 
               {/* Manual Steps Guide */}
-              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2 text-slate-700 leading-relaxed">
+              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 space-y-2 text-slate-700 leading-relaxed">
                 {deviceType === "android" && (
                   <div className="space-y-1.5">
                     <p className="font-bold text-slate-900">
@@ -150,7 +185,6 @@ export default function InstallAppModal({
                     </p>
                     <p>1. {lang === "ml" ? "ബ്രൗസറിന്റെ മുകളിലെ 3 ഡോട്ടുകളിൽ (⋮) ക്ലിക്ക് ചെയ്യുക." : "Tap the 3 dots (⋮) menu in Chrome."}</p>
                     <p>2. <strong>"Install app"</strong> അല്ലെങ്കിൽ <strong>"Add to Home screen"</strong> തിരഞ്ഞെടുക്കുക.</p>
-                    <p>3. ഹോം സ്ക്രീനിൽ ഐക്കൺ വരുന്നതോടെ സാധാരണ ആപ്പ് പോലെ എപ്പോഴും ഉപയോഗിക്കാം.</p>
                   </div>
                 )}
 
@@ -161,8 +195,7 @@ export default function InstallAppModal({
                       {lang === "ml" ? "ഐഫോൺ സഫാരിയിൽ ചേർക്കാൻ:" : "Steps for iOS Safari:"}
                     </p>
                     <p>1. {lang === "ml" ? "താഴെയുള്ള Share ബട്ടണിൽ ക്ലിക്ക് ചെയ്യുക." : "Tap the Share button at the bottom of Safari."}</p>
-                    <p>2. താഴേക്ക് സ്ക്രോൾ ചെയ്ത് <strong>"Add to Home Screen" (ഹോം സ്ക്രീനിലേക്ക് ചേർക്കുക)</strong> അമർത്തുക.</p>
-                    <p>3. മുകളിൽ <strong>"Add"</strong> ക്ലിക്ക് ചെയ്യുക.</p>
+                    <p>2. താഴേക്ക് സ്ക്രോൾ ചെയ്ത് <strong>"Add to Home Screen"</strong> അമർത്തുക.</p>
                   </div>
                 )}
 
@@ -172,35 +205,24 @@ export default function InstallAppModal({
                       {lang === "ml" ? "കമ്പ്യൂട്ടറിൽ (Chrome / Edge):" : "Steps for PC / Mac:"}
                     </p>
                     <p>1. {lang === "ml" ? "അഡ്രസ്സ് ബാറിന്റെ വലതുവശത്തുള്ള Install ഐക്കണിൽ ക്ലിക്ക് ചെയ്യുക." : "Click the Install icon in the browser address bar."}</p>
-                    <p>2. <strong>"Install"</strong> കൺഫേം ചെയ്യുക. ഡെസ്ക്ടോപ്പ് ആപ്പായി തനിയെ പ്രവർത്തിക്കും.</p>
                   </div>
                 )}
-              </div>
-
-              {/* What happens on Updates Note */}
-              <div className="p-3 bg-amber-50/80 rounded-xl border border-amber-200 text-amber-950 space-y-1">
-                <div className="flex items-center gap-1.5 font-black text-amber-900">
-                  <ShieldCheck className="w-4 h-4 text-amber-600" />
-                  <span>{lang === "ml" ? "ആപ്പിൽ അപ്ഡേറ്റ് വന്നാൽ എന്ത് സംഭവിക്കും?" : "What happens when app is updated?"}</span>
-                </div>
-                <p className="text-slate-600 leading-relaxed text-[11px]">
-                  {lang === "ml"
-                    ? "ആപ്പിൽ പുതിയ ഫീച്ചറുകളോ അപ്ഡേറ്റുകളോ വരുമ്പോൾ നിങ്ങൾ വീണ്ടും ഇൻസ്റ്റാൾ ചെയ്യേണ്ടതില്ല! നിങ്ങൾ ആപ്പ് ഓപ്പൺ ചെയ്യുമ്പോൾ തന്നെ തനിയെ (Automatic Background Update) അപ്ഡേറ്റ് ആകും. നിങ്ങളുടെ മദ്റസയിലെ ഡാറ്റകൾ സുരക്ഷിതമായി നിലനിൽക്കും."
-                    : "Automatic seamless background updates! Whenever new features are released, opening the app automatically loads the latest version while keeping your saved students and data 100% safe."}
-                </p>
               </div>
             </>
           )}
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end">
+        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+          <span className="text-[11px] text-slate-500 font-medium">
+            {lang === "ml" ? "എപ്പോൾ വേണമെങ്കിലും Settings-ൽ നിന്ന് ചെയ്യാം" : "Available anytime in Settings"}
+          </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl transition cursor-pointer"
+            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl transition cursor-pointer shadow-md"
           >
-            {lang === "ml" ? "ശരി, മനസ്സിലായി" : "Got It"}
+            {lang === "ml" ? "ശരി, മനസ്സിലായി (Got It)" : "Got It"}
           </button>
         </div>
       </div>

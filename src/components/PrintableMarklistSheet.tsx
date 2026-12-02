@@ -1,6 +1,7 @@
 import React from "react";
 import { MadrasaExamResult, ExamResultSettings, Student } from "../types";
 import { getSubjectsForClass } from "../data/subjectDirectory";
+import { resolveSubjectAssessment, getStudentComponentMarkValue } from "../utils/resultUtils";
 
 interface PrintableMarklistSheetProps {
   madrasaName: string;
@@ -70,6 +71,20 @@ export default function PrintableMarklistSheet({
       {classesList.map((cls) => {
         const rawStudents = resultsData.classes[cls] || [];
         const subjects = getSubjectsForClass(cls).map(s => s.nameMl);
+        const allowPrintSplits = examSettings?.showSubColumnsInPrintMarklist !== false;
+        const subjectCols = subjects.map((sub) => {
+          const resolved = resolveSubjectAssessment(sub, cls, resultsData?.term, examSettings);
+          const components = allowPrintSplits && resolved.hasSplit ? resolved.components : null;
+          return {
+            sub,
+            cleanSub: sub.replace(/\(.*\)/, "").trim(),
+            resolved,
+            components,
+            colCount: components ? components.length + 1 : 1,
+          };
+        });
+        const hasAnySplit = subjectCols.some((c) => Boolean(c.components));
+        const totalSubjectLeafCols = subjectCols.reduce((acc, c) => acc + c.colCount, 0);
 
         // Filter by division if selectedDivision !== "All"
         const students = rawStudents.filter(st => {
@@ -123,9 +138,9 @@ export default function PrintableMarklistSheet({
         }
         const classAndDivLabel = displayDiv ? `${cls} - Div ${displayDiv.toUpperCase()}` : cls;
 
-        // Dynamic scaling calculations based on total student count & subject count to guarantee 1-page fit without right margin overflow
-        const isCompact = totalCount > 14 || subjects.length > 6;
-        const isUltraCompact = totalCount > 24 || subjects.length > 8;
+        // Dynamic scaling calculations based on total student count & subject leaf column count to guarantee 1-page fit
+        const isCompact = totalCount > 14 || totalSubjectLeafCols > 6;
+        const isUltraCompact = totalCount > 24 || totalSubjectLeafCols > 8;
 
         // Row padding & text size classes
         const cellPadding = isUltraCompact
@@ -135,7 +150,7 @@ export default function PrintableMarklistSheet({
           : "px-1 py-1";
 
         const tableTextSize = isUltraCompact
-          ? "text-[7.5px] leading-tight"
+          ? "text-[7px] leading-tight"
           : isCompact
           ? "text-[8px] leading-tight"
           : "text-[9px] leading-snug";
@@ -144,8 +159,8 @@ export default function PrintableMarklistSheet({
         const titleFontSize = isUltraCompact ? "text-base font-black" : isCompact ? "text-lg font-black" : "text-xl font-black";
 
         // Subject area available percentage calculation
-        const subjectAreaWidthPct = isLandscape ? 48 : 42;
-        const perSubjectWidthPct = subjects.length > 0 ? (subjectAreaWidthPct / subjects.length) : 8;
+        const subjectAreaWidthPct = isLandscape ? 50 : 44;
+        const perLeafWidthPct = totalSubjectLeafCols > 0 ? (subjectAreaWidthPct / totalSubjectLeafCols) : 8;
 
         return (
           <div 
@@ -171,38 +186,64 @@ export default function PrintableMarklistSheet({
               <table className={`w-full table-fixed border-collapse border border-black ${tableTextSize} align-middle`}>
                 <thead>
                   <tr className="bg-slate-200 text-black font-black uppercase text-center">
-                    <th className={`border border-black ${cellPadding}`} style={{ width: "4%" }}>റോൾ</th>
-                    {showAdmissionNo && <th className={`border border-black ${cellPadding}`} style={{ width: "6%" }}>അഡ്മിഷൻ</th>}
-                    <th className={`border border-black ${cellPadding} text-left truncate`} style={{ width: showAdmissionNo ? (isLandscape ? "20%" : "17%") : (isLandscape ? "24%" : "21%") }}>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "4%" }}>റോൾ</th>
+                    {showAdmissionNo && <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "6%" }}>അഡ്മിഷൻ</th>}
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding} text-left truncate`} style={{ width: showAdmissionNo ? (isLandscape ? "18%" : "15%") : (isLandscape ? "22%" : "19%") }}>
                       വിദ്യാർത്ഥിയുടെ പേര് (Student Name)
                     </th>
-                    <th className={`border border-black ${cellPadding}`} style={{ width: "5%" }}>ഹാജർ</th>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "5%" }}>ഹാജർ</th>
                     
-                    {/* Render subject columns with compact auto-wrapping text and fixed percentage width */}
-                    {subjects.map((sub, sIdx) => {
-                      const cleanSub = sub.replace(/\(.*\)/, "").trim();
-                      return (
-                        <th 
-                          key={sIdx} 
-                          className={`border border-black ${cellPadding} text-center font-bold break-words hyphens-auto leading-[1.05]`}
-                          style={{ width: `${perSubjectWidthPct}%` }}
-                        >
-                          {cleanSub}
-                        </th>
-                      );
-                    })}
+                    {/* Render subject columns: grouped sub-columns when multi-component split is active, single column otherwise */}
+                    {subjectCols.map((col, sIdx) => (
+                      <th
+                        key={sIdx}
+                        colSpan={col.colCount}
+                        rowSpan={!col.components && hasAnySplit ? 2 : 1}
+                        className={`border border-black ${cellPadding} text-center font-bold break-words hyphens-auto leading-[1.05]`}
+                        style={{ width: `${col.colCount * perLeafWidthPct}%` }}
+                      >
+                        {col.cleanSub}
+                        {(col.components || col.resolved.maxMark !== 50) && (
+                          <span className="block font-mono text-[7px] font-normal">
+                            ({col.resolved.maxMark})
+                          </span>
+                        )}
+                      </th>
+                    ))}
                     
-                    <th className={`border border-black ${cellPadding} font-black`} style={{ width: "6%" }}>ആകെ</th>
-                    <th className={`border border-black ${cellPadding}`} style={{ width: "5%" }}>റാങ്ക്</th>
-                    <th className={`border border-black ${cellPadding}`} style={{ width: "6%" }}>ഫലം</th>
-                    <th className={`border border-black ${cellPadding}`} style={{ width: "8%" }}>റിമാർക്സ്</th>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding} font-black`} style={{ width: "6%" }}>ആകെ</th>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "5%" }}>റാങ്ക്</th>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "6%" }}>ഫലം</th>
+                    <th rowSpan={hasAnySplit ? 2 : 1} className={`border border-black ${cellPadding}`} style={{ width: "8%" }}>റിമാർക്സ്</th>
                   </tr>
+                  {hasAnySplit && (
+                    <tr className="bg-slate-100 text-black font-bold text-center text-[7px] leading-tight">
+                      {subjectCols.map((col, sIdx) =>
+                        col.components ? (
+                          <React.Fragment key={`sub-hdr-${sIdx}`}>
+                            {col.components.map((comp) => (
+                              <th
+                                key={comp.id}
+                                className="border border-black px-0.5 py-0.5 break-words"
+                                style={{ width: `${perLeafWidthPct}%` }}
+                              >
+                                {comp.labelMl}({comp.max})
+                              </th>
+                            ))}
+                            <th className="border border-black px-0.5 py-0.5 font-black" style={{ width: `${perLeafWidthPct}%` }}>
+                              ആകെ
+                            </th>
+                          </React.Fragment>
+                        ) : null
+                      )}
+                    </tr>
+                  )}
                 </thead>
                 <tbody>
                   {/* BOYS SECTION */}
                   <tr className="bg-slate-100 font-black">
                     <td 
-                      colSpan={(showAdmissionNo ? 3 : 2) + subjects.length + 5} 
+                      colSpan={(showAdmissionNo ? 3 : 2) + totalSubjectLeafCols + 5} 
                       className={`border border-black ${cellPadding} text-slate-900 uppercase`}
                     >
                       👦 ആൺകുട്ടികൾ (Boys Section - Total: {boysCount})
@@ -211,7 +252,7 @@ export default function PrintableMarklistSheet({
                   {boysList.length === 0 ? (
                     <tr>
                       <td 
-                        colSpan={(showAdmissionNo ? 3 : 2) + subjects.length + 5} 
+                        colSpan={(showAdmissionNo ? 3 : 2) + totalSubjectLeafCols + 5} 
                         className={`border border-black ${cellPadding} text-center text-slate-400 italic`}
                       >
                         ആൺകുട്ടികൾ ലഭ്യമല്ല
@@ -234,11 +275,29 @@ export default function PrintableMarklistSheet({
                             {st.name || ws?.name}
                           </td>
                           <td className={`border border-black ${cellPadding} text-center font-mono`}></td>
-                          {subjects.map((sub, sIdx) => {
-                            const mark = st.subjectMarks?.[sub];
+                          {subjectCols.map((col, sIdx) => {
+                            const mark = st.subjectMarks?.[col.sub];
+                            const isAbsent = Boolean(st.absentSubjects?.includes(col.sub));
+                            if (col.components) {
+                              return (
+                                <React.Fragment key={sIdx}>
+                                  {col.components.map((comp, cIdx) => {
+                                    const compVal = getStudentComponentMarkValue(st, col.sub, comp, cIdx);
+                                    return (
+                                      <td key={comp.id} className={`border border-black ${cellPadding} text-center font-mono ${isAbsent ? "text-amber-900" : ""}`}>
+                                        {isAbsent ? "-" : (typeof compVal === "number" ? compVal : "")}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className={`border border-black ${cellPadding} text-center font-mono font-bold ${isAbsent ? "text-amber-900" : ""}`}>
+                                    {isAbsent ? "Abs" : (typeof mark === "number" ? mark : "")}
+                                  </td>
+                                </React.Fragment>
+                              );
+                            }
                             return (
-                              <td key={sIdx} className={`border border-black ${cellPadding} text-center font-mono font-bold`}>
-                                {mark !== null && mark !== undefined ? mark : ""}
+                              <td key={sIdx} className={`border border-black ${cellPadding} text-center font-mono font-bold ${isAbsent ? "text-amber-900" : ""}`}>
+                                {isAbsent ? "Abs" : (typeof mark === "number" ? mark : "")}
                               </td>
                             );
                           })}
@@ -254,7 +313,7 @@ export default function PrintableMarklistSheet({
                   {/* GIRLS SECTION */}
                   <tr className="bg-slate-100 font-black">
                     <td 
-                      colSpan={(showAdmissionNo ? 3 : 2) + subjects.length + 5} 
+                      colSpan={(showAdmissionNo ? 3 : 2) + totalSubjectLeafCols + 5} 
                       className={`border border-black ${cellPadding} text-slate-900 uppercase`}
                     >
                       👧 പെൺകുട്ടികൾ (Girls Section - Total: {girlsCount})
@@ -263,7 +322,7 @@ export default function PrintableMarklistSheet({
                   {girlsList.length === 0 ? (
                     <tr>
                       <td 
-                        colSpan={(showAdmissionNo ? 3 : 2) + subjects.length + 5} 
+                        colSpan={(showAdmissionNo ? 3 : 2) + totalSubjectLeafCols + 5} 
                         className={`border border-black ${cellPadding} text-center text-slate-400 italic`}
                       >
                         പെൺകുട്ടികൾ ലഭ്യമല്ല
@@ -286,11 +345,29 @@ export default function PrintableMarklistSheet({
                             {st.name || ws?.name}
                           </td>
                           <td className={`border border-black ${cellPadding} text-center font-mono`}></td>
-                          {subjects.map((sub, sIdx) => {
-                            const mark = st.subjectMarks?.[sub];
+                          {subjectCols.map((col, sIdx) => {
+                            const mark = st.subjectMarks?.[col.sub];
+                            const isAbsent = Boolean(st.absentSubjects?.includes(col.sub));
+                            if (col.components) {
+                              return (
+                                <React.Fragment key={sIdx}>
+                                  {col.components.map((comp, cIdx) => {
+                                    const compVal = getStudentComponentMarkValue(st, col.sub, comp, cIdx);
+                                    return (
+                                      <td key={comp.id} className={`border border-black ${cellPadding} text-center font-mono ${isAbsent ? "text-amber-900" : ""}`}>
+                                        {isAbsent ? "-" : (typeof compVal === "number" ? compVal : "")}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className={`border border-black ${cellPadding} text-center font-mono font-bold ${isAbsent ? "text-amber-900" : ""}`}>
+                                    {isAbsent ? "Abs" : (typeof mark === "number" ? mark : "")}
+                                  </td>
+                                </React.Fragment>
+                              );
+                            }
                             return (
-                              <td key={sIdx} className={`border border-black ${cellPadding} text-center font-mono font-bold`}>
-                                {mark !== null && mark !== undefined ? mark : ""}
+                              <td key={sIdx} className={`border border-black ${cellPadding} text-center font-mono font-bold ${isAbsent ? "text-amber-900" : ""}`}>
+                                {isAbsent ? "Abs" : (typeof mark === "number" ? mark : "")}
                               </td>
                             );
                           })}

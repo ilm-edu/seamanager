@@ -235,11 +235,11 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-display font-extrabold text-sm sm:text-base text-white">
                 {lang === "ml"
-                  ? "📐 സ്റ്റിക്കർ അളവ് ഗൈഡും കസ്റ്റമൈസേഷനും (Size Chart & Measurement Guide)"
+                  ? "📐 സ്റ്റിക്കർ അളവ് ഗൈഡും ക്രമീകരണവും"
                   : "📐 A4 Sticker Measurement Guide & Custom Blueprint"}
               </h3>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold border border-emerald-500/30">
-                Flipkart Size Chart Style
+                {lang === "ml" ? "സൈസ് ചാർട്ട്" : "Size Chart Guide"}
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5">
@@ -301,7 +301,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 <span className="text-lg">📏</span>
                 <span>
                   {lang === "ml"
-                    ? "സ്റ്റിക്കർ ഷീറ്റ് സ്കെയിൽ വെച്ച് കൃത്യമായി അളക്കുന്ന വിധം (How to Measure with a Ruler):"
+                    ? "സ്കെയിൽ വെച്ച് സ്റ്റിക്കർ ഷീറ്റ് കൃത്യമായി അളക്കുന്ന വിധം:"
                     : "Step-by-Step Physical Measurement Guide:"}
                 </span>
               </div>
@@ -318,7 +318,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
             <p className="text-slate-600 text-xs leading-relaxed">
               {lang === "ml" ? (
                 <>
-                  വസ്ത്രങ്ങൾ വാങ്ങുമ്പോൾ Flipkart / Amazon സൈസ് ചാർട്ടിൽ അളവുകൾ കാണിക്കുന്നത് പോലെ, താഴെ നൽകിയിരിക്കുന്ന <strong>A4 ഷീറ്റിന്റെ ചിത്രത്തിൽ</strong> ഓരോ അമ്പടയാളവും (Arrow) ഏത് ഭാഗമാണ് സൂചിപ്പിക്കുന്നതെന്ന് നോക്കുക. ആ ഭാഗങ്ങൾ ഒരു സാധാരണ സ്കെയിൽ (Ruler) ഉപയോഗിച്ച് അളന്ന് താഴെയുള്ള ബോക്സുകളിൽ രേഖപ്പെടുത്തിയാൽ ഏത് കമ്പനിയുടെ സ്റ്റിക്കറിലും പ്രിന്റ് 100% കൃത്യമായി വരും!
+                  താഴെ നൽകിയിരിക്കുന്ന <strong>A4 ഷീറ്റിന്റെ ചിത്രത്തിൽ</strong> ഓരോ അമ്പടയാളവും ഏത് ഭാഗമാണ് സൂചിപ്പിക്കുന്നതെന്ന് നോക്കുക. ആ ഭാഗങ്ങൾ ഒരു സാധാരണ സ്കെയിൽ ഉപയോഗിച്ച് അളന്ന് താഴെയുള്ള ബോക്സുകളിൽ രേഖപ്പെടുത്തിയാൽ ഏത് കമ്പനിയുടെ സ്റ്റിക്കറിലും പ്രിന്റ് 100% കൃത്യമായി വരും!
                 </>
               ) : (
                 <>
@@ -385,11 +385,11 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 <div className="flex items-center gap-2">
                   <Eye className="w-4 h-4 text-emerald-600" />
                   <span className="font-extrabold text-xs text-slate-800 font-display">
-                    {lang === "ml" ? "A4 ഷീറ്റ് സൈസ് ചാർട്ട് ചിത്രം (Blueprint)" : "A4 Visual Blueprint Model"}
+                    {lang === "ml" ? "A4 ഷീറ്റ് അളവ് ചിത്രം" : "A4 Visual Blueprint Model"}
                   </span>
                 </div>
                 <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                  {totalLabelsPerSheet} Labels / Sheet ({labelCols}×{labelRows})
+                  {lang === "ml" ? `${totalLabelsPerSheet} സ്റ്റിക്കർ / ഷീറ്റ് (${labelCols}×${labelRows})` : `${totalLabelsPerSheet} Labels / Sheet (${labelCols}×${labelRows})`}
                 </span>
               </div>
 
@@ -457,7 +457,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       textAnchor="middle"
                       fontFamily="monospace"
                     >
-                      Top: {toUnit(topMargin)} {unit}
+                      {lang === "ml" ? "മുകൾ:" : "Top:"} {toUnit(topMargin)} {unit}
                     </text>
                   </g>
 
@@ -492,7 +492,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       textAnchor="middle"
                       fontFamily="monospace"
                     >
-                      Side: {toUnit(sideMargin)} {unit}
+                      {lang === "ml" ? "ഇടത്:" : "Side:"} {toUnit(sideMargin)} {unit}
                     </text>
                   </g>
                 </svg>
@@ -552,7 +552,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                             }`}
                           >
                             <span className="bg-emerald-600 text-white text-[6px] font-bold px-1 rounded-sm shadow-xs whitespace-nowrap">
-                              ↔ Width: {toUnit(labelWidth)} {unit}
+                              ↔ {lang === "ml" ? "വീതി:" : "Width:"} {toUnit(labelWidth)} {unit}
                             </span>
                           </div>
                         )}
@@ -565,7 +565,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                             }`}
                           >
                             <span className="bg-purple-600 text-white text-[6px] font-bold px-1 py-0.5 rounded-sm shadow-xs rotate-90 whitespace-nowrap">
-                              ↕ Height: {toUnit(labelHeight)} {unit}
+                              ↕ {lang === "ml" ? "ഉയരം:" : "Height:"} {toUnit(labelHeight)} {unit}
                             </span>
                           </div>
                         )}
@@ -586,7 +586,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 >
                   <span className="flex items-center gap-1 font-bold text-red-700">
                     <span className="w-2 h-2 rounded-full bg-red-500"></span>
-                    Top Margin:
+                    {lang === "ml" ? "മുകളിലെ മാർജിൻ:" : "Top Margin:"}
                   </span>
                   <span className="font-mono font-bold text-slate-800">{toUnit(topMargin)} {unit}</span>
                 </div>
@@ -600,7 +600,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 >
                   <span className="flex items-center gap-1 font-bold text-blue-700">
                     <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                    Side Margin:
+                    {lang === "ml" ? "ഇടത് മാർജിൻ:" : "Side Margin:"}
                   </span>
                   <span className="font-mono font-bold text-slate-800">{toUnit(sideMargin)} {unit}</span>
                 </div>
@@ -614,7 +614,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 >
                   <span className="flex items-center gap-1 font-bold text-emerald-700">
                     <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                    Label Width:
+                    {lang === "ml" ? "ലേബൽ വീതി:" : "Label Width:"}
                   </span>
                   <span className="font-mono font-bold text-slate-800">{toUnit(labelWidth)} {unit}</span>
                 </div>
@@ -628,7 +628,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                 >
                   <span className="flex items-center gap-1 font-bold text-purple-700">
                     <span className="w-2 h-2 rounded-full bg-purple-500"></span>
-                    Label Height:
+                    {lang === "ml" ? "ലേബൽ ഉയരം:" : "Label Height:"}
                   </span>
                   <span className="font-mono font-bold text-slate-800">{toUnit(labelHeight)} {unit}</span>
                 </div>
@@ -642,12 +642,12 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                   <Sliders className="w-4 h-4 text-emerald-600" />
                   <h4 className="font-extrabold text-xs text-slate-800 font-display">
                     {lang === "ml"
-                      ? "അളവുകൾ നൽകുക (Fill Measurement Values)"
+                      ? "അളവുകൾ നൽകുക"
                       : "Sticker Dimension Fields"}
                   </h4>
                 </div>
                 <div className="text-2xs text-slate-500 font-mono">
-                  Unit: <strong className="text-emerald-700 uppercase font-bold">{unit}</strong>
+                  {lang === "ml" ? "അളവ് യൂണിറ്റ്:" : "Unit:"} <strong className="text-emerald-700 uppercase font-bold">{unit}</strong>
                 </div>
               </div>
 
@@ -729,7 +729,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       }}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-3xs font-bold transition cursor-pointer"
                     >
-                      12 Labels (2×6)
+                      {lang === "ml" ? "12 സ്റ്റിക്കർ (2×6)" : "12 Labels (2×6)"}
                     </button>
                     <button
                       type="button"
@@ -747,7 +747,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       }}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-3xs font-bold transition cursor-pointer"
                     >
-                      8 Labels (2×4)
+                      {lang === "ml" ? "8 സ്റ്റിക്കർ (2×4)" : "8 Labels (2×4)"}
                     </button>
                     <button
                       type="button"
@@ -765,7 +765,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       }}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-3xs font-bold transition cursor-pointer"
                     >
-                      16 Labels (2×8)
+                      {lang === "ml" ? "16 സ്റ്റിക്കർ (2×8)" : "16 Labels (2×8)"}
                     </button>
                     <button
                       type="button"
@@ -783,7 +783,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                       }}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-3xs font-bold transition cursor-pointer"
                     >
-                      24 Labels (3×8)
+                      {lang === "ml" ? "24 സ്റ്റിക്കർ (3×8)" : "24 Labels (3×8)"}
                     </button>
                   </div>
                 </div>
@@ -794,7 +794,7 @@ export const LabelMeasurementGuide: React.FC<LabelMeasurementGuideProps> = ({
                   className="px-3 py-1.5 bg-slate-100 hover:bg-red-50 hover:text-red-700 text-slate-600 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer border border-slate-200 shrink-0"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{lang === "ml" ? "ഡീഫോൾട്ടിലേക്ക് റീസെറ്റ്" : "Reset Default"}</span>
+                  <span>{lang === "ml" ? "സാധാരണ അളവിലേക്ക് മാറ്റുക" : "Reset Default"}</span>
                 </button>
               </div>
             </div>

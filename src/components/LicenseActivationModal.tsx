@@ -7,7 +7,9 @@ import {
   ArrowRight,
   X,
   RefreshCw,
-  Building2
+  Building2,
+  Sparkles,
+  Crown
 } from "lucide-react";
 import { MadrasaLicense } from "../types";
 import { requestLicenseActivation } from "../authService";
@@ -15,7 +17,7 @@ import { requestLicenseActivation } from "../authService";
 interface LicenseActivationModalProps {
   isOpen: boolean;
   onClose: () => void;
-  currentUser: any; // Allow any for now to avoid types issues if not easy to fix
+  currentUser: any;
   madrasaName: string;
   madrasaRegNo: string;
   madrasaPlace: string;
@@ -43,75 +45,81 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
   onRefreshLicense,
   lang = "ml",
 }) => {
+  const [selectedApp, setSelectedApp] = useState<"seating" | "result" | "tarbiyah" | "vip">("vip");
+  const [selectedDuration, setSelectedDuration] = useState<3 | 12>(12);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isRequesting, setIsRequesting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [activationCode, setActivationCode] = useState("");
+  const [livePlans, setLivePlans] = useState({
+    seating_3m: 99,
+    seating_1y: 199,
+    result_3m: 99,
+    result_1y: 199,
+    tarbiyah_3m: 99,
+    tarbiyah_1y: 199,
+    vip_1y: 399
+  });
 
-  const handleRequestActivation = async () => {
-    if (!currentUser?.uid) {
-      setErrorMessage(lang === "ml" ? "ലോഗിൻ ചെയ്യുക." : "Please login first.");
-      return;
-    }
-    setIsRequesting(true);
-    setErrorMessage(null);
-    try {
-      await requestLicenseActivation(currentUser.uid, {
-        madrasaName,
-        regNo: madrasaRegNo,
-        place: madrasaPlace,
-        phone: madrasaPhone || "",
-        totalStudents,
-        totalHalls
-      });
-      setSuccessMessage(lang === "ml" ? "✅ റിക്വസ്റ്റ് വിജയകരമായി അയച്ചു!" : "✅ Request sent successfully!");
-    } catch (e: any) {
-      setErrorMessage(e.message || "Error sending request.");
-    } finally {
-      setIsRequesting(false);
-    }
-  };
+  React.useEffect(() => {
+    if (!isOpen) return;
+    fetch("/api/ads/public")
+      .then(r => r.json())
+      .then(data => {
+        if (data?.success && data?.config?.pricingPlans) {
+          setLivePlans(prev => ({ ...prev, ...data.config.pricingPlans }));
+        }
+      })
+      .catch(() => {});
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  // Calculate pricing based on live SuperAdmin pricingPlans
+  const getPrice = () => {
+    if (selectedApp === "vip") return Number(livePlans.vip_1y ?? 399);
+    if (selectedApp === "seating") return selectedDuration === 3 ? Number(livePlans.seating_3m ?? 99) : Number(livePlans.seating_1y ?? 199);
+    if (selectedApp === "result") return selectedDuration === 3 ? Number(livePlans.result_3m ?? 99) : Number(livePlans.result_1y ?? 199);
+    return selectedDuration === 3 ? Number(livePlans.tarbiyah_3m ?? 99) : Number(livePlans.tarbiyah_1y ?? 199);
+  };
+
+  const getAppNameMl = () => {
+    switch (selectedApp) {
+      case "seating": return "സീറ്റ് & ഹാൾടിക്റ്റ് മാേഡ്യൂൾ";
+      case "result": return "റിസൾട്ട് മാനേജ്മെന്റ് മാേഡ്യൂൾ";
+      case "tarbiyah": return "തർബിയ്യത്ത് മാേഡ്യൂൾ";
+      case "vip": return "VIP All-Apps (എല്ലാ ആപ്പുകളും പരസ്യരഹിതം)";
+    }
+  };
 
   const handleOpenWhatsAppChat = () => {
     const cleanNumber = adminWhatsApp.replace(/\D/g, "");
     const targetPhone = cleanNumber.startsWith("91") ? cleanNumber : `91${cleanNumber}`;
     
+    const price = getPrice();
+    const durationText = selectedDuration === 3 ? "3 മാസത്തേക്ക് (Quarterly)" : "1 വർഷത്തേക്ക് (Annual)";
+    const appName = getAppNameMl();
+
     const message = [
       "അസ്സലാമു അലൈകും,",
-      "ഞങ്ങളുടെ മദ്റസയിലെ എക്സാം സീറ്റിംഗ് പ്രിന്റ് ഓപ്ഷൻ ആക്ടിവേറ്റ് ചെയ്യാനായി പണമടക്കാൻ ആഗ്രഹിക്കുന്നു.",
+      `ഞങ്ങളുടെ മദ്റസയ്ക്കായി *${appName}* (${durationText}) ആക്ടിവേറ്റ് ചെയ്യാൻ ആഗ്രഹിക്കുന്നു. (തുക: ₹${price})`,
       "",
       `🏛️ മദ്റസ: ${madrasaName || "—"}`,
       `🔢 രജി. നമ്പർ: ${madrasaRegNo || "—"}`,
       `📍 സ്ഥലം: ${madrasaPlace || "—"}`,
       `📱 ഫോൺ: ${madrasaPhone || "—"}`,
       `👥 ആകെ കുട്ടികൾ: ${totalStudents}`,
-      `🏛️ ആകെ ഹാളുകൾ: ${totalHalls}`,
       "",
-      "(പേയ്മെന്റ് സ്ക്രീൻഷോട്ട് താഴെ അയക്കുന്നു. ദയവായി പരിശോധിച്ചു പ്രിന്റ് ആക്സസ് ആക്ടിവേറ്റ് ചെയ്തു തരിക.)"
+      "(പേയ്മെന്റ് സ്ക്രീൻഷോട്ട് താഴെ അയക്കുന്നു. ദയവായി ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്തു തരിക.)"
     ].join("\n");
 
     const whatsappUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`;
-    window.open(whatsappUrl, "_blank");
-  };
-
-  const handleBypass = () => {
-    if (activationCode === "1234") {
-      setSuccessMessage(lang === "ml" ? "✅ കോഡ് ശരിയാണ്! ലൈസൻസ് ആക്ടിവേറ്റ് ആയി." : "✅ Code accepted! License activated.");
-      // Assuming onRefreshLicense can be called or some way to force state update.
-      // Since I don't have direct access to internal App.tsx state from here easily,
-      // relying on onRefreshLicense might need it to work on the backend or trigger a re-fetch.
-      // This is a temporary bypass as requested.
-      setTimeout(() => {
-        onClose();
-        // Force a reload of the app or state to recognize the license
-        window.location.reload(); 
-      }, 1500);
-    } else {
-      setErrorMessage(lang === "ml" ? "❌ തെറ്റായ കോഡ്." : "❌ Incorrect code.");
-    }
+    const a = document.createElement("a");
+    a.href = whatsappUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   };
 
   const handleCheckStatus = async () => {
@@ -136,39 +144,37 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Header Banner */}
-        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 relative">
+        <div className="bg-white border-b border-slate-200 text-slate-900 p-5 sm:p-6 relative">
           <button 
             type="button" 
             onClick={onClose}
-            className="absolute top-5 right-5 p-2 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white transition cursor-pointer"
+            aria-label="Close"
+            className="absolute top-4 right-4 min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
           
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-400 flex items-center justify-center font-black shrink-0 shadow-inner">
-              <Lock className="w-6 h-6 animate-pulse" />
+          <div className="flex items-center gap-3 pr-10">
+            <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+              <Crown className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  {lang === "ml" ? "പ്രിന്റ് ലൈസൻസ്" : "Print License Required"}
-                </span>
-                <span className="text-2xs text-slate-400 font-mono">1-Time Exam Pass</span>
-              </div>
-              <h2 className="text-lg sm:text-xl font-display font-black text-white mt-1">
-                {lang === "ml" ? "സമ്പൂർണ്ണ പ്രിന്റിംഗ് അൺലോക്ക് ചെയ്യുക" : "Unlock Full Printing Access"}
+              <span className="inline-block text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                {lang === "ml" ? "പ്രീമിയം പ്ലാൻ" : "Ad-Free Premium Plan"}
+              </span>
+              <h2 className="text-lg font-display font-bold text-slate-900 mt-0.5">
+                {lang === "ml" ? "പരസ്യരഹിത VIP അനുഭവം & പ്രിന്റിംഗ്" : "Unlock Ad-Free Experience & Printing"}
               </h2>
             </div>
           </div>
 
-          <p className="text-xs text-slate-300 mt-2.5 leading-relaxed">
+          <p className="text-xs text-slate-600 mt-2.5 leading-relaxed">
             {lang === "ml" 
-              ? "സീറ്റിംഗ് ക്രമീകരണവും ഡാറ്റാ എൻട്രിയും പ്രിവ്യൂവും 100% സൗജന്യമാണ്. ഔദ്യോഗിക ഡെസ്ക് സ്റ്റിക്കറുകൾ, ഹാൾ ടിക്കറ്റ്, വിഷ്വൽ ഡെസ്ക് മാപ്പ് എന്നിവ പ്രിന്റ് ചെയ്യാനും PDF ആക്കാനും ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യുക."
-              : "Seating arrangement, student entry and preview are 100% free! An active license is required only to print labels, hall tickets, and visual desk charts."}
+              ? "ആപ്പുകൾ പൂർണ്ണമായും പരസ്യരഹിതമായി (Ad-Free) ഉപയോഗിക്കാനും പരിധിയില്ലാതെ പ്രിന്റ് ചെയ്യാനും 3 മാസ അല്ലെങ്കിൽ 1 വർഷ പ്ലാൻ തിരഞ്ഞെടുക്കുക."
+              : "Choose an App-Wise or VIP All-Apps plan to enjoy an ad-free experience and unlimited printing."}
           </p>
         </div>
 
@@ -176,13 +182,13 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
         <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
           
           {/* Madrasa Summary Card */}
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3 text-xs">
+          <div className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl flex items-center justify-between gap-3 text-xs">
             <div className="space-y-1">
-              <div className="flex items-center gap-1.5 font-display font-extrabold text-slate-900 text-sm">
+              <div className="flex items-center gap-1.5 font-display font-extrabold text-slate-900 dark:text-white text-sm">
                 <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>{madrasaName || "Madrasa Not Named"}</span>
               </div>
-              <div className="flex items-center gap-2 text-slate-500 font-mono text-[11px] flex-wrap">
+              <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 font-mono text-[11px] flex-wrap">
                 <span>Reg: {madrasaRegNo || "—"}</span>
                 <span>•</span>
                 <span>{madrasaPlace || "Kerala"}</span>
@@ -190,18 +196,93 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div className="text-center bg-white px-2.5 py-1 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase text-slate-400 font-bold block">കുട്ടികൾ</span>
-                <strong className="text-xs font-black text-slate-800 font-mono">{totalStudents}</strong>
+              <div className="text-center bg-white dark:bg-slate-900 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <span className="text-[10px] uppercase text-slate-400 block">കുട്ടികൾ</span>
+                <strong className="text-xs font-black text-slate-800 dark:text-slate-200 font-mono">{totalStudents}</strong>
               </div>
-              <div className="text-center bg-white px-2.5 py-1 rounded-xl border border-slate-200">
-                <span className="text-[10px] uppercase text-slate-400 font-bold block">ഹാളുകൾ</span>
-                <strong className="text-xs font-black text-slate-800 font-mono">{totalHalls}</strong>
+              <div className="text-center bg-white dark:bg-slate-900 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <span className="text-[10px] uppercase text-slate-400 block">ഹാളുകൾ</span>
+                <strong className="text-xs font-black text-slate-800 dark:text-slate-200 font-mono">{totalHalls}</strong>
               </div>
             </div>
           </div>
 
-          {/* Feedback messages */}
+          {/* Plan Selection Tabs */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+              {lang === "ml" ? "മാേഡ്യൂൾ / പ്ലാൻ തിരഞ്ഞെടുക്കുക:" : "Select Module / Plan:"}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: "vip", label: "🌟 VIP All-Apps", desc: "എല്ലാ ആപ്പുകളും (Ad-Free)" },
+                { id: "seating", label: "🪑 Exam Seating", desc: "സീറ്റിംഗ് & ഹാൾടിക്റ്റ്" },
+                { id: "result", label: "📊 Result Manager", desc: "റിസൾട്ട് & മാർക്ക്‌ലിസ്റ്റ്" },
+                { id: "tarbiyah", label: "🌱 Tarbiyah", desc: "തർബിയ്യത്ത് മൂല്യനിർണ്ണയം" },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedApp(item.id as any)}
+                  className={`p-3 rounded-2xl text-left border transition cursor-pointer flex flex-col justify-between ${
+                    selectedApp === item.id
+                      ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-950 dark:text-emerald-200 shadow-xs"
+                      : "bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  <span className="font-extrabold text-xs">{item.label}</span>
+                  <span className="text-[10px] opacity-75">{item.desc}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Duration Selection (3 Months vs 1 Year) */}
+          {selectedApp !== "vip" && (
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                {lang === "ml" ? "കാലാവധി (Duration):" : "Duration:"}
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDuration(3)}
+                  className={`p-2.5 rounded-xl text-center border font-bold text-xs transition cursor-pointer ${
+                    selectedDuration === 3
+                      ? "bg-indigo-600 text-white border-indigo-700 shadow-xs"
+                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  3 മാസം (₹{selectedApp === "seating" ? livePlans.seating_3m : selectedApp === "result" ? livePlans.result_3m : livePlans.tarbiyah_3m})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDuration(12)}
+                  className={`p-2.5 rounded-xl text-center border font-bold text-xs transition cursor-pointer ${
+                    selectedDuration === 12
+                      ? "bg-indigo-600 text-white border-indigo-700 shadow-xs"
+                      : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  1 വർഷം (₹{selectedApp === "seating" ? livePlans.seating_1y : selectedApp === "result" ? livePlans.result_1y : livePlans.tarbiyah_1y})
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Pricing Summary Box */}
+          <div className="p-4 bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl flex items-center justify-between">
+            <div>
+              തെരഞ്ഞെടുത്ത പ്ലാൻ: <strong className="text-emerald-900 dark:text-emerald-200">{getAppNameMl()}</strong>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                {selectedApp === "vip" ? "1 വർഷം പൂർണ്ണ പരസ്യരഹിത ആക്സസ്" : selectedDuration === 3 ? "3 മാസത്തെ ലൈസൻസ്" : "1 വർഷത്തെ ലൈസൻസ്"}
+              </div>
+            </div>
+            <div className="text-right">
+              <span className="text-xs text-slate-500 block">ആകെ തുക</span>
+              <span className="text-xl font-black text-emerald-800 dark:text-emerald-300 font-mono">₹{getPrice()}</span>
+            </div>
+          </div>
+
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -216,33 +297,8 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
             </div>
           )}
 
-          {/* Bypass Code */}
-          <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-2 mt-2">
-            <h4 className="font-bold text-[11px] text-amber-900 uppercase tracking-wider">{lang === "ml" ? "ആക്ടിവേഷൻ കോഡ്" : "Activation Code"}</h4>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                placeholder={lang === "ml" ? "കോഡ് നൽകുക" : "Enter Code"}
-                value={activationCode}
-                onChange={(e) => setActivationCode(e.target.value)}
-                className="flex-1 px-3 py-2 text-sm border border-amber-300 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleBypass}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
-              >
-                {lang === "ml" ? "അൺലോക്ക്" : "Unlock"}
-              </button>
-            </div>
-          </div>
-          
           {/* Primary Action: WhatsApp Activation */}
-          <div className="space-y-2 mt-4">
-            <div className="text-[11px] font-black uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-              <span>സ്റ്റെപ്പ് 1: വാട്സ്ആപ്പ് വഴി പണമടയ്ക്കുക</span>
-            </div>
-
+          <div className="space-y-2 pt-2">
             <button
               type="button"
               onClick={handleOpenWhatsAppChat}
@@ -255,59 +311,34 @@ export const LicenseActivationModal: React.FC<LicenseActivationModalProps> = ({
                 <div>
                   <span className="block leading-tight">വാട്സ്ആപ്പ് വഴി ആക്ടിവേറ്റ് ചെയ്യുക</span>
                   <span className="text-xs font-normal text-emerald-100 font-sans block mt-0.5">
-                    അക്കൗണ്ട്സ് ടീം WhatsApp മുഖേന ആക്ടിവേറ്റ് ചെയ്തു തരും
+                    UPI പേയ്മെന്റ് അയച്ച് ഉസ്താദിന് സ്ക്രീൻഷോട്ട് നൽകുക
                   </span>
                 </div>
               </div>
               <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition text-emerald-200 shrink-0" />
             </button>
-            
-            <p className="text-[11px] text-slate-500 leading-relaxed px-1">
-              💡 വാട്സ്ആപ്പ് ഓപ്പൺ ആകുമ്പോൾ നിങ്ങളുടെ മദ്റസ വിവരങ്ങൾ മെസ്സേജിൽ തയ്യാറായിരിക്കും. അഡ്മിൻ ഓഫീസിലേക്ക് റിക്വസ്റ്റ് അയച്ചാൽ ലൈസൻസ് ഉടൻ ആക്ടിവേറ്റ് ചെയ്തു തരും.
-            </p>
           </div>
 
-          {/* Secondary Options: Refresh status */}
-          <div className="border-t border-slate-200 pt-4 space-y-3">
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3">
-              <div>
-                <span className="text-xs font-bold text-slate-800 block">ലൈസൻസ് ആവശ്യമുണ്ടോ?</span>
-                <span className="text-[11px] text-slate-500 block mt-0.5">ക്ലൗഡ് വഴി നേരിട്ട് റിക്വസ്റ്റ് അയക്കുക</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleRequestActivation}
-                disabled={isRequesting}
-                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 transition cursor-pointer shadow-md shrink-0 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRequesting ? "animate-spin" : ""}`} />
-                <span>{isRequesting ? "അയക്കുന്നു..." : "റിക്വസ്റ്റ് അയക്കുക"}</span>
-              </button>
-            </div>
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3">
-              <div>
-                <span className="text-xs font-bold text-slate-800 block">പണമടച്ചു കഴിഞ്ഞോ?</span>
-                <span className="text-[11px] text-slate-500 block mt-0.5">അക്കൗണ്ട്സ് ടീം ആക്ടിവേറ്റ് ചെയ്ത ശേഷം സ്റ്റാറ്റസ് പരിശോധിക്കുക</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleCheckStatus}
-                disabled={isVerifying}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 transition cursor-pointer shadow-md shrink-0 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isVerifying ? "animate-spin" : ""}`} />
-                <span>സ്റ്റാറ്റസ് പരിശോധിക്കുക</span>
-              </button>
-            </div>
+          {/* Secondary Options */}
+          <div className="border-t border-slate-200 dark:border-slate-800 pt-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleCheckStatus}
+              disabled={isVerifying}
+              className="w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl font-bold text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isVerifying ? "animate-spin" : ""}`} />
+              <span>പണമടച്ച ശേഷം സ്റ്റാറ്റസ് പരിശോധിക്കുക (Check Status)</span>
+            </button>
           </div>
 
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-2xs text-slate-500">
+        <div className="p-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-2xs text-slate-500">
           <span className="flex items-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>സുരക്ഷിതമായ വെരിഫിക്കേഷൻ</span>
+            <span>സുരക്ഷിത ആക്ടിവേഷൻ</span>
           </span>
           <span>സപ്പോർട്ട്: <strong>{adminWhatsApp}</strong></span>
         </div>

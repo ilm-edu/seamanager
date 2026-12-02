@@ -197,16 +197,16 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-display font-extrabold text-slate-900 text-base sm:text-lg">
                   {lang === "ml"
-                    ? "ക്ലാസ്സ് & ഡിവിഷൻ തിരിച്ചുള്ള വിന്യാസ മാട്രിക്സ്"
+                    ? "ക്ലാസ്സ് & ഡിവിഷൻ തിരിച്ചുള്ള സീറ്റിംഗ് പട്ടിക"
                     : "Class & Division Seating Distribution Matrix"}
                 </h3>
-                <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-2xs font-black font-mono">
-                  {activeShift}
+                <span className="text-xs font-bold text-indigo-700 tabular-nums">
+                  · {lang === "ml" ? (activeShift === "Shift 1" ? "ഷിഫ്റ്റ് 1" : activeShift === "Shift 2" ? "ഷിഫ്റ്റ് 2" : "ഷിഫ്റ്റ് 3") : activeShift}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {lang === "ml"
-                  ? "ഓരോ ക്ലാസിലെയും കുട്ടികൾ ഏതൊക്കെ ഹാളുകളിലായി വിന്യസിക്കപ്പെട്ടു എന്നും, ആർക്കെങ്കിലും സീറ്റ് ലഭിക്കാതിരുന്നിട്ടുണ്ടോ എന്നും ഒറ്റനോട്ടത്തിൽ കണ്ടെത്തുക."
+                  ? "ഓരോ ക്ലാസ്സിലെയും കുട്ടികൾ ഏതൊക്കെ ഹാളുകളിലായി ഇരിക്കുന്നുവെന്നും, ആർക്കെങ്കിലും സീറ്റ് ലഭിക്കാതിരുന്നിട്ടുണ്ടോ എന്നും ഒറ്റനോട്ടത്തിൽ കാണാം."
                   : "Monitor student distribution across examination halls by class and division, and identify unseated candidates instantly."}
               </p>
             </div>
@@ -260,7 +260,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 active:scale-95 text-white font-black text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{lang === "ml" ? "മാട്രിക്സ് പ്രിന്റ് ചെയ്യുക" : "Print Matrix"}</span>
+              <span>{lang === "ml" ? "പട്ടിക പ്രിന്റ് ചെയ്യുക" : "Print Matrix"}</span>
             </button>
           </div>
         </div>
@@ -352,7 +352,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
           {madrasaPlace ? `${madrasaPlace} • ` : ""}{madrasaRegNo ? `Reg No: ${madrasaRegNo} • ` : ""}{activeShift}
         </p>
         <h2 className="text-sm font-black text-slate-900 mt-2 uppercase tracking-wide bg-slate-100 py-1 border-y border-slate-300">
-          {lang === "ml" ? "ക്ലാസ്സ് & ഡിവിഷൻ തിരിച്ചുള്ള സീറ്റിംഗ് വിന്യാസ മാട്രിക്സ്" : "Class & Division Seating Distribution Matrix"}
+          {lang === "ml" ? "ക്ലാസ്സ് & ഡിവിഷൻ തിരിച്ചുള്ള സീറ്റിംഗ് പട്ടിക" : "Class & Division Seating Distribution Matrix"}
         </h2>
         <div className="flex justify-between items-center text-[10px] text-slate-600 font-mono mt-1.5 px-1">
           <span>{lang === "ml" ? "ആകെ ക്ലാസ്സുകൾ:" : "Total Cohorts:"} {matrixData.length}</span>
@@ -412,8 +412,8 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
                         <span className="font-display font-extrabold text-slate-900 text-xs">
                           {row.classLevel}
                         </span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-black border border-slate-200">
-                          Div {row.division}
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold border border-slate-200">
+                          {lang === "ml" ? `ഡിവിഷൻ ${row.division}` : `Div ${row.division}`}
                         </span>
                       </div>
                     </td>
@@ -487,7 +487,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
             <tfoot>
               <tr className="bg-slate-900 text-white font-extrabold border-t-2 border-slate-800 text-xs">
                 <td className="py-3.5 px-4 sticky left-0 z-10 bg-slate-900 font-display font-black">
-                  {lang === "ml" ? "ആകെ (Total All Classes)" : "Total (All Classes)"}
+                  {lang === "ml" ? "ആകെ (എല്ലാ ക്ലാസ്സുകളും)" : "Total (All Classes)"}
                 </td>
                 <td className="py-3.5 px-3 text-center font-mono font-black text-amber-300 text-sm">
                   {overallStats.totalStudents}
@@ -505,7 +505,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
                 </td>
                 <td className="py-3.5 px-4 text-center border-l border-slate-800 font-mono text-2xs text-slate-300">
                   {overallStats.totalStudents > 0
-                    ? `${((overallStats.totalSeated / overallStats.totalStudents) * 100).toFixed(1)}% Seated`
+                    ? `${((overallStats.totalSeated / overallStats.totalStudents) * 100).toFixed(1)}% ${lang === "ml" ? "സീറ്റ് ലഭിച്ചു" : "Seated"}`
                     : "—"}
                 </td>
               </tr>
@@ -519,7 +519,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
             <span className="text-base shrink-0">💡</span>
             <span>
               {lang === "ml"
-                ? "കോപ്പിയടി തടയുന്നതിനായി ഒരേ ക്ലാസിലെ കുട്ടികളെ വ്യത്യസ്ത ഹാളുകളിലായി വിന്യസിച്ചിരിക്കുന്നു (Multi-Hall Dispersion). ഓരോ ഹാളിലെയും എണ്ണം മുകളിൽ കാണാം."
+                ? "കോപ്പിയടി തടയുന്നതിനായി ഒരേ ക്ലാസ്സിലെ കുട്ടികളെ വിവിധ ഹാളുകളിലായി തിരിച്ചിരുത്തിയിരിക്കുന്നു. ഓരോ ഹാളിലെയും എണ്ണം മുകളിൽ കാണാം."
                 : "Students of each class are dispersed across multiple halls to prevent malpractice. Click print to generate an official master class allocation matrix."}
             </span>
           </div>
@@ -550,7 +550,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
                       </div>
                       <div>
                         <h4 className="font-display font-extrabold text-base">
-                          {targetRow.classLevel} - Div {targetRow.division}
+                          {targetRow.classLevel} · {lang === "ml" ? `ഡിവിഷൻ ${targetRow.division}` : `Div ${targetRow.division}`}
                         </h4>
                         <p className="text-2xs text-rose-200">
                           {lang === "ml"
@@ -571,7 +571,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
                   <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto">
                     <p className="text-xs text-slate-600 leading-relaxed">
                       {lang === "ml"
-                        ? "താഴെ പറയുന്ന വിദ്യാർത്ഥികൾക്കാണ് നിലവിലെ ഹാൾ കപ്പാസിറ്റി കുറവായതിനാൽ സീറ്റ് അലോക്കേറ്റ് ചെയ്യാൻ കഴിയാത്തത്:"
+                        ? "താഴെ പറയുന്ന വിദ്യാർത്ഥികൾക്കാണ് നിലവിലെ ഹാൾ സൗകര്യം കുറവായതിനാൽ സീറ്റ് നൽകാൻ കഴിയാത്തത്:"
                         : "The following students could not be seated due to insufficient hall capacity in this shift:"}
                     </p>
 
@@ -586,7 +586,7 @@ export const ClassDivisionMatrix: React.FC<ClassDivisionMatrixProps> = ({
                               👤 {st.name}
                             </span>
                             <span className="text-[11px] font-mono text-rose-700">
-                              Roll/Adm: {st.admissionNumber || st.id} • {st.gender === "Male" ? (lang === "ml" ? "ആൺ" : "Boy") : (lang === "ml" ? "പെൺ" : "Girl")}
+                              {lang === "ml" ? "റോൾ/അഡ്മിഷൻ" : "Roll/Adm"}: {st.admissionNumber || st.id} · {st.gender === "Male" ? (lang === "ml" ? "ആൺ" : "Boy") : (lang === "ml" ? "പെൺ" : "Girl")}
                             </span>
                           </div>
                           <span className="px-2 py-0.5 rounded bg-rose-200 text-rose-900 font-mono font-bold text-2xs">

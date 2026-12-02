@@ -66,7 +66,14 @@ export default function CommunityMissionModal({
       `_സൗജന്യ സോഫ്റ്റ്‌വെയർ സംരംഭത്തിന് എല്ലാ ആശംസകളും!_`
     );
 
-    window.open(`https://wa.me/${formattedWaPhone}?text=${message}`, "_blank");
+    const waUrl = `https://wa.me/${formattedWaPhone}?text=${message}`;
+    const a = document.createElement("a");
+    a.href = waUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
     setIdeaText("");
   };
 

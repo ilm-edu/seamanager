@@ -4,14 +4,28 @@
 
 import { db } from "../firebase";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
+import { SubjectMarkSplitConfig, SubjectCategoryItem, SubjectTermBlueprint, TermBlueprintKey } from "../types";
+import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
+
+export const DEFAULT_SUBJECT_CATEGORIES: SubjectCategoryItem[] = [
+  { id: "quran", nameMl: "ഖുർആൻ / തജ്‌വീദ്", nameEn: "Quran", colorKey: "emerald", order: 1 },
+  { id: "fiqh", nameMl: "ഫിഖ്ഹ്", nameEn: "Islamic Jurisprudence", colorKey: "sky", order: 2 },
+  { id: "aqeeda", nameMl: "അഖീദ", nameEn: "Faith / Theology", colorKey: "amber", order: 3 },
+  { id: "thareekh", nameMl: "താരീഖ്", nameEn: "Islamic History", colorKey: "purple", order: 4 },
+  { id: "lisan", nameMl: "ലിസാൻ & അറബിക്", nameEn: "Arabic", colorKey: "indigo", order: 5 },
+  { id: "akhlaq", nameMl: "അഖ്‌ലാഖ് & ദുആ", nameEn: "Morals", colorKey: "rose", order: 6 },
+  { id: "general", nameMl: "ജനറൽ / സ്കൂൾ വിഷയങ്ങൾ", nameEn: "General", colorKey: "slate", order: 7 },
+];
 
 export interface SubjectItem {
   id: string;
   nameMl: string;
   nameEn: string;
-  category: "quran" | "fiqh" | "aqeeda" | "thareekh" | "lisan" | "akhlaq" | "general";
+  category: string;
   defaultOrder: number;
   isCustom?: boolean;
+  markSplit?: SubjectMarkSplitConfig;
+  termBlueprints?: Partial<Record<TermBlueprintKey, SubjectTermBlueprint>>;
 }
 
 export function normalizeClassKey(classStr: any): string {
@@ -145,6 +159,86 @@ DEFAULT_MASTER_SUBJECTS_DIRECTORY["+2"] = DEFAULT_MASTER_SUBJECTS_DIRECTORY["Cla
 export const MASTER_SUBJECTS_DIRECTORY = DEFAULT_MASTER_SUBJECTS_DIRECTORY;
 
 const DIRECTORY_STORAGE_KEY = "madrasa_master_subjects_directory_custom";
+const CATEGORIES_STORAGE_KEY = "madrasa_master_subject_categories_custom";
+
+export function getSubjectCategories(): SubjectCategoryItem[] {
+  try {
+    const saved = localStorage.getItem(CATEGORIES_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((c, idx) => ({
+          id: String(c.id || `cat_${idx + 1}`),
+          nameMl: String(c.nameMl || c.nameEn || "വിഭാഗം"),
+          nameEn: String(c.nameEn || c.nameMl || "Category"),
+          colorKey: c.colorKey || "slate",
+          order: typeof c.order === "number" ? c.order : idx + 1,
+        }));
+      }
+    }
+  } catch (e) {
+    console.error("Failed to read subject categories:", e);
+  }
+  return DEFAULT_SUBJECT_CATEGORIES.map((c) => ({ ...c }));
+}
+
+export async function saveSubjectCategories(
+  categories: SubjectCategoryItem[],
+  persistToRemote: boolean = true
+): Promise<boolean> {
+  try {
+    const normalized = categories.map((c, idx) => ({ ...c, order: idx + 1 }));
+    localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new CustomEvent("subject-categories-updated", { detail: normalized }));
+
+    if (persistToRemote) {
+      const cleanCategories = JSON.parse(JSON.stringify(normalized));
+      const cleanDir = JSON.parse(JSON.stringify(getMasterSubjectsDirectory()));
+
+      const serverPromise = getSuperAdminAuthHeaders(true)
+        .then((authHeaders) =>
+          fetch("/api/subject-directory", {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({ directory: cleanDir, categories: cleanCategories }),
+          })
+        )
+        .catch((err) => {
+          console.warn("Failed to persist subject categories to server:", err);
+          return null;
+        });
+
+      const firestorePromise = (async () => {
+        try {
+          await setDoc(
+            doc(db, "system_settings", "subject_directory"),
+            {
+              categories: cleanCategories,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          return true;
+        } catch (fsErr) {
+          console.warn("Firestore categories save notice:", fsErr);
+          return false;
+        }
+      })();
+
+      await Promise.allSettled([serverPromise, firestorePromise]);
+    }
+    return true;
+  } catch (e) {
+    console.error("Failed to save subject categories:", e);
+    return false;
+  }
+}
+
+export function resetSubjectCategories(): SubjectCategoryItem[] {
+  const defaults = DEFAULT_SUBJECT_CATEGORIES.map((c) => ({ ...c }));
+  saveSubjectCategories(defaults, true);
+  return defaults;
+}
 
 export function getMasterSubjectsDirectory(): Record<string, SubjectItem[]> {
   try {
@@ -180,7 +274,10 @@ export function getMasterSubjectsDirectory(): Record<string, SubjectItem[]> {
   return DEFAULT_MASTER_SUBJECTS_DIRECTORY;
 }
 
-export function saveMasterSubjectsDirectory(dir: Record<string, SubjectItem[]>, persistToRemote: boolean = true): void {
+export async function saveMasterSubjectsDirectory(
+  dir: Record<string, SubjectItem[]>, 
+  persistToRemote: boolean = true
+): Promise<boolean> {
   try {
     const toSave: Record<string, SubjectItem[]> = { ...dir };
     for (let i = 1; i <= 12; i++) {
@@ -198,31 +295,52 @@ export function saveMasterSubjectsDirectory(dir: Record<string, SubjectItem[]>, 
     window.dispatchEvent(new CustomEvent("subjects-directory-updated", { detail: toSave }));
 
     if (persistToRemote) {
+      // Clean undefined values
+      const cleanDir = JSON.parse(JSON.stringify(toSave));
+      const cleanCategories = JSON.parse(JSON.stringify(getSubjectCategories()));
+
       // 1. Post to Server API (persists in subject_directory.json)
-      fetch("/api/subject-directory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ directory: toSave })
-      }).catch(err => console.warn("Failed to persist subject directory to server:", err));
+      const serverPromise = getSuperAdminAuthHeaders(true)
+        .then(authHeaders =>
+          fetch("/api/subject-directory", {
+            method: "POST",
+            headers: authHeaders,
+            body: JSON.stringify({ directory: cleanDir, categories: cleanCategories })
+          })
+        )
+        .catch(err => {
+          console.warn("Failed to persist subject directory to server:", err);
+          return null;
+        });
 
       // 2. Persist to Firestore system_settings/subject_directory
-      try {
-        setDoc(doc(db, "system_settings", "subject_directory"), {
-          directory: toSave,
-          updatedAt: serverTimestamp()
-        }, { merge: true }).catch(err => console.warn("Failed to persist subject directory to Firestore:", err));
-      } catch (fsErr) {
-        console.warn("Firestore save notice:", fsErr);
-      }
+      const firestorePromise = (async () => {
+        try {
+          await setDoc(doc(db, "system_settings", "subject_directory"), {
+            directory: cleanDir,
+            categories: cleanCategories,
+            updatedAt: serverTimestamp()
+          }, { merge: true });
+          return true;
+        } catch (fsErr) {
+          console.warn("Firestore save notice:", fsErr);
+          return false;
+        }
+      })();
+
+      await Promise.allSettled([serverPromise, firestorePromise]);
     }
+    return true;
   } catch (e) {
     console.error("Failed to save master subjects directory:", e);
+    return false;
   }
 }
 
 export async function fetchRemoteSubjectDirectory(): Promise<Record<string, SubjectItem[]>> {
   try {
     let remoteDir: Record<string, SubjectItem[]> | null = null;
+    let remoteCategories: SubjectCategoryItem[] | null = null;
 
     // 1. Fetch from Server API first
     try {
@@ -232,23 +350,35 @@ export async function fetchRemoteSubjectDirectory(): Promise<Record<string, Subj
         if (data.success && data.directory && typeof data.directory === "object" && Object.keys(data.directory).length > 0) {
           remoteDir = data.directory;
         }
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          remoteCategories = data.categories;
+        }
       }
     } catch (apiErr) {
       console.warn("Could not fetch subject directory from server:", apiErr);
     }
 
     // 2. If server has no saved data, check Firestore system_settings/subject_directory
-    if (!remoteDir) {
+    if (!remoteDir || !remoteCategories) {
       try {
         const snap = await getDoc(doc(db, "system_settings", "subject_directory"));
-        if (snap.exists() && snap.data()?.directory) {
-          remoteDir = snap.data().directory;
+        if (snap.exists()) {
+          const snapData = snap.data();
+          if (!remoteDir && snapData?.directory) {
+            remoteDir = snapData.directory;
+          }
+          if (!remoteCategories && Array.isArray(snapData?.categories) && snapData.categories.length > 0) {
+            remoteCategories = snapData.categories;
+          }
         }
       } catch (fsErr) {
         console.warn("Could not fetch subject directory from Firestore:", fsErr);
       }
     }
 
+    if (remoteCategories) {
+      saveSubjectCategories(remoteCategories, false);
+    }
     if (remoteDir) {
       // Save locally without re-triggering remote persistence loop
       saveMasterSubjectsDirectory(remoteDir, false);
@@ -266,11 +396,15 @@ export function resetMasterSubjectsDirectory(): void {
     window.dispatchEvent(new CustomEvent("subjects-directory-updated", { detail: DEFAULT_MASTER_SUBJECTS_DIRECTORY }));
 
     // Reset on server and firestore as well
-    fetch("/api/subject-directory", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ directory: DEFAULT_MASTER_SUBJECTS_DIRECTORY })
-    }).catch(err => console.warn("Failed to reset server subject directory:", err));
+    getSuperAdminAuthHeaders(true)
+      .then(authHeaders =>
+        fetch("/api/subject-directory", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ directory: DEFAULT_MASTER_SUBJECTS_DIRECTORY, categories: getSubjectCategories() })
+        })
+      )
+      .catch(err => console.warn("Failed to reset server subject directory:", err));
 
     try {
       setDoc(doc(db, "system_settings", "subject_directory"), {

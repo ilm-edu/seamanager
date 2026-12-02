@@ -314,7 +314,13 @@ export default function WhatsAppShareModal({
           ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(summaryCaption)}`
           : `https://api.whatsapp.com/send?text=${encodeURIComponent(summaryCaption)}`;
         
-        window.open(baseUrl, "_blank");
+        const waLink = document.createElement("a");
+        waLink.href = baseUrl;
+        waLink.target = "_blank";
+        waLink.rel = "noopener noreferrer";
+        document.body.appendChild(waLink);
+        waLink.click();
+        document.body.removeChild(waLink);
         setGeneratingType(null);
       }, "image/png");
     } catch (err) {
@@ -363,21 +369,21 @@ export default function WhatsAppShareModal({
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="bg-white w-full max-w-4xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
         {/* Header */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-800 via-teal-900 to-slate-900 text-white flex items-center justify-between shrink-0">
+        <div className="p-4 sm:p-5 bg-white border-b border-slate-200 text-slate-900 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-white shrink-0 shadow-inner">
-              <MessageSquare className="w-5 h-5 text-emerald-200" />
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
+              <MessageSquare className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-display font-black tracking-tight flex items-center gap-2">
-                <span>{lang === "ml" ? "വാട്സ്ആപ്പ് ഇമേജ് ഷെയറിംഗ് ഹബ്" : "WhatsApp Image Share Hub"}</span>
-                <span className="text-[10px] bg-amber-400/20 text-amber-300 px-2.5 py-0.5 rounded-full border border-amber-400/40 font-mono font-bold">
-                  PNG Export
+              <h3 className="text-base sm:text-lg font-display font-bold tracking-tight flex items-center gap-2 text-slate-900">
+                <span>{lang === "ml" ? "വാട്സ്ആപ്പ് ഇമേജ് ഷെയറിംഗ്" : "WhatsApp Image Share Hub"}</span>
+                <span className="text-[11px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-200 font-mono font-bold">
+                  PNG
                 </span>
               </h3>
-              <p className="text-emerald-100/90 text-xs mt-0.5">
+              <p className="text-slate-500 text-xs mt-0.5">
                 {lang === "ml"
-                  ? "ക്ലാസ്സ് / ഹാൾ തിരിച്ചുള്ള high-resolution വാട്സ്ആപ്പ് ചിത്രങ്ങൾ"
+                  ? "ക്ലാസ്സ് / ഹാൾ തിരിച്ചുള്ള വാട്സ്ആപ്പ് ചിത്രങ്ങൾ"
                   : "Class-wise and Hall-wise high-resolution image slips for WhatsApp parent & teacher groups"}
               </p>
             </div>
@@ -385,47 +391,48 @@ export default function WhatsAppShareModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer"
+            aria-label="Close"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* MODE SWITCHER TAB BAR (CLASS VIEW VS HALL VIEW) */}
-        <div className="bg-slate-900 text-white p-2 px-4 flex items-center justify-between border-b border-slate-800 shrink-0">
+        <div className="bg-slate-50 text-slate-800 p-2 px-4 flex items-center justify-between border-b border-slate-200 shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">
-              {lang === "ml" ? "ഫിൽട്ടർ രീതി:" : "View Mode:"}
+            <span className="text-xs font-bold text-slate-600">
+              {lang === "ml" ? "കാണേണ്ട രീതി:" : "View Mode:"}
             </span>
-            <div className="bg-slate-800 p-1 rounded-xl flex items-center gap-1 border border-slate-700">
+            <div className="bg-white p-1 rounded-xl flex items-center gap-1 border border-slate-200">
               <button
                 type="button"
                 onClick={() => setViewScopeMode("class")}
-                className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   viewScopeMode === "class"
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-slate-400 hover:text-white"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>{lang === "ml" ? "🏫 ക്ലാസ്സ് തിരിച്ചുള്ളത് (By Class)" : "🏫 By Class"}</span>
+                <span>{lang === "ml" ? "ക്ലാസ്സ് അടിസ്ഥാനത്തിൽ" : "By Class"}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewScopeMode("hall")}
-                className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                   viewScopeMode === "hall"
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-slate-400 hover:text-white"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5" />
-                <span>{lang === "ml" ? "🏛️ ഹാൾ തിരിച്ചുള്ളത് (By Hall)" : "🏛️ By Hall"}</span>
+                <span>{lang === "ml" ? "ഹാൾ അടിസ്ഥാനത്തിൽ" : "By Hall"}</span>
               </button>
             </div>
           </div>
 
-          <span className="text-2xs font-mono text-emerald-300/80 font-bold hidden sm:inline">
+          <span className="text-2xs font-mono text-emerald-700 font-bold hidden sm:inline">
             {viewScopeMode === "class" ? "Class & Division Scope" : "Exam Hall Allocation Scope"}
           </span>
         </div>
@@ -1121,7 +1128,7 @@ export default function WhatsAppShareModal({
               {classTimetable.length > 0 ? (
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   {classTimetable.map((tt: any, i: number) => (
-                    <div key={i} className="p-2.5 rounded-xl flex justify-between items-center font-bold" style={{ backgroundColor: "#ffffff", border: "1px solid #a7f3d0" }}>
+                    <div key={`tt-${tt.dayNum}-${tt.subject}-${i}`} className="p-2.5 rounded-xl flex justify-between items-center font-bold" style={{ backgroundColor: "#ffffff", border: "1px solid #a7f3d0" }}>
                       <span style={{ color: "#0f172a" }}>Day {tt.dayNum}: {tt.subject}</span>
                       <span className="font-mono text-2xs px-2 py-0.5 rounded font-black" style={{ backgroundColor: "#064e3b", color: "#ffffff" }}>{tt.dateStr}</span>
                     </div>

@@ -1,32 +1,56 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { 
-  initializeAuth, 
-  getAuth, 
-  browserLocalPersistence, 
+import {
+  initializeAuth,
+  getAuth,
+  browserLocalPersistence,
   inMemoryPersistence,
-  setPersistence 
+  browserPopupRedirectResolver,
+  type Auth,
 } from "firebase/auth";
 import {
   initializeFirestore,
   getFirestore,
   persistentLocalCache,
-  persistentMultipleTabManager
+  persistentMultipleTabManager,
+  setLogLevel,
+  doc,
+  getDocFromServer,
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
+
+// Configure Firestore SDK log level to prevent connection retry warnings from spamming the console
+try {
+  setLogLevel("error");
+} catch {}
 
 // Ignore transient background IndexedDB "Database is closing/hidden" and offline fallback warnings in preview iframes
 if (typeof window !== "undefined") {
   window.addEventListener("unhandledrejection", (event) => {
+    const reasonStr = event?.reason?.message || event?.reason?.toString?.() || "";
     if (
-      event.reason &&
-      (event.reason.message?.includes("Database is closing/hidden") ||
-       event.reason.message?.includes("IndexedDB") ||
-       event.reason.message?.includes("Could not reach Cloud Firestore backend") ||
-       event.reason.toString?.().includes("Database is closing/hidden") ||
-       event.reason.toString?.().includes("Could not reach Cloud Firestore backend"))
+      reasonStr.includes("Database is closing/hidden") ||
+      reasonStr.includes("IndexedDB") ||
+      reasonStr.includes("Could not reach Cloud Firestore backend") ||
+      reasonStr.includes("code=unavailable") ||
+      reasonStr.includes("client will operate in offline mode") ||
+      reasonStr.includes("The operation could not be completed")
     ) {
       event.preventDefault();
-      console.warn("Handled background IndexedDB/Offline Firestore notice:", event.reason);
+      console.warn("Handled background IndexedDB/Offline Firestore notice:", reasonStr);
+    }
+  });
+
+  window.addEventListener("error", (event) => {
+    const errorMsg = event?.message || "";
+    if (
+      errorMsg.includes("Database is closing/hidden") ||
+      errorMsg.includes("Could not reach Cloud Firestore backend") ||
+      errorMsg.includes("code=unavailable") ||
+      errorMsg.includes("client will operate in offline mode") ||
+      errorMsg.includes("The operation could not be completed")
+    ) {
+      event.preventDefault();
+      console.warn("Handled global offline Firestore warning:", errorMsg);
     }
   });
 }
@@ -34,17 +58,20 @@ if (typeof window !== "undefined") {
 // Initialize Firebase App
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 
-// Initialize Auth with robust localStorage & inMemory persistence
-const auth = getAuth();
-
-// Set persistence
-setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn("Auth persistence error:", err);
-});
+// Initialize Auth without IndexedDBLocalPersistence (prevents "Database is closing/hidden" in preview iframes)
+let auth: Auth;
+try {
+  auth = initializeAuth(app, {
+    persistence: [browserLocalPersistence, inMemoryPersistence],
+    popupRedirectResolver: browserPopupRedirectResolver,
+  });
+} catch {
+  auth = getAuth(app);
+}
 
 export { auth };
 
-// Initialize Firestore with robust local offline cache and auto long-polling fallback
+// Initialize Firestore with robust local offline cache and forced long-polling to prevent WebSocket failures in iframes
 let firestoreDb;
 try {
   firestoreDb = initializeFirestore(
@@ -53,7 +80,8 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
-      experimentalAutoDetectLongPolling: true,
+      // experimentalForceLongPolling avoids the failed WebSocket handshake in sandboxed iframe environments
+      experimentalForceLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId || undefined
   );
@@ -62,4 +90,71 @@ try {
 }
 
 export const db = firestoreDb;
+
+export enum OperationType {
+  CREATE = "create",
+  UPDATE = "update",
+  DELETE = "delete",
+  LIST = "list",
+  GET = "get",
+  WRITE = "write",
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error("Firestore Error: ", JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, "test", "connection"));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("the client is offline")) {
+      console.error("Please check your Firebase configuration.");
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  void testConnection();
+}
+
 export default app;

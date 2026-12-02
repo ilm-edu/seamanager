@@ -59,6 +59,7 @@ export interface AppUserSession {
   displayName: string | null;
   photoURL?: string | null;
   isAnonymous?: boolean;
+  emailVerified?: boolean;
 }
 
 const LOCAL_SESSION_KEY = "melad_saas_user_session";
@@ -103,7 +104,12 @@ export async function processGoogleRedirectResult(): Promise<{ session: AppUserS
     const result = await getRedirectResult(auth);
     if (!result) return null;
     return await processAuthResult(result.user);
-  } catch (e) {
+  } catch (e: any) {
+    const msg = String(e?.message || e || "");
+    if (msg.includes("Database is closing/hidden") || msg.includes("IndexedDB")) {
+      console.warn("Transient browser storage notice during redirect check:", msg);
+      return null;
+    }
     console.error("processGoogleRedirectResult error:", e);
     return null;
   }
@@ -120,10 +126,11 @@ async function processAuthResult(user: FirebaseUser): Promise<{ session: AppUser
     email: userEmail,
     displayName: userName,
     photoURL: userPhoto,
-    isAnonymous: false
+    isAnonymous: false,
+    emailVerified: Boolean(user.emailVerified)
   };
 
-  const isSuper = isSuperAdminEmail(userEmail);
+  const isSuper = isSuperAdminEmail(userEmail) && (Boolean(user.emailVerified) || user.providerData?.some(p => p.providerId === "google.com"));
   const userRole = isSuper ? "superadmin" : "institution";
 
   // Load or create Institution Profile from Firestore
@@ -291,6 +298,9 @@ export async function loginWithDirectEmailOrPhone(
 
 export async function loginUser(email: string, password: string): Promise<{ session: AppUserSession; profile: SaaSInstitutionProfile }> {
   const cleanEmail = email.trim().toLowerCase();
+  if (isSuperAdminEmail(cleanEmail)) {
+    throw new Error("Super Admin accounts must sign in using verified Google Authentication.");
+  }
   let sessionUid = "";
   let userSession: AppUserSession;
 
@@ -301,7 +311,9 @@ export async function loginUser(email: string, password: string): Promise<{ sess
     userSession = {
       uid: userCred.user.uid,
       email: userCred.user.email,
-      displayName: userCred.user.displayName
+      displayName: userCred.user.displayName,
+      isAnonymous: false,
+      emailVerified: Boolean(userCred.user.emailVerified)
     };
   } catch (err: any) {
     console.warn("Firebase Auth signIn failed/disabled, using robust cloud tenant fallback:", err.code || err.message);

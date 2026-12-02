@@ -425,19 +425,19 @@ export const translations: Record<Language, Translations> = {
     navStep1: "1. മദ്റസ & ഷിഫ്റ്റ്",
     navStep2: "2. വിദ്യാർത്ഥികൾ",
     navStep3: "3. പരീക്ഷാ ഹാളുകൾ",
-    navStep4: "4. സീറ്റിംഗ് മാട്രിക്സ്",
-    navStep5: "5. പ്രിന്റും റിപ്പോർട്ടുകളും",
-    navSeating: "സീറ്റിംഗ് മാട്രിക്സ്",
-    navDeliverables: "സാസ് ഡെലിവറബിൾസ്",
+    navStep4: "4. സീറ്റിംഗ് പട്ടിക",
+    navStep5: "5. പ്രിന്റും സ്റ്റിക്കറുകളും",
+    navSeating: "സീറ്റിംഗ് പട്ടിക",
+    navDeliverables: "ഡെവലപ്പർ ടൂളുകൾ",
     backStep: "മുൻപത്തെ സ്റ്റെപ്പ്",
     nextStep: "അടുത്ത സ്റ്റെപ്പ്",
     activeWorkspace: "പ്രവർത്തന മദ്റസ",
     systemStatus: "സിസ്റ്റം സ്ഥിതി",
-    algorithmOptimal: "അൽഗോരിതം ഒപ്റ്റിമൽ",
+    algorithmOptimal: "ക്രമീകരണം കൃത്യമാണ്",
     orderCourierPrint: "കൊറിയർ പ്രിന്റ് ഓർഡർ ചെയ്യുക",
     superAdmin: "സൂപ്പർ അഡ്മിൻ",
     shift: "ഷിഫ്റ്റ്",
-    singleShift: "സിംഗിൾ ഷിഫ്റ്റ്",
+    singleShift: "ഒറ്റ ഷിഫ്റ്റ്",
     twoShifts: "രണ്ട് ഷിഫ്റ്റുകൾ",
 
     // Step Titles in Main View
@@ -447,21 +447,21 @@ export const translations: Record<Language, Translations> = {
     step2Desc: "റോൾ നമ്പർ & ഡിവിഷനുകൾ",
     step3Title: "3. പരീക്ഷാ ഹാളുകൾ",
     step3Desc: "റൂമുകൾ, ബെഞ്ചുകൾ, സീറ്റുകൾ",
-    step4Title: "4. സീറ്റിംഗ് മാട്രിക്സ്",
-    step4Desc: "ആന്റി-ചീറ്റിംഗ് സീറ്റുകൾ",
-    step5Title: "5. പ്രിന്റും റിപ്പോർട്ടുകളും",
+    step4Title: "4. സീറ്റിംഗ് പട്ടിക",
+    step4Desc: "കോപ്പിയടി തടഞ്ഞുള്ള ഇരിപ്പിടം",
+    step5Title: "5. പ്രിന്റും സ്റ്റിക്കറുകളും",
     step5Desc: "ഡെസ്ക് സ്റ്റിക്കർ, നോട്ടീസുകൾ, PDF",
-    workflowHeader: "മദ്റസ പരീക്ഷാ സീറ്റിംഗ് & ഓർഡർ വർക്ക്ഫ്ലോ",
+    workflowHeader: "മദ്റസ പരീക്ഷാ സീറ്റിംഗ് ക്രമീകരണം",
     activeProfile: "സജീവ പ്രൊഫൈൽ",
 
     // Header Titles
-    headerStep1: "ഘട്ടം 1: മദ്റസ പ്രൊഫൈലും ഷിഫ്റ്റ് ക്രമീകരണവും",
-    headerStep2: "ഘട്ടം 2: വിദ്യാർത്ഥികളുടെ എൻറോൾമെന്റ് വിവരങ്ങൾ",
-    headerStep3: "ഘട്ടം 3: പരീക്ഷാ ഹാൾ & ബെഞ്ച് വിവരങ്ങൾ ക്രമീകരിക്കൽ",
-    headerStep4: "ഘട്ടം 4: സീറ്റിംഗ് ക്രമീകരണവും മാട്രിക്സും",
-    headerStep5: "ഘട്ടം 5: ഡെസ്ക് ലേബലുകൾ, നോട്ടീസുകൾ & പ്രിന്റ്",
-    headerSeating: "സീറ്റിംഗ് മാട്രിക്സ് അലോക്കേഷൻ",
-    headerDeliverables: "സാസ് ഡെലിവറബിൾസ് & സ്ക്രിപ്റ്റുകൾ",
+    headerStep1: "ഘട്ടം 1: മദ്റസ വിവരങ്ങളും ഷിഫ്റ്റും",
+    headerStep2: "ഘട്ടം 2: കുട്ടികളും റോൾ നമ്പറും",
+    headerStep3: "ഘട്ടം 3: പരീക്ഷാ ഹാളുകളും ബെഞ്ചുകളും",
+    headerStep4: "ഘട്ടം 4: സീറ്റിംഗ് ക്രമീകരണം",
+    headerStep5: "ഘട്ടം 5: പ്രിന്റും സ്റ്റിക്കറുകളും",
+    headerSeating: "സീറ്റിംഗ് പട്ടിക",
+    headerDeliverables: "ഡെവലപ്പർ ടൂളുകൾ",
 
     // Stats
     totalStudents: "ആകെ വിദ്യാർത്ഥികൾ",
@@ -603,10 +603,10 @@ export const translations: Record<Language, Translations> = {
     close: "അടയ്ക്കുക",
 
     // Seating Matrix Tab
-    seatingMatrixTitle: "വിഷ്വൽ സീറ്റിംഗ് മാട്രിക്സ്",
-    seatingMatrixDesc: "ഓരോ ഹാളിലെയും ബെഞ്ചുകളിലും സീറ്റുകളിലും കുട്ടികൾ ഇരിക്കുന്നതിന്റെ മാട്രിക്സ് ലേഔട്ട്",
+    seatingMatrixTitle: "സീറ്റിംഗ് പട്ടിക",
+    seatingMatrixDesc: "ഓരോ ഹാളിലെയും ബെഞ്ചുകളിലും സീറ്റുകളിലും കുട്ടികൾ ഇരിക്കുന്നതിന്റെ രൂപരേഖ",
     runAllocationBtn: "സീറ്റിംഗ് വീണ്ടും ക്രമീകരിക്കുക",
-    hallAllocations: "ഹാൾ അലോക്കേഷനുകൾ",
+    hallAllocations: "ഹാളുകളിലെ സീറ്റുകൾ",
     bench: "ബെഞ്ച്",
     seat: "സീറ്റ്",
     emptySeat: "ഒഴിഞ്ഞ സീറ്റ്",
@@ -643,6 +643,7 @@ export const formatShiftLabel = (shift: string, lang: Language): string => {
   if (lang === "ml") {
     if (shift === "Shift 1") return "ഷിഫ്റ്റ് 1";
     if (shift === "Shift 2") return "ഷിഫ്റ്റ് 2";
+    if (shift === "Shift 3") return "ഷിഫ്റ്റ് 3";
     return shift;
   }
   return shift;

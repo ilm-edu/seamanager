@@ -1,0 +1,789 @@
+{
+  "syllabusTitle": "Memorize quran",
+  "academicCode": "G-2026-27",
+  "classes": {
+    "Class 1": [],
+    "Class 2": [
+      {
+        "id": "c2_fatiha",
+        "nameAr": "الفاتحة",
+        "nameMl": "അൽ ഫാതിഹ",
+        "monthLabel": "شوال",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 7,
+        "isRevision": false,
+        "order": 1
+      },
+      {
+        "id": "c2_ikhlas",
+        "nameAr": "الإخلاص",
+        "nameMl": "അൽ ഇഖ്‌ലാസ്",
+        "monthLabel": "ذو القعدة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 4,
+        "isRevision": false,
+        "order": 2
+      },
+      {
+        "id": "c2_falaq",
+        "nameAr": "الفلق",
+        "nameMl": "അൽ ഫലഖ്",
+        "monthLabel": "ذو الحجة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 3
+      },
+      {
+        "id": "c2_nas",
+        "nameAr": "الناس",
+        "nameMl": "അന്നാസ്",
+        "monthLabel": "محرم",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 6,
+        "isRevision": false,
+        "order": 4
+      },
+      {
+        "id": "c2_fil",
+        "nameAr": "الفيل",
+        "nameMl": "അൽ ഫീൽ",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 5
+      },
+      {
+        "id": "c2_quraysh",
+        "nameAr": "قريش",
+        "nameMl": "ഖുറൈശ്",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 4,
+        "isRevision": false,
+        "order": 6
+      },
+      {
+        "id": "c2_maun",
+        "nameAr": "الماعون",
+        "nameMl": "അൽ മാഊൻ",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 7,
+        "isRevision": false,
+        "order": 7
+      },
+      {
+        "id": "c2_kawthar",
+        "nameAr": "الكوثر",
+        "nameMl": "അൽ കൗസർ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 8
+      },
+      {
+        "id": "c2_kafirun",
+        "nameAr": "الكافرون",
+        "nameMl": "അൽ കാഫിറൂൻ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 6,
+        "isRevision": false,
+        "order": 9
+      },
+      {
+        "id": "c2_nasr",
+        "nameAr": "النصر",
+        "nameMl": "അന്നസ്വ്‌ർ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 10
+      },
+      {
+        "id": "c2_masad",
+        "nameAr": "المسد",
+        "nameMl": "അൽ മസദ്",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 11
+      }
+    ],
+    "Class 3": [
+      {
+        "id": "c3_rev",
+        "nameAr": "مراجعة حفظ السنة الماضية",
+        "nameMl": "മുൻവർഷത്തെ ഹിഫ്‌സ് റിവിഷൻ",
+        "monthLabel": "شوال",
+        "itemType": "check_only",
+        "startAyah": 1,
+        "endAyah": 1,
+        "isRevision": true,
+        "order": 1
+      },
+      {
+        "id": "c3_humazah",
+        "nameAr": "الهمزة",
+        "nameMl": "അൽ ഹുമസ",
+        "monthLabel": "ذو القعدة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 9,
+        "isRevision": false,
+        "order": 2
+      },
+      {
+        "id": "c3_asr",
+        "nameAr": "العصر",
+        "nameMl": "അൽ അസ്വ്‌ർ",
+        "monthLabel": "ذو القعدة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 3
+      },
+      {
+        "id": "c3_takathur",
+        "nameAr": "التكاثر",
+        "nameMl": "അത്തകാസുർ",
+        "monthLabel": "ذو الحجة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 4
+      },
+      {
+        "id": "c3_qariah",
+        "nameAr": "القارعة",
+        "nameMl": "അൽ ഖാരിഅ",
+        "monthLabel": "محرم",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 5
+      },
+      {
+        "id": "c3_adiyat",
+        "nameAr": "العاديات",
+        "nameMl": "അൽ ആദിയാത്ത്",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 6
+      },
+      {
+        "id": "c3_zalzalah",
+        "nameAr": "الزلزلة",
+        "nameMl": "അസ്സൽസല",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 7
+      },
+      {
+        "id": "c3_qadr",
+        "nameAr": "القدر",
+        "nameMl": "അൽ ഖദ്‌ർ",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 8
+      },
+      {
+        "id": "c3_tin",
+        "nameAr": "التين",
+        "nameMl": "അത്തീൻ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 9
+      },
+      {
+        "id": "c3_sharh",
+        "nameAr": "الشرح",
+        "nameMl": "അശ്ശർഹ്",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 10
+      },
+      {
+        "id": "c3_duha",
+        "nameAr": "الضحى",
+        "nameMl": "അദ്ദുഹാ",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 11
+      }
+    ],
+    "Class 4": [
+      {
+        "id": "c4_rev",
+        "nameAr": "مراجعة حفظ السنة الماضية",
+        "nameMl": "മുൻവർഷത്തെ ഹിഫ്‌സ് റിവിഷൻ",
+        "monthLabel": "شوال",
+        "itemType": "check_only",
+        "startAyah": 1,
+        "endAyah": 1,
+        "isRevision": true,
+        "order": 1
+      },
+      {
+        "id": "c4_bayyinah",
+        "nameAr": "البينة",
+        "nameMl": "അൽ ബയ്യിന",
+        "monthLabel": "ذو القعدة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 2
+      },
+      {
+        "id": "c4_alaq",
+        "nameAr": "العلق",
+        "nameMl": "അൽ അലഖ്",
+        "monthLabel": "ذو الحجة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 19,
+        "isRevision": false,
+        "order": 3
+      },
+      {
+        "id": "c4_ala",
+        "nameAr": "الأعلى",
+        "nameMl": "അൽ അഅ്‌ലാ",
+        "monthLabel": "محرم",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 19,
+        "isRevision": false,
+        "order": 4
+      },
+      {
+        "id": "c4_ghashiyah",
+        "nameAr": "الغاشية",
+        "nameMl": "അൽ ഗാശിയ",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 26,
+        "isRevision": false,
+        "order": 5
+      },
+      {
+        "id": "c4_shams",
+        "nameAr": "الشمس",
+        "nameMl": "അശ്ശംസ്",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 15,
+        "isRevision": false,
+        "order": 6
+      },
+      {
+        "id": "c4_layl",
+        "nameAr": "الليل",
+        "nameMl": "അല്ലൈൽ",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 21,
+        "isRevision": false,
+        "order": 7
+      },
+      {
+        "id": "c4_kursi",
+        "nameAr": "آية الكرسي",
+        "nameMl": "ആയത്തുൽ കുർസി",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 255,
+        "endAyah": 255,
+        "isRevision": false,
+        "order": 8
+      },
+      {
+        "id": "c4_amanar",
+        "nameAr": "آمن الرسول",
+        "nameMl": "ആമനർറസൂൽ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 285,
+        "endAyah": 286,
+        "isRevision": false,
+        "order": 9
+      },
+      {
+        "id": "c4_law_anzalna",
+        "nameAr": "لو أنزلنا",
+        "nameMl": "ലൗ അൻസൽനാ",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 21,
+        "endAyah": 24,
+        "isRevision": false,
+        "order": 10
+      }
+    ],
+    "Class 5": [
+      {
+        "id": "c5_yaseen",
+        "nameAr": "يس",
+        "nameMl": "യാസീൻ",
+        "monthLabel": "شوال - رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 83,
+        "monthlyTargets": [
+          { "monthLabel": "شوال", "startAyah": 1, "endAyah": 10 },
+          { "monthLabel": "ذو القعدة", "startAyah": 10, "endAyah": 16 },
+          { "monthLabel": "ذو الحجة", "startAyah": 16, "endAyah": 23 },
+          { "monthLabel": "محرم", "startAyah": 23, "endAyah": 32 },
+          { "monthLabel": "صفر", "startAyah": 32, "endAyah": 40 },
+          { "monthLabel": "ربيع الأول", "startAyah": 40, "endAyah": 48 },
+          { "monthLabel": "ربيع الآخر", "startAyah": 48, "endAyah": 57 },
+          { "monthLabel": "جمادى الأولى", "startAyah": 57, "endAyah": 66 },
+          { "monthLabel": "جمادى الآخرة", "startAyah": 66, "endAyah": 76 },
+          { "monthLabel": "رجب", "startAyah": 76, "endAyah": 83 }
+        ],
+        "isRevision": false,
+        "order": 1
+      }
+    ],
+    "Class 6": [
+      {
+        "id": "c6_rev",
+        "nameAr": "مراجعة حفظ السنة الماضية",
+        "nameMl": "മുൻവർഷത്തെ ഹിഫ്‌സ് റിവിഷൻ",
+        "monthLabel": "شوال",
+        "itemType": "check_only",
+        "startAyah": 1,
+        "endAyah": 1,
+        "isRevision": true,
+        "order": 1
+      },
+      {
+        "id": "c6_fajr",
+        "nameAr": "الفجر",
+        "nameMl": "അൽ ഫജ്‌ർ",
+        "monthLabel": "ذو القعدة - ذو الحجة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 30,
+        "monthlyTargets": [
+          { "monthLabel": "ذو القعدة", "startAyah": 1, "endAyah": 16 },
+          { "monthLabel": "ذو الحجة", "startAyah": 16, "endAyah": 30 }
+        ],
+        "isRevision": false,
+        "order": 2
+      },
+      {
+        "id": "c6_balad",
+        "nameAr": "البلد",
+        "nameMl": "അൽ ബലദ്",
+        "monthLabel": "محرم",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 20,
+        "isRevision": false,
+        "order": 3
+      },
+      {
+        "id": "c6_mulk",
+        "nameAr": "الملك",
+        "nameMl": "അൽ മുൽക്ക്",
+        "monthLabel": "صفر - رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 30,
+        "monthlyTargets": [
+          { "monthLabel": "صفر", "startAyah": 1, "endAyah": 6 },
+          { "monthLabel": "ربيع الأول", "startAyah": 6, "endAyah": 11 },
+          { "monthLabel": "ربيع الآخر", "startAyah": 11, "endAyah": 16 },
+          { "monthLabel": "جمادى الأولى", "startAyah": 16, "endAyah": 21 },
+          { "monthLabel": "جمادى الآخرة", "startAyah": 21, "endAyah": 26 },
+          { "monthLabel": "رجب", "startAyah": 26, "endAyah": 30 }
+        ],
+        "isRevision": false,
+        "order": 4
+      }
+    ],
+    "Class 7": [
+      {
+        "id": "c7_waqiah",
+        "nameAr": "الواقعة",
+        "nameMl": "അൽ വാഖിഅ",
+        "monthLabel": "شوال - رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 96,
+        "monthlyTargets": [
+          { "monthLabel": "شوال", "startAyah": 1, "endAyah": 8 },
+          { "monthLabel": "ذو القعدة", "startAyah": 8, "endAyah": 19 },
+          { "monthLabel": "ذو الحجة", "startAyah": 16, "endAyah": 23 },
+          { "monthLabel": "محرم", "startAyah": 23, "endAyah": 37 },
+          { "monthLabel": "صفر", "startAyah": 37, "endAyah": 47 },
+          { "monthLabel": "ربيع الأول", "startAyah": 47, "endAyah": 57 },
+          { "monthLabel": "ربيع الآخر", "startAyah": 57, "endAyah": 65 },
+          { "monthLabel": "جمادى الأولى", "startAyah": 65, "endAyah": 75 },
+          { "monthLabel": "جمادى الآخرة", "startAyah": 75, "endAyah": 85 },
+          { "monthLabel": "رجب", "startAyah": 85, "endAyah": 96 }
+        ],
+        "isRevision": false,
+        "order": 1
+      }
+    ],
+    "Class 8": [
+      {
+        "id": "c8_ala",
+        "nameAr": "الأعلى",
+        "nameMl": "അൽ അഅ്‌ലാ",
+        "monthLabel": "شوال",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 19,
+        "isRevision": false,
+        "order": 1
+      },
+      {
+        "id": "c8_ghashiyah",
+        "nameAr": "الغاشية",
+        "nameMl": "അൽ ഗാശിയ",
+        "monthLabel": "ذو القعدة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 26,
+        "isRevision": false,
+        "order": 2
+      },
+      {
+        "id": "c8_fajr",
+        "nameAr": "الفجر",
+        "nameMl": "അൽ ഫജ്‌ർ",
+        "monthLabel": "ذو الحجة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 30,
+        "isRevision": false,
+        "order": 3
+      },
+      {
+        "id": "c8_balad",
+        "nameAr": "البلد",
+        "nameMl": "അൽ ബലദ്",
+        "monthLabel": "محرم",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 20,
+        "isRevision": false,
+        "order": 4
+      },
+      {
+        "id": "c8_shams",
+        "nameAr": "الشمس",
+        "nameMl": "അശ്ശംസ്",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 15,
+        "isRevision": false,
+        "order": 5
+      },
+      {
+        "id": "c8_layl",
+        "nameAr": "الليل",
+        "nameMl": "അല്ലൈൽ",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 21,
+        "isRevision": false,
+        "order": 6
+      },
+      {
+        "id": "c8_duha",
+        "nameAr": "الضحى",
+        "nameMl": "അദ്ദുഹാ",
+        "monthLabel": "صفر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 7
+      },
+      {
+        "id": "c8_sharh",
+        "nameAr": "الشرح",
+        "nameMl": "അശ്ശർഹ്",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 8
+      },
+      {
+        "id": "c8_tin",
+        "nameAr": "التين",
+        "nameMl": "അത്തീൻ",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 9
+      },
+      {
+        "id": "c8_alaq",
+        "nameAr": "العلق",
+        "nameMl": "അൽ അലഖ്",
+        "monthLabel": "ربيع الأول",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 19,
+        "isRevision": false,
+        "order": 10
+      },
+      {
+        "id": "c8_qadr",
+        "nameAr": "القدر",
+        "nameMl": "അൽ ഖദ്‌ർ",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 11
+      },
+      {
+        "id": "c8_bayyinah",
+        "nameAr": "البينة",
+        "nameMl": "അൽ ബയ്യിന",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 12
+      },
+      {
+        "id": "c8_zalzalah",
+        "nameAr": "الزلزلة",
+        "nameMl": "അസ്സൽസല",
+        "monthLabel": "ربيع الآخر",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 13
+      },
+      {
+        "id": "c8_adiyat",
+        "nameAr": "العاديات",
+        "nameMl": "അൽ ആദിയാത്ത്",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 14
+      },
+      {
+        "id": "c8_qariah",
+        "nameAr": "القارعة",
+        "nameMl": "അൽ ഖാരിഅ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 11,
+        "isRevision": false,
+        "order": 15
+      },
+      {
+        "id": "c8_takathur",
+        "nameAr": "التكاثر",
+        "nameMl": "അത്തകാസുർ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 8,
+        "isRevision": false,
+        "order": 16
+      },
+      {
+        "id": "c8_asr",
+        "nameAr": "العصر",
+        "nameMl": "അൽ അസ്വ്‌ർ",
+        "monthLabel": "جمادى الأولى",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 17
+      },
+      {
+        "id": "c8_humazah",
+        "nameAr": "الهمزة",
+        "nameMl": "അൽ ഹുമസ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 9,
+        "isRevision": false,
+        "order": 18
+      },
+      {
+        "id": "c8_fil",
+        "nameAr": "الفيل",
+        "nameMl": "അൽ ഫീൽ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 19
+      },
+      {
+        "id": "c8_quraysh",
+        "nameAr": "قريش",
+        "nameMl": "ഖുറൈശ്",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 4,
+        "isRevision": false,
+        "order": 20
+      },
+      {
+        "id": "c8_maun",
+        "nameAr": "الماعون",
+        "nameMl": "അൽ മാഊൻ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 7,
+        "isRevision": false,
+        "order": 21
+      },
+      {
+        "id": "c8_kawthar",
+        "nameAr": "الكوثر",
+        "nameMl": "അൽ കൗസർ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 22
+      },
+      {
+        "id": "c8_kafirun",
+        "nameAr": "الكافرون",
+        "nameMl": "അൽ കാഫിറൂൻ",
+        "monthLabel": "جمادى الآخرة",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 6,
+        "isRevision": false,
+        "order": 23
+      },
+      {
+        "id": "c8_nasr",
+        "nameAr": "النصر",
+        "nameMl": "അന്നസ്വ്‌ർ",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 3,
+        "isRevision": false,
+        "order": 24
+      },
+      {
+        "id": "c8_masad",
+        "nameAr": "المسد",
+        "nameMl": "അൽ മസദ്",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 25
+      },
+      {
+        "id": "c8_ikhlas",
+        "nameAr": "الإخلاص",
+        "nameMl": "അൽ ഇഖ്‌ലാസ്",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 4,
+        "isRevision": false,
+        "order": 26
+      },
+      {
+        "id": "c8_falaq",
+        "nameAr": "الفلق",
+        "nameMl": "അൽ ഫലഖ്",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 5,
+        "isRevision": false,
+        "order": 27
+      },
+      {
+        "id": "c8_nas",
+        "nameAr": "الناس",
+        "nameMl": "അന്നാസ്",
+        "monthLabel": "رجب",
+        "itemType": "ayah_range",
+        "startAyah": 1,
+        "endAyah": 6,
+        "isRevision": false,
+        "order": 28
+      }
+    ],
+    "Class 9": [],
+    "Class 10": [],
+    "Class 11": [],
+    "Class 12": []
+  },
+  "updatedAt": "2026-11-29T07:12:00.000Z",
+  "updatedBy": "G-2026-27 Single-Surah Seed"
+}

@@ -1,0 +1,10 @@
+User-agent: Mediapartners-Google
+Allow: /
+
+User-agent: *
+Allow: /
+Allow: /guides
+Allow: /about
+Allow: /privacy
+Allow: /terms
+Allow: /contact

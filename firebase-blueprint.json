@@ -24,12 +24,17 @@
       "type": "object",
       "properties": {
         "students": { "type": "array" },
+        "usthads": { "type": "array" },
+        "deletedStudentIds": { "type": "array" },
         "halls": { "type": "array" },
         "seatingPlan": { "type": "object" },
         "madrasaName": { "type": "string" },
         "madrasaRegNo": { "type": "string" },
         "madrasaPlace": { "type": "string" },
         "madrasaPhone": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "autoCalculateMeeladCategory": { "type": "boolean" },
+        "classDivisionsMap": { "type": "object" },
         "attendanceDays": { "type": "number" },
         "examDates": { "type": "array" },
         "examTimetables": { "type": "object" },
@@ -40,7 +45,7 @@
     },
     "SystemConfig": {
       "title": "SystemConfig",
-      "description": "Global application configuration and app module visibility settings",
+      "description": "Global application configuration, module visibility, subject directory, and editable Hifz syllabus blueprints",
       "type": "object",
       "properties": {
         "appName": { "type": "string" },
@@ -48,8 +53,107 @@
         "adminPhone": { "type": "string" },
         "appModulesStatus": { "type": "object" },
         "superAdmins": { "type": "array" },
+        "directory": { "type": "object" },
+        "categories": { "type": "array" },
+        "syllabusTitle": { "type": "string" },
+        "academicCode": { "type": "string" },
+        "classes": { "type": "object" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      }
+    },
+    "MadrasaResult": {
+      "title": "MadrasaResult",
+      "description": "Term exam marks, Sadar custom overrides, and component marks (TE/CE/Practical/SubPaper) per institution",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "madrasaId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "term": { "type": "string" },
+        "settings": { "type": "object" },
+        "classes": { "type": "object" },
         "updatedAt": { "type": "string" }
       }
+    },
+    "TarbiyahCycle": {
+      "title": "TarbiyahCycle",
+      "description": "Tarbiyah continuous evaluation cycle config, questions, lock overrides, and student evaluation records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "schemaVersion": { "type": "number" },
+        "madrasaId": { "type": "string", "maxLength": 200 },
+        "madrasaName": { "type": "string", "maxLength": 200 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "cycleNumber": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "termCode": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "active", "archived"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "frequency": { "type": "string", "maxLength": 40 },
+        "repeatRule": { "type": "boolean" },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "teacherStartDate": { "type": "string", "maxLength": 40 },
+        "parentStartDate": { "type": "string", "maxLength": 40 },
+        "teacherDeadline": { "type": "string", "maxLength": 40 },
+        "parentDeadline": { "type": "string", "maxLength": 40 },
+        "isParentWindowOpen": { "type": "boolean" },
+        "isTeacherWindowOpen": { "type": "boolean" },
+        "isPublishedBySadar": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "allowParentEditBeforeDeadline": { "type": "boolean" },
+        "portalVisibility": { "type": "object" },
+        "cadenceSchedules": { "type": "object", "description": "Per-cadence schedules including daily skippedDates and weekly skippedWeeks" },
+        "resultPublishConfig": { "type": "object" },
+        "publishHistory": { "type": "array", "description": "Checkpoints containing cumulative studentTotals and delta periodTotals" },
+        "applicableClasses": { "type": "array" },
+        "dailyTimeWindow": { "type": "object" },
+        "allowUsthadParentUnlock": { "type": "boolean" },
+        "classParentOverrides": { "type": "object" },
+        "unlockedParentStudentIds": { "type": "object" },
+        "includeExamMarksInBestStudent": { "type": "boolean" },
+        "teamSpiritEnabled": { "type": "boolean" },
+        "parentSecurityEnabled": { "type": "boolean" },
+        "parentPinSource": { "type": "string", "maxLength": 40 },
+        "questions": { "type": "array", "description": "Tarbiyah questions including cadence and optional pinned priority flag" },
+        "records": { "type": "object" },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "madrasaId", "academicYear", "title", "frequency", "questions", "records", "updatedAt"]
+    },
+    "PortalSnapshot": {
+      "title": "PortalSnapshot",
+      "description": "Zero-PII sanitized cold-start portal snapshot and alias pointers with SHA-256 PIN verification digests",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "targetInstId": { "type": "string", "maxLength": 160 },
+        "isAlias": { "type": "boolean" },
+        "madrasaProfile": { "type": "object" },
+        "students": { "type": "array" },
+        "usthads": { "type": "array" },
+        "classDivisionsMap": { "type": "object" },
+        "classTimetables": { "type": "object" },
+        "examTitle": { "type": "string", "maxLength": 240 },
+        "examTerm": { "type": "string", "maxLength": 40 },
+        "examSettings": { "type": "object" },
+        "resultsClasses": { "type": "object" },
+        "classSubmissions": { "type": "object" },
+        "resultsByTerm": { "type": "object" },
+        "tarbiyahCycle": { "type": "object" },
+        "tarbiyahCyclesList": { "type": "array" },
+        "seatingSummary": { "type": "object" },
+        "dailySeatingSummary": { "type": "object" },
+        "meeladData": { "type": "object" },
+        "feeRules": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "targetInstId", "updatedAt"]
     }
   },
   "firestore": {
@@ -63,7 +167,19 @@
     },
     "/system_settings/{docId}": {
       "schema": "SystemConfig",
-      "description": "Global system configurations"
+      "description": "Global system configurations, subject categories & term blueprints"
+    },
+    "/madrasa_results/{docId}": {
+      "schema": "MadrasaResult",
+      "description": "Published and draft exam results with term overrides and component marks"
+    },
+    "/tarbiyah_cycles/{docId}": {
+      "schema": "TarbiyahCycle",
+      "description": "Tarbiyah assessment cycles, questions, parent/teacher locks, and records per madrasa"
+    },
+    "/portal_snapshots/{snapshotId}": {
+      "schema": "PortalSnapshot",
+      "description": "Zero-PII cold-start portal snapshots and regNo/slug alias pointers for instant Parent & Usthad portal recovery"
     }
   }
 }

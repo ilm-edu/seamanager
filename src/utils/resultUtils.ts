@@ -1,4 +1,16 @@
-import { StudentResultEntry, MadrasaExamResult, ExamResultSettings, SubjectRule, GradeRuleItem, ResultDisplayMode } from "../types";
+import {
+  StudentResultEntry,
+  MadrasaExamResult,
+  ExamResultSettings,
+  SubjectRule,
+  SubjectMarkSplitConfig,
+  SubjectAssessmentComponent,
+  TermBlueprintKey,
+  ExamTermType,
+  GradeRuleItem,
+  ResultDisplayMode,
+} from "../types";
+import { getSubjectsForClass, normalizeClassKey } from "../data/subjectDirectory";
 
 /**
  * Official Madrasa Board (Samastha) Grade Rules
@@ -120,14 +132,281 @@ export const DEFAULT_EXAM_SETTINGS: ExamResultSettings = {
   showTotalMarks: true,
   showAttendance: true,
   showSubjectMarks: true,
+  enableAnnualSplitMarks: false,
+  ignoreCePracticalSplits: false,
+  collapseAllSplitsToTe: false,
+  useLocalMaxOverride: false,
+  showSubMarksInReport: true,
+  showSubColumnsInPrintMarklist: true,
   passCriteria: "all_subjects",
+  publicSearchMethod: "dropdown",
   publicAccessMode: "direct",
+  securityMode: "direct",
   accessPassword: "",
-  requireCaptcha: false,
+  requireCaptcha: true,
   scheduleEnabled: false,
   scheduledPublishTime: "",
-  countdownTitle: "പരീക്ഷാ ഫലപ്രഖ്യാപനം ഉടൻ"
+  countdownTitle: "പരീക്ഷാ ഫലപ്രഖ്യാപനം ഉടൻ",
+  publishedClasses: {},
+  absentFail: true
 };
+
+export interface ResolvedSubjectAssessment {
+  maxMark: number;
+  passMark: number;
+  components: SubjectAssessmentComponent[];
+  hasSplit: boolean;
+  source: "sadar_custom" | "superadmin_term" | "superadmin_default" | "board_default";
+  rawBlueprintComponents: SubjectAssessmentComponent[];
+  isCollapsedToFullTe: boolean;
+}
+
+function splitConfigToComponents(split: SubjectMarkSplitConfig): SubjectAssessmentComponent[] {
+  const subKind = /ce|continuous|നിരന്തര/i.test(split.subLabelMl)
+    ? "ce"
+    : /prac|പ്രാക്ടിക്കൽ|oral/i.test(split.subLabelMl)
+    ? "practical"
+    : "sub_paper";
+  return [
+    { id: "te", kind: "te", labelMl: split.mainLabelMl || "എഴുത്ത് (TE)", max: split.mainMax },
+    { id: "sub", kind: subKind, labelMl: split.subLabelMl || "ഉപപാഠം", max: split.subMax },
+  ];
+}
+
+function collapseComponentsBySettings(
+  components: SubjectAssessmentComponent[],
+  maxMark: number,
+  examSettings?: ExamResultSettings | null
+): { components: SubjectAssessmentComponent[]; isCollapsed: boolean } {
+  if (!components || components.length <= 1) {
+    return {
+      components:
+        components && components.length === 1
+          ? [{ ...components[0], max: maxMark }]
+          : [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: maxMark }],
+      isCollapsed: false,
+    };
+  }
+
+  if (examSettings?.ignoreCePracticalSplits) {
+    if (examSettings?.collapseAllSplitsToTe) {
+      return {
+        components: [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: maxMark }],
+        isCollapsed: true,
+      };
+    }
+    const kept = components.filter((c) => c.kind !== "ce" && c.kind !== "practical");
+    const collapsedSum = components
+      .filter((c) => c.kind === "ce" || c.kind === "practical")
+      .reduce((sum, c) => sum + (c.max || 0), 0);
+
+    if (collapsedSum > 0) {
+      if (kept.length <= 1) {
+        return {
+          components: [{ id: "te", kind: "te", labelMl: kept[0]?.labelMl || "എഴുത്ത് (TE)", max: maxMark }],
+          isCollapsed: true,
+        };
+      }
+      const next = kept.map((c, idx) =>
+        idx === 0 || c.kind === "te" ? { ...c, max: (c.max || 0) + collapsedSum } : { ...c }
+      );
+      return { components: next, isCollapsed: true };
+    }
+  }
+
+  return { components: components.map((c) => ({ ...c })), isCollapsed: false };
+}
+
+export function resolveSubjectAssessment(
+  subjectName: string,
+  classLevel?: string,
+  examTerm?: ExamTermType | string,
+  examSettings?: ExamResultSettings | null
+): ResolvedSubjectAssessment {
+  const defaultMax = examSettings?.defaultMaxMark || 50;
+  const defaultPass = examSettings?.defaultPassMark || 18;
+  const fallbackComponents: SubjectAssessmentComponent[] = [
+    { id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: defaultMax },
+  ];
+
+  if (!subjectName) {
+    return {
+      maxMark: defaultMax,
+      passMark: defaultPass,
+      components: fallbackComponents,
+      hasSplit: false,
+      source: "board_default",
+      rawBlueprintComponents: fallbackComponents,
+      isCollapsedToFullTe: false,
+    };
+  }
+
+  const cleanTarget = subjectName.trim().toLowerCase();
+
+  // 1. Find Madrasa-level SubjectRule
+  let rule: SubjectRule | undefined = examSettings?.subjectRules?.[subjectName];
+  if (!rule && examSettings?.subjectRules) {
+    const matchedKey = Object.keys(examSettings.subjectRules).find(
+      (k) => k.trim().toLowerCase() === cleanTarget
+    );
+    if (matchedKey) rule = examSettings.subjectRules[matchedKey];
+  }
+
+  // 2. Find SuperAdmin Syllabus SubjectItem & Blueprint for active term
+  let matchedSub = classLevel
+    ? getSubjectsForClass(normalizeClassKey(classLevel)).find(
+        (s) =>
+          s.nameMl.trim().toLowerCase() === cleanTarget ||
+          s.nameEn.trim().toLowerCase() === cleanTarget
+      )
+    : undefined;
+
+  if (!matchedSub && !classLevel) {
+    for (let i = 1; i <= 12; i++) {
+      const candidate = getSubjectsForClass(`Class ${i}`).find(
+        (s) =>
+          s.nameMl.trim().toLowerCase() === cleanTarget ||
+          s.nameEn.trim().toLowerCase() === cleanTarget
+      );
+      if (candidate) {
+        matchedSub = candidate;
+        break;
+      }
+    }
+  }
+
+  const termKey: TermBlueprintKey =
+    examTerm === "quarterly" || examTerm === "half_yearly" || examTerm === "annual" || examTerm === "model"
+      ? examTerm
+      : "default";
+
+  const termBlueprint = matchedSub?.termBlueprints?.[termKey];
+  const defaultBlueprint = matchedSub?.termBlueprints?.default;
+  const activeSuperBlueprint = termBlueprint || defaultBlueprint;
+
+  let resolvedMax = defaultMax;
+  let resolvedPass = defaultPass;
+  let rawComponents: SubjectAssessmentComponent[] = [];
+  let source: ResolvedSubjectAssessment["source"] = "board_default";
+
+  // Precedence Resolution:
+  // A. Explicit Sadar per-subject custom override
+  if (rule?.isCustomOverride) {
+    resolvedMax = rule.maxMark || defaultMax;
+    resolvedPass = rule.passMark || defaultPass;
+    if (rule.components && rule.components.length > 0) {
+      rawComponents = rule.components.map((c) => ({ ...c }));
+    } else if (rule.markSplit?.enabled) {
+      rawComponents = splitConfigToComponents(rule.markSplit);
+      resolvedMax = rule.maxMark || rule.markSplit.mainMax + rule.markSplit.subMax;
+    } else {
+      rawComponents = [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    }
+    source = "sadar_custom";
+  } else if (examSettings?.useLocalMaxOverride) {
+    // B. Sadar applied global exam override / preset (e.g. Model Exam 25/30/100)
+    resolvedMax = rule?.maxMark || defaultMax;
+    resolvedPass = rule?.passMark || defaultPass;
+    if (rule?.components && rule.components.length > 0) {
+      rawComponents = rule.components.map((c) => ({ ...c }));
+    } else if (rule?.markSplit?.enabled) {
+      rawComponents = splitConfigToComponents(rule.markSplit);
+    } else {
+      rawComponents = [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    }
+    source = "sadar_custom";
+  } else if (activeSuperBlueprint) {
+    // C. SuperAdmin Term Blueprint or Default Blueprint
+    resolvedMax = activeSuperBlueprint.maxMark || 50;
+    resolvedPass = rule?.passMark || activeSuperBlueprint.passMark || defaultPass;
+    rawComponents =
+      activeSuperBlueprint.components && activeSuperBlueprint.components.length > 0
+        ? activeSuperBlueprint.components.map((c) => ({ ...c }))
+        : [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    source = termBlueprint ? "superadmin_term" : "superadmin_default";
+  } else if (rule?.components && rule.components.length > 0) {
+    resolvedMax = rule.maxMark || defaultMax;
+    resolvedPass = rule.passMark || defaultPass;
+    rawComponents = rule.components.map((c) => ({ ...c }));
+    source = "sadar_custom";
+  } else if (rule?.markSplit?.enabled) {
+    const legacyAllowed = rule.markSplit.examScope !== "annual_only" || Boolean(examSettings?.enableAnnualSplitMarks);
+    resolvedMax = legacyAllowed ? rule.markSplit.mainMax + rule.markSplit.subMax : rule.maxMark || defaultMax;
+    resolvedPass = rule.passMark || defaultPass;
+    rawComponents = legacyAllowed
+      ? splitConfigToComponents(rule.markSplit)
+      : [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    source = "sadar_custom";
+  } else if (matchedSub?.markSplit?.enabled) {
+    const legacyAllowed =
+      matchedSub.markSplit.examScope !== "annual_only" || Boolean(examSettings?.enableAnnualSplitMarks);
+    resolvedMax = legacyAllowed ? matchedSub.markSplit.mainMax + matchedSub.markSplit.subMax : rule?.maxMark || defaultMax;
+    resolvedPass = rule?.passMark || defaultPass;
+    rawComponents = legacyAllowed
+      ? splitConfigToComponents(matchedSub.markSplit)
+      : [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    source = "superadmin_default";
+  } else {
+    resolvedMax = rule?.maxMark || defaultMax;
+    resolvedPass = rule?.passMark || defaultPass;
+    rawComponents = [{ id: "te", kind: "te", labelMl: "എഴുത്ത് (TE)", max: resolvedMax }];
+    source = "board_default";
+  }
+
+  const collapsed = collapseComponentsBySettings(rawComponents, resolvedMax, examSettings);
+
+  return {
+    maxMark: resolvedMax,
+    passMark: resolvedPass,
+    components: collapsed.components,
+    hasSplit: collapsed.components.length > 1,
+    source,
+    rawBlueprintComponents: rawComponents,
+    isCollapsedToFullTe: collapsed.isCollapsed,
+  };
+}
+
+/**
+ * Helper to extract component score from either subjectComponentMarks or legacy subjectSubMarks
+ */
+export function getStudentComponentMarkValue(
+  student: Pick<StudentResultEntry, "subjectComponentMarks" | "subjectSubMarks">,
+  subject: string,
+  component: SubjectAssessmentComponent,
+  componentIndex: number
+): number | null {
+  const compMap = student.subjectComponentMarks?.[subject];
+  if (compMap && compMap[component.id] !== undefined) {
+    return compMap[component.id] ?? null;
+  }
+  const legacySub = student.subjectSubMarks?.[subject];
+  if (legacySub) {
+    if (componentIndex === 0 && legacySub.main !== undefined) return legacySub.main ?? null;
+    if (componentIndex === 1 && legacySub.sub !== undefined) return legacySub.sub ?? null;
+  }
+  return null;
+}
+
+/**
+ * Resolves the active manual SubjectMarkSplitConfig for legacy 2-part callers
+ */
+export function getActiveSubjectMarkSplit(
+  subjectName: string,
+  classLevel: string,
+  examSettings?: ExamResultSettings | null,
+  examTerm?: ExamTermType | string
+): SubjectMarkSplitConfig | null {
+  const resolved = resolveSubjectAssessment(subjectName, classLevel, examTerm, examSettings);
+  if (!resolved.hasSplit || resolved.components.length !== 2) return null;
+  return {
+    enabled: true,
+    mainLabelMl: resolved.components[0].labelMl,
+    mainMax: resolved.components[0].max,
+    subLabelMl: resolved.components[1].labelMl,
+    subMax: resolved.components[1].max,
+    examScope: "all",
+  };
+}
 
 /**
  * Helper to determine grade and Malayalam label for a given score & max mark
@@ -144,7 +423,7 @@ export function determineGradeFromScore(
 } {
   const rules = customRules && customRules.length > 0 ? customRules : OFFICIAL_BOARD_GRADE_RULES;
   const isPassed = mark >= passMark;
-  const pct = maxMark > 0 ? (mark / maxMark) * 100 : 0;
+  const pct = maxMark > 0 ? Math.round((mark / maxMark) * 100) : 0;
 
   // If score failed the minimum pass mark (e.g. less than 18 or less than special 20 in Quran)
   if (!isPassed) {
@@ -235,18 +514,14 @@ export function determineOverallGradeFromPercentage(
 export function getSubjectMarkRules(
   subjectName: string, 
   settings?: ExamResultSettings,
-  studentCustomMaxMarks?: Record<string, number>
+  studentCustomMaxMarks?: Record<string, number>,
+  classLevel?: string,
+  examTerm?: ExamTermType | string
 ): { maxMark: number; passMark: number } {
   const normSub = subjectName.trim();
-  const rule = settings?.subjectRules?.[normSub];
-
-  const defaultMax = settings?.defaultMaxMark || 50;
-  const defaultPass = settings?.defaultPassMark || 18;
-
-  const maxMark = rule?.maxMark || studentCustomMaxMarks?.[normSub] || defaultMax;
-  const passMark = rule?.passMark || defaultPass;
-
-  return { maxMark, passMark };
+  const resolved = resolveSubjectAssessment(normSub, classLevel, examTerm, settings);
+  const maxMark = studentCustomMaxMarks?.[normSub] || resolved.maxMark;
+  return { maxMark, passMark: resolved.passMark };
 }
 
 /**
@@ -256,25 +531,45 @@ export function evaluateSubjectScore(
   mark: number | null | undefined, 
   subjectName: string, 
   settings?: ExamResultSettings,
-  studentCustomMaxMarks?: Record<string, number>
+  studentCustomMaxMarks?: Record<string, number>,
+  isExplicitAbsent?: boolean,
+  classLevel?: string,
+  examTerm?: ExamTermType | string
 ): {
   isPassed: boolean;
   isAbsent: boolean;
+  isPending: boolean;
   maxMark: number;
   passMark: number;
   grade: string;
   gradeMalayalam: string;
 } {
-  const { maxMark, passMark } = getSubjectMarkRules(subjectName, settings, studentCustomMaxMarks);
+  const { maxMark, passMark } = getSubjectMarkRules(subjectName, settings, studentCustomMaxMarks, classLevel, examTerm);
 
-  if (mark === null || mark === undefined) {
+  // If explicitly marked as absent
+  if (isExplicitAbsent) {
+    const isAbsentFail = settings?.absentFail !== false;
     return {
-      isPassed: false,
+      isPassed: !isAbsentFail,
       isAbsent: true,
+      isPending: false,
       maxMark,
       passMark,
       grade: "-",
-      gradeMalayalam: "ഹാജരായില്ല"
+      gradeMalayalam: isAbsentFail ? "ഹാജരായില്ല (Fail)" : "ഹാജരായില്ല (Abs)"
+    };
+  }
+
+  // If mark is unentered (pending entry)
+  if (mark === null || mark === undefined) {
+    return {
+      isPassed: false,
+      isAbsent: false,
+      isPending: true,
+      maxMark,
+      passMark,
+      grade: "-",
+      gradeMalayalam: "-"
     };
   }
 
@@ -283,6 +578,7 @@ export function evaluateSubjectScore(
   return {
     isPassed: gradeResult.isPassed,
     isAbsent: false,
+    isPending: false,
     maxMark,
     passMark,
     grade: gradeResult.grade,
@@ -296,7 +592,10 @@ export function evaluateSubjectScore(
 export function calculateStudentOverallResult(
   subjectMarks: Record<string, number | null>,
   settings?: ExamResultSettings,
-  studentCustomMaxMarks?: Record<string, number>
+  studentCustomMaxMarks?: Record<string, number>,
+  absentSubjects?: string[],
+  classLevel?: string,
+  examTerm?: ExamTermType | string
 ): {
   totalMarks: number;
   maxTotalMarks: number;
@@ -306,41 +605,51 @@ export function calculateStudentOverallResult(
   grade: string;
   gradeMalayalam: string;
   scoredSubjectsCount: number;
+  hasAnyAbsent: boolean;
+  isPending: boolean;
 } {
   const subjects = Object.keys(subjectMarks);
   let totalMarks = 0;
   let maxTotalMarks = 0;
   let scoredSubjectsCount = 0;
   const failedSubjects: string[] = [];
+  let hasAnyAbsent = false;
 
   subjects.forEach(sub => {
     const mark = subjectMarks[sub];
-    const { isPassed, isAbsent, maxMark } = evaluateSubjectScore(mark, sub, settings, studentCustomMaxMarks);
+    const isExplicitAbsent = Boolean(absentSubjects?.includes(sub));
+    const { isPassed, isAbsent, maxMark } = evaluateSubjectScore(mark, sub, settings, studentCustomMaxMarks, isExplicitAbsent, classLevel, examTerm);
 
     maxTotalMarks += maxMark;
 
-    if (typeof mark === "number" && !isNaN(mark)) {
+    if (typeof mark === "number" && !isNaN(mark) && !isExplicitAbsent) {
       totalMarks += mark;
       scoredSubjectsCount++;
       if (!isPassed) {
         failedSubjects.push(sub);
       }
     } else if (isAbsent) {
-      // If absent, considered not passed in that subject
-      failedSubjects.push(sub);
+      hasAnyAbsent = true;
+      // If absent, considered failed in that subject only if absentFail is enabled
+      if (settings?.absentFail !== false) {
+        failedSubjects.push(sub);
+      }
     }
   });
 
   if (scoredSubjectsCount === 0) {
+    const isAbsentFail = settings?.absentFail !== false;
     return {
       totalMarks: 0,
       maxTotalMarks: maxTotalMarks || subjects.length * (settings?.defaultMaxMark || 50),
       percentage: 0,
-      overallResult: "failed",
+      overallResult: hasAnyAbsent ? (isAbsentFail ? "failed" : "passed") : "failed",
       failedSubjects,
-      grade: "-",
-      gradeMalayalam: "-",
-      scoredSubjectsCount: 0
+      grade: hasAnyAbsent ? (isAbsentFail ? "ഹാജരായില്ല" : "Abs") : "-",
+      gradeMalayalam: hasAnyAbsent ? (isAbsentFail ? "ഹാജരായില്ല (തോറ്റു)" : "ഹാജരായില്ല") : "മാർക്ക് നൽകിയിട്ടില്ല",
+      scoredSubjectsCount: 0,
+      hasAnyAbsent,
+      isPending: !hasAnyAbsent
     };
   }
 
@@ -358,33 +667,81 @@ export function calculateStudentOverallResult(
     failedSubjects,
     grade: gradeEval.grade,
     gradeMalayalam: gradeEval.gradeMalayalam,
-    scoredSubjectsCount
+    scoredSubjectsCount,
+    hasAnyAbsent,
+    isPending: false
   };
 }
 
 /**
- * Assign ranks to students in a class
+ * Sort students strictly by canonical register order (Roll No / Admission No).
+ * Guarantees that student order is stable, deterministic and never jumps around during mark entry.
  */
-export function assignClassRanks(students: StudentResultEntry[]): StudentResultEntry[] {
-  // Sort eligible passed students by totalMarks descending
-  const sorted = [...students].sort((a, b) => {
-    // Withheld / Excluded go to end
-    if (a.status !== "published") return 1;
-    if (b.status !== "published") return -1;
-
-    // Passed students rank higher than failed
-    if (a.overallResult === "passed" && b.overallResult !== "passed") return -1;
-    if (a.overallResult !== "passed" && b.overallResult === "passed") return 1;
-
-    return (b.totalMarks || 0) - (a.totalMarks || 0);
-  });
-
-  let currentRank = 1;
-  return sorted.map((st, index) => {
-    if (st.status !== "published" || st.overallResult !== "passed") {
-      return { ...st, rank: undefined };
+export function sortStudentsByRegisterOrder<T extends { rollNo?: string | number; admissionNumber?: string | number }>(
+  students: T[]
+): T[] {
+  if (!Array.isArray(students) || students.length <= 1) return students;
+  return [...students].sort((a, b) => {
+    // 1. Compare rollNo if both have non-empty roll numbers
+    const rawRollA = String(a.rollNo || "").trim();
+    const rawRollB = String(b.rollNo || "").trim();
+    if (rawRollA && rawRollB) {
+      const numRollA = parseInt(rawRollA.replace(/\D/g, ""), 10);
+      const numRollB = parseInt(rawRollB.replace(/\D/g, ""), 10);
+      if (!isNaN(numRollA) && !isNaN(numRollB) && numRollA !== numRollB) {
+        return numRollA - numRollB;
+      }
+      const strCmp = rawRollA.localeCompare(rawRollB, undefined, { numeric: true });
+      if (strCmp !== 0) return strCmp;
     }
-    const rank = currentRank++;
-    return { ...st, rank };
+
+    // 2. Compare admissionNumber (numeric first, fallback natural string)
+    const rawAdmA = String(a.admissionNumber || "").trim();
+    const rawAdmB = String(b.admissionNumber || "").trim();
+    if (rawAdmA && rawAdmB) {
+      const numAdmA = parseInt(rawAdmA.replace(/\D/g, ""), 10);
+      const numAdmB = parseInt(rawAdmB.replace(/\D/g, ""), 10);
+      if (!isNaN(numAdmA) && !isNaN(numAdmB) && numAdmA !== numAdmB) {
+        return numAdmA - numAdmB;
+      }
+      return rawAdmA.localeCompare(rawAdmB, undefined, { numeric: true });
+    }
+
+    return 0;
   });
 }
+
+/**
+ * Assign ranks to students in a class WITHOUT altering the original student array order.
+ * Ranks are calculated for published, passed students based on total marks descending.
+ * The returned array maintains the exact same index and order as the input array,
+ * completely preventing students from jumping or moving down when marks/absents are edited.
+ */
+export function assignClassRanks(students: StudentResultEntry[]): StudentResultEntry[] {
+  if (!Array.isArray(students) || students.length === 0) return students;
+
+  // Filter and sort a separate copy of passed/published students to compute ranks
+  const eligiblePassed = [...students]
+    .filter(st => st.status === "published" && st.overallResult === "passed")
+    .sort((a, b) => (b.totalMarks || 0) - (a.totalMarks || 0));
+
+  const rankMap = new Map<string, number>();
+  let currentRank = 1;
+  eligiblePassed.forEach((st, index) => {
+    // If equal total marks, share the same rank
+    if (index > 0 && (st.totalMarks || 0) === (eligiblePassed[index - 1].totalMarks || 0)) {
+      const prevRank = rankMap.get(eligiblePassed[index - 1].studentId);
+      rankMap.set(st.studentId, prevRank !== undefined ? prevRank : currentRank);
+    } else {
+      currentRank = index + 1;
+      rankMap.set(st.studentId, currentRank);
+    }
+  });
+
+  // Return the students in their EXACT ORIGINAL ARRAY ORDER with their rank property assigned
+  return students.map(st => ({
+    ...st,
+    rank: rankMap.get(st.studentId)
+  }));
+}
+

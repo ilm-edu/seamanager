@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { 
   Search, 
   CheckCircle2, 
@@ -23,7 +23,9 @@ import {
   RefreshCw,
   UserCheck,
   Sun,
-  Moon
+  Moon,
+  Eye,
+  EyeOff
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import {
@@ -40,13 +42,34 @@ import {
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { getLocalMadrasaResults } from "./ResultManager";
-import { evaluateSubjectScore, getSubjectMarkRules, calculateStudentOverallResult, OFFICIAL_BOARD_GRADE_RULES } from "../utils/resultUtils";
+import { LicenseActivationModal } from "./LicenseActivationModal";
+import { parseDeadlineTimestampMs, formatDeadlineDisplayMl } from "../utils/deadlineTime";
+import PrivacyPolicyModal from "./PrivacyPolicyModal";
+import { 
+  evaluateSubjectScore, 
+  getSubjectMarkRules, 
+  calculateStudentOverallResult, 
+  OFFICIAL_BOARD_GRADE_RULES,
+  sortStudentsByRegisterOrder,
+  resolveSubjectAssessment,
+  getStudentComponentMarkValue
+} from "../utils/resultUtils";
+
+export const sortClassNames = (classes: string[]): string[] => {
+  return [...classes].sort((a, b) => {
+    const numA = parseInt(a.replace(/\D/g, ""), 10) || 0;
+    const numB = parseInt(b.replace(/\D/g, ""), 10) || 0;
+    if (numA !== numB) return numA - numB;
+    return a.localeCompare(b, undefined, { numeric: true });
+  });
+};
 
 interface StudentResultPortalProps {
   onBackToApp?: () => void;
   defaultMadrasaId?: string;
   isPublicPortal?: boolean;
   isAdminPreview?: boolean;
+  initialResultData?: MadrasaExamResult;
 }
 
 // Trigger celebratory phone vibration & colorful paper confetti
@@ -87,6 +110,22 @@ export const triggerCelebration = () => {
   } catch (e) {}
 };
 
+let lastCelebrationTapTs = 0;
+
+export const shouldSkipTapCelebration = (target: EventTarget | null): boolean => {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest("button, a, input, select, textarea, label, [role='button']")
+  );
+};
+
+export const triggerCelebrationDebounced = () => {
+  const now = Date.now();
+  if (now - lastCelebrationTapTs < 280) return;
+  lastCelebrationTapTs = now;
+  triggerCelebration();
+};
+
 function getRandomCaptcha(): string {
   const chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   let code = "";
@@ -100,7 +139,8 @@ export default function StudentResultPortal({
   onBackToApp, 
   defaultMadrasaId,
   isPublicPortal = false,
-  isAdminPreview = false
+  isAdminPreview = false,
+  initialResultData
 }: StudentResultPortalProps) {
   // Read madrasa and timetable from URL search params if present: ?madrasa=xxx&timetable=yyy
   const urlParams = new URLSearchParams(window.location.search);
@@ -109,13 +149,29 @@ export default function StudentResultPortal({
 
   const [madrasaId, setMadrasaId] = useState<string>(paramMadrasa);
   const [timetableId, setTimetableId] = useState<string>(paramTimetable);
-  const [resultData, setResultData] = useState<MadrasaExamResult>(() => getLocalMadrasaResults(paramMadrasa, paramTimetable));
+  const [resultData, setResultData] = useState<MadrasaExamResult>(() => initialResultData || getLocalMadrasaResults(paramMadrasa, paramTimetable));
+  const settings = useMemo(() => resultData.settings, [resultData]);
   const [isLoading, setIsLoading] = useState(false);
+
+  // Synchronize when initialResultData updates (e.g. live admin preview)
+  useEffect(() => {
+    if (initialResultData) {
+      setResultData(initialResultData);
+    }
+  }, [initialResultData]);
 
   // Portal Theme: strictly light mode as requested
   const isDark = false;
 
+  const [viewMode, setViewMode] = useState<"live_search" | "dropdown">(
+    settings?.publicSearchMethod === "live_search" ? "live_search" : "dropdown"
+  );
+
+  // Helper to check if both are available
+  const canToggle = settings?.publicSearchMethod === "all";
+
   const [selectedClass, setSelectedClass] = useState<string>("");
+  const [selectedDivision, setSelectedDivision] = useState<string>("");
   const [selectedStudentId, setSelectedStudentId] = useState<string>("");
   const [studentSearch, setStudentSearch] = useState<string>("");
 
@@ -130,6 +186,7 @@ export default function StudentResultPortal({
   // Security & Captcha State
   const [enteredPassword, setEnteredPassword] = useState<string>("");
   const [enteredDob, setEnteredDob] = useState<string>("");
+  const [showPinText, setShowPinText] = useState<boolean>(false);
   const [captchaCode, setCaptchaCode] = useState<string>(() => getRandomCaptcha());
   const [enteredCaptcha, setEnteredCaptcha] = useState<string>("");
   const [authError, setAuthError] = useState<string | null>(null);
@@ -171,6 +228,13 @@ export default function StudentResultPortal({
   // Fetch from Session Cache -> Server Cache (0 Firestore reads) -> Firestore fallback
   useEffect(() => {
     async function loadRemoteResult() {
+      if (initialResultData) {
+        setIsLoading(false);
+        const sorted = sortClassNames(Object.keys(initialResultData.classes || {}).filter(c => (initialResultData.classes[c] || []).length > 0));
+        if (sorted.length > 0 && !selectedClass) setSelectedClass(sorted[0]);
+        return;
+      }
+
       setIsLoading(true);
       const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
       const apiPath = timetableId ? `/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(timetableId)}` : `/api/results/${encodeURIComponent(madrasaId)}`;
@@ -184,27 +248,32 @@ export default function StudentResultPortal({
             const parsed = JSON.parse(cachedSession) as MadrasaExamResult;
             if (parsed && parsed.classes && Object.keys(parsed.classes).length > 0) {
               setResultData(parsed);
-              const firstClass = Object.keys(parsed.classes).find(c => (parsed.classes[c] || []).length > 0);
-              if (firstClass) setSelectedClass(firstClass);
+              const sorted = sortClassNames(Object.keys(parsed.classes).filter(c => (parsed.classes[c] || []).length > 0));
+              if (sorted.length > 0) setSelectedClass(sorted[0]);
               setIsLoading(false);
               return;
             }
           }
         } catch {}
 
-        // 2. Check Zero-Cost Server Cache
+        // 2. Check Zero-Cost Server Cache (timetable-scoped first, then madrasa-level fallback)
         try {
-          const apiRes = await fetch(apiPath);
-          if (apiRes.ok) {
-            const json = await apiRes.json();
-            if (json.success && json.data && json.data.classes) {
-              const data = json.data as MadrasaExamResult;
-              setResultData(data);
-              try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
-              const firstClass = Object.keys(data.classes || {}).find(c => (data.classes[c] || []).length > 0);
-              if (firstClass) setSelectedClass(firstClass);
-              setIsLoading(false);
-              return;
+          const apiCandidates = timetableId
+            ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`]
+            : [apiPath];
+          for (const candidateUrl of apiCandidates) {
+            const apiRes = await fetch(candidateUrl);
+            if (apiRes.ok) {
+              const json = await apiRes.json();
+              if (json.success && json.data && json.data.classes) {
+                const data = json.data as MadrasaExamResult;
+                setResultData(data);
+                try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
+                const sorted = sortClassNames(Object.keys(data.classes || {}).filter(c => (data.classes[c] || []).length > 0));
+                if (sorted.length > 0) setSelectedClass(sorted[0]);
+                setIsLoading(false);
+                return;
+              }
             }
           }
         } catch {}
@@ -214,15 +283,18 @@ export default function StudentResultPortal({
         const localHasClasses = Object.keys(local.classes || {}).some(c => (local.classes[c] || []).length > 0);
         if (localHasClasses && local.isPubliclyPublished) {
           setResultData(local);
-          const firstClass = Object.keys(local.classes || {}).find(c => (local.classes[c] || []).length > 0);
-          if (firstClass) setSelectedClass(firstClass);
+          const sorted = sortClassNames(Object.keys(local.classes || {}).filter(c => (local.classes[c] || []).length > 0));
+          if (sorted.length > 0) setSelectedClass(sorted[0]);
           setIsLoading(false);
           return;
         }
 
         // 4. Fallback to Firestore only if not in session, server cache, or local storage
-        const docRef = doc(db, "madrasa_results", docPath);
-        const snap = await getDoc(docRef);
+        // Primary path matches ResultManager publish (`madrasa_results/{madrasaId}`), with legacy fallback
+        let snap = await getDoc(doc(db, "madrasa_results", madrasaId));
+        if (!snap.exists() && docPath !== madrasaId) {
+          snap = await getDoc(doc(db, "madrasa_results", docPath));
+        }
         if (snap.exists()) {
           const data = snap.data() as MadrasaExamResult;
           setResultData(data);
@@ -233,15 +305,15 @@ export default function StudentResultPortal({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(data)
           }).catch(() => {});
-          const firstClassWithData = Object.keys(data.classes || {}).find(c => (data.classes[c] || []).length > 0);
-          if (firstClassWithData) {
-            setSelectedClass(firstClassWithData);
+          const sorted = sortClassNames(Object.keys(data.classes || {}).filter(c => (data.classes[c] || []).length > 0));
+          if (sorted.length > 0) {
+            setSelectedClass(sorted[0]);
           }
         } else {
           setResultData(local);
-          const firstClassWithData = Object.keys(local.classes || {}).find(c => (local.classes[c] || []).length > 0);
-          if (firstClassWithData) {
-            setSelectedClass(firstClassWithData);
+          const sorted = sortClassNames(Object.keys(local.classes || {}).filter(c => (local.classes[c] || []).length > 0));
+          if (sorted.length > 0) {
+            setSelectedClass(sorted[0]);
           }
         }
       } catch (e) {
@@ -254,26 +326,157 @@ export default function StudentResultPortal({
     }
 
     loadRemoteResult();
-  }, [madrasaId, timetableId]);
+  }, [madrasaId, timetableId, initialResultData]);
 
-  const settings = resultData.settings;
-  const availableClassesWithResults = Object.keys(resultData.classes || {}).filter(
-    cls => (resultData.classes[cls] || []).length > 0
-  );
 
-  // When classes change, auto-select first class if none selected
+  // Classes available with published results, sorted numerically ascending (Class 1, Class 2, ... Class 12)
+  const availableClassesWithResults = useMemo(() => {
+    const filtered = Object.keys(resultData.classes || {}).filter(cls => {
+      const hasStudents = (resultData.classes[cls] || []).length > 0;
+      if (isAdminPreview) return hasStudents;
+      const isPublished = settings?.publishedClasses ? settings.publishedClasses[cls] !== false : true;
+      return hasStudents && isPublished;
+    });
+    return sortClassNames(filtered);
+  }, [resultData.classes, isAdminPreview, settings?.publishedClasses]);
+
+  // When classes change, auto-select first class if none selected or invalid
   useEffect(() => {
     if (!selectedClass && availableClassesWithResults.length > 0) {
+      setSelectedClass(availableClassesWithResults[0]);
+    } else if (selectedClass && availableClassesWithResults.length > 0 && !availableClassesWithResults.includes(selectedClass)) {
       setSelectedClass(availableClassesWithResults[0]);
     }
   }, [availableClassesWithResults, selectedClass]);
 
-  // Current class students
+  // Helper to normalize division string
+  const normalizeDiv = (d?: string): string => (d || "").trim().toUpperCase();
+
+  // Helper to format division option label (e.g. "ഡിവിഷൻ A (2A)" or "ഡിവിഷൻ 2A")
+  const formatDivisionOptionLabel = (cls: string, div: string): string => {
+    const cleanDiv = div.trim().toUpperCase();
+    const num = cls.replace(/\D/g, "");
+    if (num && !cleanDiv.includes(num)) {
+      return `ഡിവിഷൻ ${cleanDiv} (${num}${cleanDiv})`;
+    }
+    return `ഡിവിഷൻ ${cleanDiv}`;
+  };
+
+  // Helper to get effective division for a student
+  const getStudentEffectiveDivision = useCallback((st: StudentResultEntry): string => {
+    let div = (st.division || "").trim().toUpperCase();
+    if (div) return div;
+
+    // Check workspace students from canonical localStorage
+    try {
+      const rawWs = localStorage.getItem("madrasa_students");
+      if (rawWs) {
+        const wsList = JSON.parse(rawWs);
+        if (Array.isArray(wsList)) {
+          const match = wsList.find(
+            (w: any) =>
+              (w.admissionNumber && String(w.admissionNumber).trim() === String(st.admissionNumber).trim()) ||
+              w.id === st.studentId ||
+              (w.name && w.name.trim().toLowerCase() === (st.name || "").trim().toLowerCase())
+          );
+          if (match && match.division && match.division.trim()) {
+            return match.division.trim().toUpperCase();
+          }
+        }
+      }
+    } catch {}
+
+    return "";
+  }, []);
+
+  // Available unique divisions for selectedClass
+  const availableDivisionsForSelectedClass = useMemo(() => {
+    if (!selectedClass || !resultData.classes?.[selectedClass]) return [];
+    const divSet = new Set<string>();
+    const students = resultData.classes[selectedClass] || [];
+
+    // 1. From student records & workspace match
+    students.forEach(st => {
+      const div = getStudentEffectiveDivision(st);
+      if (div) divSet.add(div);
+    });
+
+    // 2. From madrasa_class_divisions_map if present
+    try {
+      const rawMap = localStorage.getItem("madrasa_class_divisions_map");
+      if (rawMap) {
+        const cMap = JSON.parse(rawMap);
+        if (cMap && Array.isArray(cMap[selectedClass])) {
+          cMap[selectedClass].forEach((dObj: any) => {
+            const div = (dObj.division || "").trim().toUpperCase();
+            if (div) divSet.add(div);
+          });
+        }
+      }
+    } catch {}
+
+    // 3. From Central Usthad directory if present
+    try {
+      const rawUst = localStorage.getItem("madrasa_central_usthads") || localStorage.getItem(`madrasa_usthads_${madrasaId}`);
+      if (rawUst) {
+        const ustList = JSON.parse(rawUst);
+        if (Array.isArray(ustList)) {
+          ustList.forEach((ust: any) => {
+            if (ust.classLevel === selectedClass && ust.division && ust.division.toLowerCase() !== "all") {
+              const div = ust.division.trim().toUpperCase();
+              if (div) divSet.add(div);
+            }
+          });
+        }
+      }
+    } catch {}
+
+    // If divisions exist (e.g. B or 2B is present) and some students have no division,
+    // they belong to default "A" (or e.g. "2A")
+    if (divSet.size > 0) {
+      const sampleDiv = Array.from(divSet)[0];
+      const num = selectedClass.replace(/\D/g, "");
+      const defaultDiv = sampleDiv.includes(num) ? `${num}A` : "A";
+      const hasEmpty = students.some(st => !getStudentEffectiveDivision(st));
+      if (hasEmpty) {
+        divSet.add(defaultDiv);
+      }
+    }
+
+    return Array.from(divSet).sort();
+  }, [resultData.classes, selectedClass, getStudentEffectiveDivision, madrasaId]);
+
+  // A class has divisions if there are at least 2 distinct divisions (e.g. 2A, 2B)
+  const hasMultipleDivisions = availableDivisionsForSelectedClass.length > 1;
+
+  // Stably sorted and division-filtered students for the selected class
+  const displayStudentsForClass = useMemo(() => {
+    if (!selectedClass) return [];
+    let list = resultData.classes[selectedClass] || [];
+    list = sortStudentsByRegisterOrder(list);
+
+    if (hasMultipleDivisions && selectedDivision && selectedDivision !== "ALL") {
+      const targetDiv = selectedDivision.trim().toUpperCase();
+      const num = selectedClass.replace(/\D/g, "");
+      const isTargetA = targetDiv === "A" || targetDiv === `${num}A`;
+
+      list = list.filter(st => {
+        const studentDiv = getStudentEffectiveDivision(st);
+        if (!studentDiv) {
+          return isTargetA;
+        }
+        return studentDiv === targetDiv || (isTargetA && (studentDiv === "A" || studentDiv === `${num}A`));
+      });
+    }
+    return list;
+  }, [resultData.classes, selectedClass, hasMultipleDivisions, selectedDivision, getStudentEffectiveDivision]);
+
+  // Current class all students for lookup
   const classStudents: StudentResultEntry[] = selectedClass ? (resultData.classes[selectedClass] || []) : [];
 
   // Filter students by search
   const filteredStudents = useMemo(() => {
-    return classStudents.filter(st => {
+    return displayStudentsForClass.filter(st => {
       if (!studentSearch.trim()) return true;
       const q = studentSearch.toLowerCase();
       return (
@@ -281,7 +484,7 @@ export default function StudentResultPortal({
         st.admissionNumber.toLowerCase().includes(q)
       );
     });
-  }, [classStudents, studentSearch]);
+  }, [displayStudentsForClass, studentSearch]);
 
   // Currently active student (enriched with workspaceStudents from localStorage if DOB/Aadhaar/CustomPIN was updated)
   const rawActiveStudent: StudentResultEntry | undefined = classStudents.find(
@@ -291,7 +494,7 @@ export default function StudentResultPortal({
   const activeStudent: StudentResultEntry | undefined = useMemo(() => {
     if (!rawActiveStudent) return undefined;
     try {
-      const rawWs = localStorage.getItem("madrasa_students_v2") || localStorage.getItem("madrasa_students");
+      const rawWs = localStorage.getItem("madrasa_students");
       if (rawWs) {
         const wsList = JSON.parse(rawWs);
         if (Array.isArray(wsList)) {
@@ -319,14 +522,16 @@ export default function StudentResultPortal({
   // Check if countdown should be shown
   const isScheduledInFuture = useMemo(() => {
     if (!settings?.scheduleEnabled || !settings.scheduledPublishTime) return false;
-    const targetMs = new Date(settings.scheduledPublishTime).getTime();
+    const targetMs = parseDeadlineTimestampMs(settings.scheduledPublishTime);
+    if (!targetMs) return false;
     return targetMs > currentTime;
   }, [settings, currentTime]);
 
   // Remaining time for countdown
   const countdownData = useMemo(() => {
     if (!settings?.scheduledPublishTime) return null;
-    const targetMs = new Date(settings.scheduledPublishTime).getTime();
+    const targetMs = parseDeadlineTimestampMs(settings.scheduledPublishTime);
+    if (!targetMs) return null;
     const diff = Math.max(0, targetMs - currentTime);
 
     const days = Math.floor(diff / (1000 * 60 * 60 * 24));
@@ -341,6 +546,30 @@ export default function StudentResultPortal({
   const accessMode: PublicAccessSecurity = settings?.publicAccessMode || settings?.securityMode || "direct";
   const isSecurityRequired = accessMode !== "direct" || !!settings?.requireCaptcha;
   const isStudentUnlocked = !isSecurityRequired || authenticatedStudentId === selectedStudentId;
+
+  const isActiveStudentPassed = useMemo(() => {
+    if (
+      !activeStudent ||
+      !isStudentUnlocked ||
+      displayedStudentId !== activeStudent.studentId ||
+      isResultLoading ||
+      activeStudent.status === "withheld"
+    ) {
+      return false;
+    }
+    if (activeStudent.overallResult) {
+      return activeStudent.overallResult === "passed";
+    }
+    const overallEval = calculateStudentOverallResult(
+      activeStudent.subjectMarks || {},
+      settings,
+      activeStudent.maxMarks,
+      activeStudent.absentSubjects,
+      activeStudent.classLevel,
+      resultData?.term
+    );
+    return overallEval.overallResult === "passed";
+  }, [activeStudent, isStudentUnlocked, displayedStudentId, isResultLoading, settings, resultData?.term]);
 
   // Handle Security Submit
   const handleVerifyStudentAccess = (e: React.FormEvent) => {
@@ -364,28 +593,28 @@ export default function StudentResultPortal({
       }
     }
 
-    // Verify Individual Student Personal PIN (Aadhaar 4/6 digit, DOB, Admission No, or Custom PIN with automatic fallback)
+    // Verify Individual Student Personal PIN (Strictly ONLY the configured studentPinSource — no fallbacks or custom PIN overrides)
     if (accessMode === "student_pin") {
-      const pinSource = settings?.studentPinSource || "aadhaar_last4";
+      const pinSource = settings?.studentPinSource || "dob";
       const isMatch = verifyStudentPin(activeStudent, enteredPassword, pinSource);
 
       if (!isMatch) {
         const pinInfo = getEffectiveStudentPinInfo(activeStudent, pinSource);
         if (pinInfo.missingPrimaryField) {
           setAuthError(
-            `PIN പൊരുത്തപ്പെടുന്നില്ല! ${pinInfo.fallbackHintMl}`
+            `ലോഗിൻ ചെയ്യാനാകില്ല! ${pinInfo.fallbackHintMl}`
           );
         } else {
           const pinLabel = pinSource === "aadhaar_last6"
             ? "ആധാർ നമ്പറിന്റെ അവസാന 6 അക്കങ്ങൾ"
             : pinSource === "dob"
-            ? "ജനനത്തീയതി (DOB - DD/MM/YYYY അല്ലെങ്കിൽ ജനന വർഷം)"
+            ? "ജനനത്തീയതി (കലണ്ടറിൽ നിന്ന് ശരിയായ തീയതി)"
             : pinSource === "adm_no"
             ? "അഡ്മിഷൻ നമ്പർ"
             : pinSource === "custom_pin"
             ? "മദ്റസ നൽകിയ കസ്റ്റം PIN"
             : "ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കങ്ങൾ";
-          setAuthError(`കുട്ടിയുടെ വ്യക്തിഗത PIN തെറ്റാണ്! ദയവായി ${pinLabel} അല്ലെങ്കിൽ അഡ്മിഷൻ നമ്പർ (${activeStudent.admissionNumber}) നൽകുക.`);
+          setAuthError(`നൽകിയ വിവരം ശരിയല്ല! ദയവായി ${pinLabel} മാത്രം കൃത്യമായി നൽകുക.`);
         }
         return;
       }
@@ -445,7 +674,7 @@ export default function StudentResultPortal({
       // Check if student passed to trigger celebratory phone vibration & confetti
       const targetStudent = classStudents.find(s => s.studentId === studentId);
       if (targetStudent && targetStudent.status !== "withheld") {
-        const evalRes = calculateStudentOverallResult(targetStudent.subjectMarks || {}, settings, targetStudent.maxMarks);
+        const evalRes = calculateStudentOverallResult(targetStudent.subjectMarks || {}, settings, targetStudent.maxMarks, targetStudent.absentSubjects, targetStudent.classLevel, resultData?.term);
         const isPassed = targetStudent.overallResult === "passed" || (!targetStudent.overallResult && evalRes.overallResult === "passed");
         if (isPassed) {
           triggerCelebration();
@@ -454,8 +683,32 @@ export default function StudentResultPortal({
     }, 450);
   };
 
+  const isAdFree = useMemo(() => {
+    try {
+      const raw = localStorage.getItem("madrasa_licenses_map");
+      if (!raw) return false;
+      const map = JSON.parse(raw);
+      const key = resultData?.madrasaId || resultData?.madrasaName || resultData?.regNo || "";
+      const lic = map[key] || Object.values(map).find((l: any) => l?.madrasaName === resultData?.madrasaName);
+      if (!lic || lic.status !== "paid") return false;
+      if (lic.plan === "vip" || lic.plan === "bundle") return true;
+      if (lic.appPlans?.result?.status === "paid" || lic.appPlans?.vip?.status === "paid") return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }, [resultData]);
+
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [privacyModalTab, setPrivacyModalTab] = useState<"privacy" | "terms" | "adsense" | null>(null);
+
   const handlePrintResult = () => {
-    window.print();
+    if (!isAdFree) {
+      setIsPrintModalOpen(true);
+    } else {
+      window.print();
+    }
   };
 
   const officePhone = resultData.phone || "9633465267";
@@ -481,132 +734,93 @@ export default function StudentResultPortal({
   // =========================================================================
   if (isScheduledInFuture && !bypassCountdown) {
     const publishDateFormatted = settings?.scheduledPublishTime
-      ? new Date(settings.scheduledPublishTime).toLocaleString("en-IN", {
-          dateStyle: "full",
-          timeStyle: "short"
-        })
+      ? formatDeadlineDisplayMl(settings.scheduledPublishTime)
       : "";
 
     return (
-      <div className={`min-h-screen font-sans p-4 sm:p-8 flex flex-col justify-center items-center transition-colors ${
-        isDark ? "bg-slate-950 text-slate-100 selection:bg-purple-500" : "bg-slate-100 text-slate-900 selection:bg-emerald-500"
-      }`}>
-        <div className={`max-w-2xl w-full p-6 sm:p-10 rounded-3xl text-center space-y-6 shadow-2xl relative overflow-hidden border transition-colors ${
-          isDark ? "bg-slate-900 border-purple-500/30 text-white" : "bg-white border-slate-200 text-slate-900"
-        }`}>
-
-          {/* TOP TAG */}
-          <div className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold ${
-            isDark ? "bg-purple-950 border border-purple-600/50 text-purple-300" : "bg-emerald-50 border border-emerald-300 text-emerald-800"
-          }`}>
-            <Clock className="w-4 h-4" />
-            <span>{settings?.countdownTitle || "പരീക്ഷാ ഫലപ്രഖ്യാപന കൗണ്ട്ഡൗൺ"}</span>
-          </div>
-
-          {/* MADRASA BRANDING */}
-          <div className="space-y-1">
-            <h1 className="text-2xl sm:text-4xl font-black tracking-tight">
+      <div className="min-h-screen bg-slate-50 text-slate-900 font-sans p-4 sm:p-8 flex flex-col justify-center items-center">
+        <div className="max-w-2xl w-full p-6 sm:p-10 rounded-3xl text-center space-y-6 shadow-sm border border-slate-200/90 bg-white">
+          <div className="space-y-1.5">
+            <p className="text-xs font-extrabold text-emerald-700 inline-flex items-center justify-center gap-1.5">
+              <Clock className="w-4 h-4" />
+              <span>{settings?.countdownTitle || "പരീക്ഷാ ഫലപ്രഖ്യാപന കൗണ്ട്ഡൗൺ"}</span>
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-black font-display tracking-tight text-slate-900">
               {resultData.madrasaName}
             </h1>
-            <p className={`text-xs sm:text-sm font-medium ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-              {resultData.place && `${resultData.place} • `}
+            <p className="text-xs sm:text-sm font-medium text-slate-500">
+              {resultData.place && `${resultData.place} · `}
               {resultData.examTitle || "വാർഷിക പരീക്ഷാ ഫലം"} ({resultData.academicYear})
             </p>
           </div>
 
-          {/* COUNTDOWN CLOCK BOXES */}
           {countdownData && (
-            <div className="grid grid-cols-4 gap-2 sm:gap-4 py-4 max-w-lg mx-auto">
-              <div className={`p-3 sm:p-4 rounded-2xl border ${
-                isDark ? "bg-slate-950/80 border-purple-500/30" : "bg-slate-50 border-slate-200 shadow-sm"
-              }`}>
-                <span className="block text-2xl sm:text-4xl font-black font-mono">
+            <div className="grid grid-cols-4 gap-2 sm:gap-4 py-2 max-w-lg mx-auto tabular-nums">
+              <div className="p-3 sm:p-4 rounded-2xl border border-slate-200 bg-slate-50">
+                <span className="block text-2xl sm:text-4xl font-black font-mono text-slate-900">
                   {String(countdownData.days).padStart(2, "0")}
                 </span>
-                <span className={`text-[10px] sm:text-xs font-bold uppercase ${isDark ? "text-purple-300" : "text-slate-600"}`}>
-                  ദിവസങ്ങൾ
-                </span>
+                <span className="text-[11px] font-bold text-slate-600">ദിവസം</span>
               </div>
 
-              <div className={`p-3 sm:p-4 rounded-2xl border ${
-                isDark ? "bg-slate-950/80 border-purple-500/30" : "bg-slate-50 border-slate-200 shadow-sm"
-              }`}>
-                <span className="block text-2xl sm:text-4xl font-black font-mono">
+              <div className="p-3 sm:p-4 rounded-2xl border border-slate-200 bg-slate-50">
+                <span className="block text-2xl sm:text-4xl font-black font-mono text-slate-900">
                   {String(countdownData.hours).padStart(2, "0")}
                 </span>
-                <span className={`text-[10px] sm:text-xs font-bold uppercase ${isDark ? "text-purple-300" : "text-slate-600"}`}>
-                  മണിക്കൂർ
-                </span>
+                <span className="text-[11px] font-bold text-slate-600">മണിക്കൂർ</span>
               </div>
 
-              <div className={`p-3 sm:p-4 rounded-2xl border ${
-                isDark ? "bg-slate-950/80 border-purple-500/30" : "bg-slate-50 border-slate-200 shadow-sm"
-              }`}>
-                <span className="block text-2xl sm:text-4xl font-black font-mono">
+              <div className="p-3 sm:p-4 rounded-2xl border border-slate-200 bg-slate-50">
+                <span className="block text-2xl sm:text-4xl font-black font-mono text-slate-900">
                   {String(countdownData.minutes).padStart(2, "0")}
                 </span>
-                <span className={`text-[10px] sm:text-xs font-bold uppercase ${isDark ? "text-purple-300" : "text-slate-600"}`}>
-                  മിനിറ്റ്
-                </span>
+                <span className="text-[11px] font-bold text-slate-600">മിനിറ്റ്</span>
               </div>
 
-              <div className={`p-3 sm:p-4 rounded-2xl border ${
-                isDark ? "bg-slate-950/80 border-purple-500/30 text-emerald-400" : "bg-emerald-50 border-emerald-300 text-emerald-700 shadow-sm"
-              }`}>
+              <div className="p-3 sm:p-4 rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-700">
                 <span className="block text-2xl sm:text-4xl font-black font-mono">
                   {String(countdownData.seconds).padStart(2, "0")}
                 </span>
-                <span className="text-[10px] sm:text-xs font-bold uppercase">
-                  സെക്കൻഡ്
-                </span>
+                <span className="text-[11px] font-bold">സെക്കൻഡ്</span>
               </div>
             </div>
           )}
 
-          {/* SCHEDULE ANNOUNCEMENT NOTICE */}
-          <div className={`p-4 rounded-2xl text-left space-y-1.5 max-w-md mx-auto border ${
-            isDark ? "bg-purple-950/40 border-purple-800/40" : "bg-slate-50 border-slate-200"
-          }`}>
-            <div className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
-              isDark ? "text-purple-300" : "text-emerald-700"
-            }`}>
+          <div className="p-4 rounded-2xl text-left space-y-1.5 max-w-md mx-auto border border-slate-200 bg-slate-50">
+            <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
               <span>പ്രഖ്യാപന സമയം:</span>
             </div>
-            <p className="text-xs font-extrabold">
+            <p className="text-xs font-extrabold text-slate-900">
               {publishDateFormatted}
             </p>
-            <p className={`text-[11px] leading-relaxed ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+            <p className="text-[11px] leading-relaxed text-slate-600">
               നിശ്ചിത സമയത്ത് പരീക്ഷാ ഫലം ഇവിടെ തത്സമയം ലഭ്യമാകുന്നതാണ്. പേജ് റീഫ്രഷ് ചെയ്യേണ്ടതില്ല.
             </p>
           </div>
 
-          {/* ADMIN PREVIEW BYPASS BUTTON (ONLY VISIBLE IN ADMIN PREVIEW, NEVER ON PUBLIC PORTAL) */}
           {isAdminPreview && (
             <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() => setBypassCountdown(true)}
-                className={`px-4 py-2 text-xs font-bold rounded-xl transition border cursor-pointer flex items-center gap-1.5 ${
-                  isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700" : "bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300"
-                }`}
+                className="min-h-[44px] px-4 text-xs font-bold rounded-xl transition border cursor-pointer flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-200"
               >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>അഡ്മിൻ പ്രിവ്യൂ കാണുക (Admin Bypass)</span>
+                <Unlock className="w-4 h-4" />
+                <span>അഡ്മിൻ പ്രിവ്യൂ കാണുക</span>
               </button>
 
               {onBackToApp && (
                 <button
                   type="button"
                   onClick={onBackToApp}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                  className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition cursor-pointer"
                 >
                   മദ്റസ ആപ്പിലേക്ക് മടങ്ങുക
                 </button>
               )}
             </div>
           )}
-
         </div>
       </div>
     );
@@ -616,240 +830,339 @@ export default function StudentResultPortal({
   // VIEW B: MAIN ONLINE RESULT PORTAL
   // =========================================================================
   return (
-    <div className={`min-h-screen font-sans p-3 sm:p-6 md:p-10 transition-colors ${
-      isDark ? "bg-slate-950 text-slate-100 selection:bg-purple-500" : "bg-slate-100 text-slate-900 selection:bg-emerald-500"
-    }`}>
-      
-      <div className="max-w-4xl mx-auto space-y-6">
-        
-        {/* TOP BAR / NAV (HIDDEN ON PRINT) */}
-        <div className={`no-print flex items-center justify-between gap-3 p-4 rounded-2xl border transition-colors ${
-          isDark ? "bg-slate-900/80 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-sm"
-        }`}>
-          <div className="flex items-center gap-2">
-            {onBackToApp && (
-              <button
-                type="button"
-                onClick={onBackToApp}
-                className={`p-2 rounded-xl transition cursor-pointer ${
-                  isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-300" : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200"
-                }`}
-                title="മദ്റസ ആപ്പിലേക്ക് മടങ്ങുക"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            )}
-            <div>
-              <span className={`text-[10px] uppercase tracking-wider font-extrabold ${isDark ? "text-purple-400" : "text-emerald-700"}`}>
-                Official Online Result Portal
-              </span>
-              <h1 className="text-sm font-extrabold leading-tight">{resultData.madrasaName}</h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* PRINT BUTTON */}
-            {activeStudent && isStudentUnlocked && activeStudent.status !== "withheld" && (
-              <button
-                type="button"
-                onClick={handlePrintResult}
-                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-sm"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>പ്രിന്റ് ചെയ്യുക</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* MADRASA BRANDING CARD */}
-        <div className={`p-6 rounded-3xl text-center space-y-2 border transition-colors relative overflow-hidden ${
-          isDark 
-            ? "bg-gradient-to-br from-slate-900 via-slate-900 to-purple-950/40 border-purple-500/30 text-white shadow-2xl" 
-            : "bg-white border-slate-200 text-slate-900 shadow-md border-t-4 border-t-emerald-600"
-        }`}>
-          <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-            isDark ? "bg-purple-950/80 border border-purple-800/60 text-purple-300" : "bg-emerald-50 border border-emerald-300 text-emerald-800"
-          }`}>
-            <GraduationCap className="w-3.5 h-3.5" />
-            <span>{resultData.examTitle || "പരീക്ഷാ ഫലം 2026"}</span>
-          </div>
-
-          <h2 className="text-2xl sm:text-3xl font-black tracking-tight">
-            {resultData.madrasaName}
-          </h2>
-
-          <p className={`text-xs font-medium ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-            {resultData.place && `${resultData.place} • `}
-            {resultData.regNo && `Reg No: ${resultData.regNo} • `}
-            അധ്യയന വർഷം: {resultData.academicYear}
-          </p>
-        </div>
-
-        {/* STEP 1 & 2: DROPDOWN SELECTORS FOR PARENTS (CLASS & STUDENT) */}
-        <div className={`no-print p-5 sm:p-6 rounded-3xl space-y-5 border transition-colors ${
-          isDark ? "bg-slate-900/90 border-slate-800 shadow-xl" : "bg-white border-slate-200 shadow-md"
-        }`}>
-          
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            
-            {/* DROPDOWN 1: SELECT CLASS */}
-            <div className="space-y-1.5">
-              <label className={`font-bold text-xs flex items-center gap-1.5 ${isDark ? "text-slate-300" : "text-slate-800"}`}>
-                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">1</span>
-                <span>ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക (SELECT CLASS):</span>
-              </label>
-
-              {availableClassesWithResults.length === 0 ? (
-                <div className={`p-3 rounded-xl border text-center text-xs ${
-                  isDark ? "bg-slate-950 border-slate-800 text-slate-500" : "bg-slate-50 border-slate-200 text-slate-600"
-                }`}>
-                  ഈ മദ്റസയിൽ ഇതുവരെ റിസൾട്ടുകൾ ലഭ്യമായിട്ടില്ല.
-                </div>
-              ) : (
-                <select
-                  value={selectedClass}
-                  onChange={(e) => {
-                    setSelectedClass(e.target.value);
-                    setSelectedStudentId("");
-                    setStudentSearch("");
-                    setAuthenticatedStudentId(null);
-                    setAuthError(null);
-                  }}
-                  className={`w-full p-3 rounded-xl font-extrabold text-sm outline-none cursor-pointer border transition ${
-                    isDark 
-                      ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" 
-                      : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-                  }`}
-                >
-                  <option value="">-- ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക --</option>
-                  {availableClassesWithResults.map(cls => (
-                    <option key={cls} value={cls}>
-                      {cls} ({resultData.classes[cls]?.length || 0} കുട്ടികൾ)
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {/* DROPDOWN 2: SELECT STUDENT */}
-            <div className="space-y-1.5">
-              <label className={`font-bold text-xs flex items-center gap-1.5 ${isDark ? "text-slate-300" : "text-slate-800"}`}>
-                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">2</span>
-                <span>കുട്ടിയുടെ പേര് തിരഞ്ഞെടുക്കുക (SELECT STUDENT):</span>
-              </label>
-
-              <select
-                value={selectedStudentId}
-                disabled={!selectedClass || classStudents.length === 0}
-                onChange={(e) => {
-                  setSelectedStudentId(e.target.value);
+    <div
+      onClick={(e) => {
+        if (isActiveStudentPassed && !shouldSkipTapCelebration(e.target)) {
+          triggerCelebrationDebounced();
+        }
+      }}
+      className="min-h-screen bg-slate-50 text-slate-900 font-sans flex flex-col selection:bg-emerald-500 selection:text-white"
+    >
+      {/* COMPACT STICKY APP TOP BAR (HIDDEN ON PRINT) */}
+      <header className="no-print sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {(displayedStudentId || onBackToApp) ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (displayedStudentId) {
+                  setDisplayedStudentId(null);
+                  setSelectedStudentId("");
                   setAuthenticatedStudentId(null);
                   setAuthError(null);
-                  setEnteredPassword("");
-                  setEnteredDob("");
-                  setEnteredCaptcha("");
-                }}
-                className={`w-full p-3 rounded-xl font-extrabold text-sm outline-none cursor-pointer border transition disabled:opacity-50 ${
-                  isDark 
-                    ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" 
-                    : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-                }`}
-              >
-                <option value="">
-                  {selectedClass ? "-- കുട്ടിയുടെ പേര് തിരഞ്ഞെടുക്കുക --" : "ആദ്യം ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക"}
-                </option>
-                {filteredStudents.map(st => (
-                  <option key={st.studentId} value={st.studentId}>
-                    {st.admissionNumber} - {st.name}
-                  </option>
-                ))}
-              </select>
+                } else if (onBackToApp) {
+                  onBackToApp();
+                }
+              }}
+              className="min-h-[44px] min-w-[44px] -ml-1 rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-[0.97] transition cursor-pointer shrink-0"
+              title={displayedStudentId ? "മറ്റൊരു കുട്ടിയുടെ ഫലം തിരയുക" : "മദ്റസ ആപ്പിലേക്ക് മടങ്ങുക"}
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          ) : (
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <GraduationCap className="w-5 h-5" />
             </div>
-
+          )}
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold font-display text-slate-900 truncate leading-tight">
+              {resultData.madrasaName || "പരീക്ഷാ ഫല പോർട്ടൽ"}
+            </h1>
+            <p className="text-[11px] text-slate-500 truncate">
+              ഔദ്യോഗിക റിസൾട്ട് പോർട്ടൽ · {resultData.academicYear}
+            </p>
           </div>
-
-          {/* OPTIONAL QUICK SEARCH FILTER TO FIND NAME FASTER */}
-          {selectedClass && classStudents.length > 5 && (
-            <div className={`pt-2 border-t flex items-center gap-2 ${
-              isDark ? "border-slate-800/60" : "border-slate-200"
-            }`}>
-              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <input
-                type="text"
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-                placeholder="പേര് അല്ലെങ്കിൽ റോൾ നമ്പർ ടൈപ്പ് ചെയ്ത് ലിസ്റ്റ് ചുരുക്കുക..."
-                className={`text-xs outline-none w-full ${
-                  isDark ? "bg-transparent text-slate-300 placeholder:text-slate-600" : "bg-transparent text-slate-800 placeholder:text-slate-400"
-                }`}
-              />
-              {studentSearch && (
-                <button
-                  type="button"
-                  onClick={() => setStudentSearch("")}
-                  className="text-slate-400 hover:text-slate-600 text-xs px-1 font-bold"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* DIRECT GET RESULT BUTTON (WHEN NO PASSWORD/DOB IS REQUIRED) */}
-          {selectedStudentId && !isSecurityRequired && !displayedStudentId && !isResultLoading && (
-            <div className="pt-3 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => handleFetchResult(selectedStudentId)}
-                className="w-full py-3.5 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-sm rounded-2xl transition shadow-lg flex items-center justify-center gap-2 cursor-pointer transform active:scale-[0.99]"
-              >
-                <Sparkles className="w-4 h-4 text-amber-300" />
-                <span>റിസൾട്ട് പരിശോധിക്കുക (Get Result)</span>
-              </button>
-            </div>
-          )}
-
         </div>
 
-        {/* FAST SNAPPY LOADING MICRO-ANIMATION */}
+        <div className="flex items-center gap-2 shrink-0">
+          {activeStudent && isStudentUnlocked && displayedStudentId === activeStudent.studentId && activeStudent.status !== "withheld" && (
+            <button
+              type="button"
+              onClick={handlePrintResult}
+              className="min-h-[44px] px-3.5 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+            >
+              <Printer className="w-4 h-4" />
+              <span>പ്രിന്റ്</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className={`${displayedStudentId ? "max-w-4xl" : "max-w-2xl"} w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-5 flex-1 transition-all`}>
+        {/* MADRASA BRANDING HERO HEADER (Clean Enterprise Light) */}
+        {!displayedStudentId && (
+          <div className="p-5 sm:p-6 rounded-3xl text-center space-y-2 bg-white border border-slate-200/90 text-slate-900 shadow-2xs">
+            <p className="text-xs font-semibold text-emerald-700 inline-flex items-center justify-center gap-1.5">
+              <GraduationCap className="w-4 h-4 text-emerald-600" />
+              <span>{resultData.examTitle || "പരീക്ഷാ ഫലം 2026"}</span>
+            </p>
+
+            <h2 className="text-xl sm:text-2xl font-bold font-display tracking-tight text-slate-900">
+              {resultData.madrasaName}
+            </h2>
+
+            <p className="text-xs text-slate-500 tabular-nums">
+              {resultData.place && `${resultData.place} · `}
+              {resultData.regNo && `രജി. നമ്പർ: ${resultData.regNo} · `}
+              അധ്യയന വർഷം: {resultData.academicYear}
+            </p>
+          </div>
+        )}
+
+        {/* STEP 1, 2 & 3: PROGRESSIVE SELECTOR BASED ON SETTINGS */}
+        {!displayedStudentId && (
+          <div className="no-print p-4 sm:p-6 rounded-3xl space-y-4 bg-white border border-slate-200/90 shadow-2xs">
+            {/* TOGGLE IF BOTH ARE ENABLED */}
+            {canToggle && (
+              <div className="flex bg-slate-100 p-1 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("live_search")}
+                  className={`flex-1 min-h-[44px] text-xs font-bold rounded-xl transition cursor-pointer ${
+                    viewMode === "live_search" ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  തിരയുക (Search)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("dropdown")}
+                  className={`flex-1 min-h-[44px] text-xs font-bold rounded-xl transition cursor-pointer ${
+                    viewMode === "dropdown" ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  ലിസ്റ്റ് (Dropdown)
+                </button>
+              </div>
+            )}
+
+            {isLoading ? (
+              <div className="p-8 text-center space-y-3">
+                <RefreshCw className="w-7 h-7 animate-spin text-emerald-600 mx-auto" />
+                <p className="text-xs font-bold text-slate-600">പരീക്ഷാ ഫല വിവരങ്ങൾ ലോഡ് ചെയ്യുന്നു...</p>
+              </div>
+            ) : availableClassesWithResults.length === 0 ? (
+              <div className="p-8 text-center space-y-3">
+                <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center mx-auto border border-amber-200">
+                  <Clock className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-extrabold font-display text-slate-900">
+                  ഫലപ്രഖ്യാപനം ഉടൻ ലഭ്യമാകും
+                </h3>
+                <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                  ഈ പരീക്ഷയുടെ ഫലങ്ങൾ തയ്യാറായി വരുന്നു. അധികം വൈകാതെ തന്നെ ഫലം ഇവിടെ പ്രസിദ്ധീകരിക്കുന്നതാണ്.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-4">
+                  {/* 01. Select Class */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700">01. ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക</label>
+                    <select
+                      value={selectedClass}
+                      onChange={(e) => {
+                        setSelectedClass(e.target.value);
+                        setSelectedDivision("");
+                        setSelectedStudentId("");
+                        setStudentSearch("");
+                        setEnteredPassword("");
+                        setEnteredDob("");
+                        setDisplayedStudentId(null);
+                        setAuthenticatedStudentId(null);
+                        setAuthError(null);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 rounded-2xl font-bold text-sm bg-slate-50 border border-slate-200 focus:border-emerald-500 outline-none"
+                    >
+                      <option value="">-- ക്ലാസ്സ് തിരഞ്ഞെടുക്കുക --</option>
+                      {availableClassesWithResults.map(cls => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* 02. Select Division (IF MULTIPLE DIVISIONS) */}
+                  {selectedClass && hasMultipleDivisions && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-700">02. ഡിവിഷൻ തിരഞ്ഞെടുക്കുക</label>
+                        <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          {availableDivisionsForSelectedClass.length} ഡിവിഷനുകൾ
+                        </span>
+                      </div>
+                      <select
+                        value={selectedDivision}
+                        onChange={(e) => {
+                          setSelectedDivision(e.target.value);
+                          setSelectedStudentId("");
+                          setStudentSearch("");
+                          setEnteredPassword("");
+                          setEnteredDob("");
+                          setDisplayedStudentId(null);
+                          setAuthenticatedStudentId(null);
+                          setAuthError(null);
+                        }}
+                        className="w-full min-h-[44px] px-3.5 rounded-2xl font-bold text-sm bg-slate-50 border border-slate-200 focus:border-emerald-500 outline-none"
+                      >
+                        <option value="">-- ഡിവിഷൻ തിരഞ്ഞെടുക്കുക --</option>
+                        <option value="ALL">എല്ലാ ഡിവിഷനും (All Divisions)</option>
+                        {availableDivisionsForSelectedClass.map(div => {
+                          const count = (resultData.classes[selectedClass] || []).filter(st => {
+                            const sDiv = getStudentEffectiveDivision(st);
+                            const num = selectedClass.replace(/\D/g, "");
+                            const isDivA = div === "A" || div === `${num}A`;
+                            if (!sDiv) return isDivA;
+                            return sDiv === div || (isDivA && (sDiv === "A" || sDiv === `${num}A`));
+                          }).length;
+                          return (
+                            <option key={div} value={div}>
+                              {formatDivisionOptionLabel(selectedClass, div)} {count > 0 ? `(${count} കുട്ടികൾ)` : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* Select Student */}
+                  {selectedClass && (!hasMultipleDivisions || selectedDivision) && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-700">
+                          {hasMultipleDivisions ? "03. കുട്ടിയുടെ പേര്" : "02. കുട്ടിയുടെ പേര്"}
+                        </label>
+                        <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                          {displayStudentsForClass.length} കുട്ടികൾ
+                        </span>
+                      </div>
+                      {viewMode === "live_search" ? (
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={studentSearch}
+                            onChange={(e) => setStudentSearch(e.target.value)}
+                            placeholder="പേര് അല്ലെങ്കിൽ അഡ്മിഷൻ നമ്പർ..."
+                            className="w-full min-h-[44px] pl-10 pr-4 rounded-2xl font-bold text-sm bg-slate-50 border border-slate-200 focus:border-emerald-500 outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <select
+                          value={selectedStudentId}
+                          onChange={(e) => {
+                            setSelectedStudentId(e.target.value);
+                            setEnteredPassword("");
+                            setEnteredDob("");
+                            setAuthError(null);
+                          }}
+                          className="w-full min-h-[44px] px-3.5 rounded-2xl font-bold text-sm bg-slate-50 border border-slate-200 focus:border-emerald-500 outline-none"
+                        >
+                          <option value="">-- കുട്ടിയുടെ പേര് --</option>
+                          {displayStudentsForClass.map(st => {
+                            const effDiv = getStudentEffectiveDivision(st);
+                            return (
+                              <option key={st.studentId} value={st.studentId}>
+                                {st.admissionNumber} - {st.name} {selectedDivision === "ALL" && effDiv ? `(${effDiv})` : ""}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Informational Prompt if division selection is pending */}
+                  {selectedClass && hasMultipleDivisions && !selectedDivision && (
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800 text-center">
+                      കുട്ടിയുടെ പേര് തിരഞ്ഞെടുക്കുന്നതിനായി മുകളിൽ ഡിവിഷൻ തിരഞ്ഞെടുക്കുക
+                    </div>
+                  )}
+
+                  {/* Search Results for Live Search */}
+                  {viewMode === "live_search" && selectedClass && (!hasMultipleDivisions || selectedDivision) && studentSearch && (
+                    <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                      {filteredStudents.length === 0 ? (
+                        <div className="p-4 text-center text-xs font-bold text-slate-400">
+                          കുട്ടികളെ കണ്ടെത്താനായില്ല
+                        </div>
+                      ) : (
+                        filteredStudents.map(st => {
+                          const effDiv = getStudentEffectiveDivision(st);
+                          return (
+                            <button
+                              key={st.studentId}
+                              type="button"
+                              onClick={() => {
+                                setSelectedStudentId(st.studentId);
+                                setEnteredPassword("");
+                                setEnteredDob("");
+                                setAuthError(null);
+                              }}
+                              className={`w-full min-h-[48px] px-3.5 py-2.5 text-left text-sm font-bold flex items-center justify-between gap-2 transition cursor-pointer ${
+                                selectedStudentId === st.studentId
+                                  ? "bg-emerald-50 text-emerald-950"
+                                  : "hover:bg-slate-50 text-slate-800"
+                              }`}
+                            >
+                              <span className="truncate tabular-nums">{st.admissionNumber} · {st.name}</span>
+                              {effDiv && (
+                                <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
+                                  Div {effDiv}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ACTION BUTTON */}
+                {selectedStudentId && !isSecurityRequired && !isResultLoading && (
+                  <button
+                    type="button"
+                    onClick={() => handleFetchResult(selectedStudentId)}
+                    className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-extrabold text-sm rounded-2xl transition cursor-pointer shadow-2xs"
+                  >
+                    റിസൾട്ട് കാണുക
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* FAST SNAPPY LOADING */}
         {isResultLoading && (
-          <div className="no-print p-8 rounded-3xl bg-white border border-slate-200 shadow-xl text-center space-y-4 max-w-md mx-auto animate-in fade-in zoom-in-95 text-slate-900">
-            <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
-              <div className="absolute inset-0 rounded-full border-4 border-emerald-100 border-t-emerald-600 animate-spin" />
-              <GraduationCap className="w-8 h-8 text-emerald-600 animate-pulse" />
+          <div className="no-print p-8 rounded-3xl bg-white border border-slate-200/90 shadow-2xs text-center space-y-4 w-full text-slate-900">
+            <div className="w-14 h-14 mx-auto flex items-center justify-center rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600">
+              <RefreshCw className="w-7 h-7 animate-spin" />
             </div>
             <div className="space-y-1">
-              <h4 className="text-base font-black text-slate-900">
+              <h4 className="text-base font-extrabold font-display text-slate-900">
                 പരീക്ഷാ ഫലം ലഭ്യമാക്കുന്നു...
               </h4>
-              <p className="text-xs text-slate-500 font-bold">
-                വിദ്യാർത്ഥിയുടെ മാർക്ക് ഷീറ്റ് വേഗത്തിൽ പരിശോധിക്കുന്നു
+              <p className="text-xs text-slate-500 font-semibold">
+                വിദ്യാർത്ഥിയുടെ മാർക്ക് ഷീറ്റ് പരിശോധിക്കുന്നു
               </p>
-            </div>
-            <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-              <div className="bg-gradient-to-r from-emerald-500 to-teal-500 h-full rounded-full animate-pulse w-4/5 transition-all duration-300" />
             </div>
           </div>
         )}
 
         {/* STEP 3: SECURITY VERIFICATION (PASSWORD, DOB, CAPTCHA) */}
         {activeStudent && isSecurityRequired && !isStudentUnlocked && !displayedStudentId && (
-          <div className={`no-print p-6 rounded-3xl max-w-md mx-auto shadow-2xl space-y-4 border animate-in fade-in ${
-            isDark ? "bg-slate-900 border-purple-500/40" : "bg-white border-slate-200"
-          }`}>
-            <div className={`flex items-center gap-2.5 border-b pb-3 ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-              <div className={`p-2 rounded-xl border ${
-                isDark ? "bg-purple-950 text-purple-400 border-purple-700/50" : "bg-emerald-50 text-emerald-700 border-emerald-300"
-              }`}>
+          <div className="no-print p-5 sm:p-6 rounded-3xl w-full shadow-2xs space-y-4 border bg-white border-slate-200/90">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-3.5">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-5 h-5" />
               </div>
-              <div>
-                <h3 className={`text-sm font-extrabold ${isDark ? "text-white" : "text-slate-900"}`}>
-                  സുരക്ഷാ പരിശോധന (Verification)
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold font-display text-slate-900">
+                  സുരക്ഷാ പരിശോധന
                 </h3>
-                <p className={`text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                  {activeStudent.name} (Adm: {activeStudent.admissionNumber})
+                <p className="text-xs font-semibold text-slate-500 truncate tabular-nums">
+                  {activeStudent.name} · Adm {activeStudent.admissionNumber}
                 </p>
               </div>
             </div>
@@ -858,85 +1171,83 @@ export default function StudentResultPortal({
               
               {/* CASE: INDIVIDUAL STUDENT PIN */}
               {accessMode === "student_pin" && (() => {
-                const pinSource = settings?.studentPinSource || "aadhaar_last4";
+                const pinSource = settings?.studentPinSource || "dob";
                 const pinInfo = getEffectiveStudentPinInfo(activeStudent, pinSource);
-                const labelText = pinInfo.isCustom
+                const isCustomMode = pinSource === "custom_pin";
+                const isDobMode = pinSource === "dob" && !isCustomMode;
+                const labelText = isCustomMode
                   ? "കുട്ടിയുടെ വ്യക്തിഗത കസ്റ്റം PIN (Custom PIN):"
                   : pinSource === "aadhaar_last6"
                   ? "കുട്ടിയുടെ വ്യക്തിഗത PIN (ആധാർ അവസാന 6 അക്കം):"
-                  : pinSource === "dob"
-                  ? "കുട്ടിയുടെ വ്യക്തിഗത PIN (ജനനത്തീയതി / DOB):"
+                  : isDobMode
+                  ? "കുട്ടിയുടെ ജനനത്തീയതി (Date of Birth):"
                   : pinSource === "adm_no"
-                  ? "കുട്ടിയുടെ വ്യക്തിഗത PIN (അഡ്മിഷൻ നമ്പർ):"
+                  ? "കുട്ടിയുടെ പാസ്‌വേഡ് (അഡ്മിഷൻ നമ്പർ):"
                   : "കുട്ടിയുടെ വ്യക്തിഗത PIN (ആധാർ അവസാന 4 അക്കം):";
-                const placeholderText = pinInfo.isCustom
+                const placeholderText = isCustomMode
                   ? "മദ്റസ നൽകിയ കസ്റ്റം PIN നൽകുക..."
                   : pinSource === "aadhaar_last6"
                   ? "ആധാറിന്റെ അവസാന 6 അക്കം നൽകുക..."
-                  : pinSource === "dob"
-                  ? "DD/MM/YYYY (ഉദാ: 05/05/2015) അല്ലെങ്കിൽ 2015..."
                   : pinSource === "adm_no"
                   ? "അഡ്മിഷൻ നമ്പർ നൽകുക..."
                   : "ആധാറിന്റെ അവസാന 4 അക്കം നൽകുക...";
 
                 return (
                   <div className="space-y-2">
-                    <label className={`block text-xs font-bold flex items-center gap-1.5 ${
-                      isDark ? "text-slate-300" : "text-slate-800"
-                    }`}>
-                      <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                    <label className="block text-xs font-bold flex items-center gap-1.5 text-slate-800">
+                      {isDobMode ? (
+                        <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      )}
                       <span>{labelText}</span>
                     </label>
 
-                    {/* Automatic Fallback Notice when Aadhaar or DOB is missing in CSV for this student */}
-                    {pinInfo.missingPrimaryField && !pinInfo.isCustom && (
-                      <div className={`p-2.5 rounded-xl border text-[11px] font-bold leading-relaxed ${
-                        isDark ? "bg-amber-950/50 border-amber-700/60 text-amber-300" : "bg-amber-50 border-amber-200 text-amber-900"
-                      }`}>
-                        ℹ️ {pinInfo.fallbackHintMl}
+                    {/* Alert when configured password field is blank for this student */}
+                    {pinInfo.missingPrimaryField && (
+                      <div className="p-3 rounded-xl border text-xs font-bold leading-relaxed bg-amber-50 border-amber-200 text-amber-900">
+                        {pinInfo.fallbackHintMl}
                       </div>
                     )}
 
-                    {pinSource === "dob" && !pinInfo.isCustom ? (
-                      <div className="space-y-2">
-                        {/* Calendar Picker (converts cleanly to DD/MM/YYYY so user sees exact format) */}
-                        <input
-                          type="date"
-                          value={toDobDateInputValue(enteredPassword)}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setEnteredPassword(val ? formatDobReadable(val) : "");
-                          }}
-                          className={`w-full p-2.5 rounded-xl text-xs outline-none border font-mono font-bold text-center cursor-pointer ${
-                            isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
-                          }`}
-                        />
-                        {/* Direct Text Input for DD/MM/YYYY, Birth Year (2015), or Admission No fallback */}
-                        <input
-                          type="text"
-                          value={enteredPassword || ""}
-                          onChange={(e) => setEnteredPassword(e.target.value)}
-                          placeholder={placeholderText}
-                          className={`w-full p-2 rounded-xl text-xs outline-none border font-mono tracking-wider text-center font-bold ${
-                            isDark ? "bg-slate-950/70 border-slate-800 text-slate-200 focus:border-purple-500" : "bg-slate-50 border-slate-200 text-slate-800 focus:border-emerald-600"
-                          }`}
-                        />
-                      </div>
-                    ) : (
+                    {isDobMode ? (
                       <input
-                        type="text"
-                        inputMode="numeric"
-                        value={enteredPassword}
-                        onChange={(e) => setEnteredPassword(e.target.value)}
-                        placeholder={placeholderText}
-                        maxLength={20}
-                        className={`w-full p-2.5 rounded-xl text-xs outline-none border font-mono tracking-widest text-center text-base font-bold ${
-                          isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
-                        }`}
+                        type="date"
+                        required
+                        value={toDobDateInputValue(enteredPassword)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEnteredPassword(val ? formatDobReadable(val) : "");
+                          setAuthError(null);
+                        }}
+                        className="w-full min-h-[46px] px-3.5 rounded-2xl text-sm outline-none border font-mono font-bold text-center cursor-pointer bg-slate-50 focus:bg-white border-slate-200 text-slate-900 focus:border-emerald-600 tabular-nums"
                       />
+                    ) : (
+                      <div className="relative">
+                        <input
+                          type={showPinText ? "text" : "password"}
+                          inputMode={pinSource === "aadhaar_last4" || pinSource === "aadhaar_last6" ? "numeric" : "text"}
+                          value={enteredPassword}
+                          onChange={(e) => {
+                            setEnteredPassword(e.target.value);
+                            setAuthError(null);
+                          }}
+                          placeholder={placeholderText}
+                          maxLength={20}
+                          className="w-full min-h-[46px] pl-11 pr-11 rounded-2xl outline-none border font-mono tracking-widest text-center text-base font-bold bg-slate-50 focus:bg-white border-slate-200 text-slate-900 focus:border-emerald-600 tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPinText((p) => !p)}
+                          aria-label={showPinText ? "PIN മറയ്ക്കുക" : "PIN കാണിക്കുക"}
+                          className="min-h-[44px] min-w-[44px] absolute right-1 top-1/2 -translate-y-1/2 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+                        >
+                          {showPinText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                     )}
 
-                    <p className="text-[10px] text-slate-500">
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
                       {pinInfo.fallbackHintMl}
                     </p>
                   </div>
@@ -946,41 +1257,49 @@ export default function StudentResultPortal({
               {/* CASE: PASSWORD */}
               {(accessMode === "password" || accessMode === "password_or_dob") && (
                 <div>
-                  <label className={`block text-xs font-bold mb-1 flex items-center gap-1.5 ${
-                    isDark ? "text-slate-300" : "text-slate-800"
-                  }`}>
-                    <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                  <label className="block text-xs font-bold mb-1.5 flex items-center gap-1.5 text-slate-800">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>മദ്റസ സെക്യൂരിറ്റി പാസ്‌വേഡ് / കോമൺ പിൻ:</span>
                   </label>
-                  <input
-                    type="password"
-                    value={enteredPassword}
-                    onChange={(e) => setEnteredPassword(e.target.value)}
-                    placeholder="പാസ്‌വേഡ് നൽകുക..."
-                    className={`w-full p-2.5 rounded-xl text-xs outline-none border ${
-                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
-                    }`}
-                  />
+                  <div className="relative">
+                    <input
+                      type={showPinText ? "text" : "password"}
+                      value={enteredPassword}
+                      onChange={(e) => {
+                        setEnteredPassword(e.target.value);
+                        setAuthError(null);
+                      }}
+                      placeholder="പാസ്‌വേഡ് നൽകുക..."
+                      className="w-full min-h-[46px] pl-3.5 pr-11 rounded-2xl text-sm outline-none border bg-slate-50 focus:bg-white border-slate-200 text-slate-900 focus:border-emerald-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPinText((p) => !p)}
+                      aria-label={showPinText ? "പാസ്‌വേഡ് മറയ്ക്കുക" : "പാസ്‌വേഡ് കാണിക്കുക"}
+                      className="min-h-[44px] min-w-[44px] absolute right-1 top-1/2 -translate-y-1/2 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      {showPinText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               )}
 
               {/* CASE: DOB */}
               {(accessMode === "dob" || accessMode === "password_or_dob") && (
                 <div>
-                  <label className={`block text-xs font-bold mb-1 flex items-center gap-1.5 ${
-                    isDark ? "text-slate-300" : "text-slate-800"
-                  }`}>
-                    <Calendar className="w-3.5 h-3.5 text-sky-600" />
+                  <label className="block text-xs font-bold mb-1.5 flex items-center gap-1.5 text-slate-800">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>കുട്ടിയുടെ ജനനത്തീയതി (Date of Birth):</span>
                   </label>
                   <input
-                    type="text"
-                    value={enteredDob}
-                    onChange={(e) => setEnteredDob(e.target.value)}
-                    placeholder="DD/MM/YYYY അല്ലെങ്കിൽ YYYY-MM-DD"
-                    className={`w-full p-2.5 rounded-xl text-xs outline-none border ${
-                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
-                    }`}
+                    type="date"
+                    value={toDobDateInputValue(enteredDob)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEnteredDob(val ? formatDobReadable(val) : "");
+                      setAuthError(null);
+                    }}
+                    className="w-full min-h-[46px] px-3.5 rounded-2xl text-sm outline-none border font-mono font-bold text-center cursor-pointer bg-slate-50 focus:bg-white border-slate-200 text-slate-900 focus:border-emerald-600 tabular-nums"
                   />
                 </div>
               )}
@@ -988,21 +1307,17 @@ export default function StudentResultPortal({
               {/* CASE: CAPTCHA CODE */}
               {settings?.requireCaptcha && (
                 <div>
-                  <label className={`block text-xs font-bold mb-1 ${isDark ? "text-slate-300" : "text-slate-800"}`}>
+                  <label className="block text-xs font-bold mb-1.5 text-slate-800">
                     ക്യാപ്‌ച കോഡ് ടൈപ്പ് ചെയ്യുക (Enter Captcha):
                   </label>
                   <div className="flex items-center gap-2">
-                    <div className={`px-4 py-2 rounded-xl font-mono font-black text-lg tracking-widest select-none border ${
-                      isDark ? "bg-slate-950 border-purple-500/50 text-purple-300" : "bg-slate-100 border-slate-300 text-emerald-800"
-                    }`}>
+                    <div className="min-h-[44px] px-4 flex items-center justify-center rounded-xl font-mono font-black text-lg tracking-widest select-none border bg-slate-100 border-slate-200 text-emerald-800 tabular-nums">
                       {captchaCode}
                     </div>
                     <button
                       type="button"
                       onClick={() => setCaptchaCode(getRandomCaptcha())}
-                      className={`p-2.5 rounded-xl transition cursor-pointer border ${
-                        isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700" : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300"
-                      }`}
+                      className="min-h-[44px] min-w-[44px] rounded-xl transition cursor-pointer border bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200 flex items-center justify-center shrink-0"
                       title="പുതിയ കോഡ് മാറ്റുക"
                     >
                       <RefreshCw className="w-4 h-4" />
@@ -1013,9 +1328,7 @@ export default function StudentResultPortal({
                       onChange={(e) => setEnteredCaptcha(e.target.value)}
                       placeholder="കോഡ്..."
                       maxLength={4}
-                      className={`flex-1 p-2.5 rounded-xl font-mono font-bold text-center text-sm outline-none border uppercase ${
-                        isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
-                      }`}
+                      className="flex-1 min-h-[44px] px-3 rounded-xl font-mono font-bold text-center text-sm outline-none border uppercase bg-white border-slate-200 text-slate-900 focus:border-emerald-600"
                     />
                   </div>
                 </div>
@@ -1031,10 +1344,10 @@ export default function StudentResultPortal({
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-extrabold rounded-2xl text-sm transition shadow-xs flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Unlock className="w-4 h-4" />
-                <span>റിസൾട്ട് പരിശോധിക്കുക (View Result)</span>
+                <span>റിസൾട്ട് പരിശോധിക്കുക</span>
               </button>
             </form>
           </div>
@@ -1043,8 +1356,8 @@ export default function StudentResultPortal({
         {/* STEP 4: RESULT DISPLAY AREA (ONLY IF SELECTED, UNLOCKED, AND FETCHED) */}
         {activeStudent && isStudentUnlocked && displayedStudentId === activeStudent.studentId && !isResultLoading ? (
           <div className="space-y-4">
-            {/* ACTION BAR: SEARCH ANOTHER STUDENT & TOP CONTROLS */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-3">
+            {/* ACTION BAR: SEARCH ANOTHER STUDENT */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1053,21 +1366,23 @@ export default function StudentResultPortal({
                   setAuthenticatedStudentId(null);
                   setAuthError(null);
                 }}
-                className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-extrabold transition flex items-center gap-2 border border-slate-300 shadow-xs cursor-pointer"
+                className="min-h-[44px] px-4 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 rounded-2xl text-xs font-extrabold transition flex items-center gap-2 border border-slate-200 shadow-2xs cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 text-emerald-600" />
-                <span>← മറ്റൊരു കുട്ടിയുടെ ഫലം തിരയുക (Search Another Student)</span>
+                <span>മറ്റൊരു കുട്ടിയുടെ ഫലം തിരയുക</span>
               </button>
-
-              <button
-                type="button"
-                onClick={handlePrintResult}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-sm ml-auto"
-              >
-                <Printer className="w-4 h-4" />
-                <span>പ്രിന്റ് / സേവ് ചെയ്യുക</span>
-              </button>
+              {activeStudent.status !== "withheld" && (
+                <button
+                  type="button"
+                  onClick={handlePrintResult}
+                  className="sm:hidden min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>പ്രിന്റ് ചെയ്യുക</span>
+                </button>
+              )}
             </div>
+
 
             {/* CASE A: RESULT WITHHELD BY MADRASA */}
             {activeStudent.status === "withheld" ? (
@@ -1106,9 +1421,9 @@ export default function StudentResultPortal({
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                   <a
                     href={`tel:${officePhone}`}
-                    className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 shadow-sm"
+                    className="min-h-[44px] px-5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 shadow-sm whitespace-nowrap"
                   >
-                    <PhoneCall className="w-4 h-4 text-emerald-400" />
+                    <PhoneCall className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>ഓഫീസിലേക്ക് വിളിക്കുക ({officePhone})</span>
                   </a>
 
@@ -1116,9 +1431,9 @@ export default function StudentResultPortal({
                     href={whatsappOfficeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-sm flex items-center gap-2"
+                    className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-sm flex items-center gap-2 whitespace-nowrap"
                   >
-                    <MessageCircle className="w-4 h-4" />
+                    <MessageCircle className="w-4 h-4 shrink-0" />
                     <span>വാട്സ്ആപ്പിൽ മെസ്സേജ് അയക്കുക</span>
                   </a>
                 </div>
@@ -1127,8 +1442,8 @@ export default function StudentResultPortal({
               /* CASE B: RESULT PUBLISHED (MARKSHEET) */
               <div id="real-print-content" className="printable-paper-sheet bg-white text-slate-900 border border-slate-200 rounded-3xl p-6 sm:p-10 shadow-xl space-y-6 print:m-0 print:p-4 print:border-none print:shadow-none">
                 
-                {/* MARKSHEET OFFICIAL HEADER */}
-                <div className="text-center border-b-2 border-emerald-600 pb-4 space-y-1">
+                {/* DIGITAL REPORT CARD HERO */}
+                <div className="bg-emerald-50 border border-emerald-100 p-6 rounded-3xl text-center space-y-1 relative">
                   <div className="text-[11px] font-extrabold text-emerald-700 uppercase tracking-wider">
                     {resultData.examTitle || "പരീക്ഷാ ഫല രേഖ (MARKSHEET)"}
                   </div>
@@ -1145,7 +1460,7 @@ export default function StudentResultPortal({
                 {/* STUDENT EVALUATION CALCULATION */}
                 {(() => {
                   const displayMode = settings?.displayMode || "marks_and_grades";
-                  const overallEval = calculateStudentOverallResult(activeStudent.subjectMarks || {}, settings, activeStudent.maxMarks);
+                  const overallEval = calculateStudentOverallResult(activeStudent.subjectMarks || {}, settings, activeStudent.maxMarks, activeStudent.absentSubjects, activeStudent.classLevel, resultData?.term);
                   
                   // Handle direct pass/fail or direct grade overrides if present
                   let isPassed = overallEval.overallResult === "passed";
@@ -1165,31 +1480,6 @@ export default function StudentResultPortal({
 
                   return (
                     <>
-                      {/* CELEBRATION CONGRATULATIONS BANNER FOR PASSED STUDENTS */}
-                      {isPassed && (
-                        <div className="no-print p-4 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 text-white rounded-2xl shadow-lg flex flex-wrap items-center justify-between gap-3 animate-in slide-in-from-top-3">
-                          <div className="flex items-center gap-3">
-                            <span className="text-3xl animate-bounce">🎉</span>
-                            <div>
-                              <h4 className="text-sm sm:text-base font-black tracking-wide">
-                                അഭിനന്ദനങ്ങൾ! പരീക്ഷയിൽ ഉന്നത വിജയം നേടിയിരിക്കുന്നു!
-                              </h4>
-                              <p className="text-xs text-emerald-100 font-medium">
-                                {activeStudent.name} • {activeStudent.classLevel}
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={triggerCelebration}
-                            className="px-3.5 py-1.5 bg-white/20 hover:bg-white/30 text-white border border-white/40 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer shadow-xs ml-auto"
-                            title="വീണ്ടും ആഘോഷിക്കൂ"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-amber-200" />
-                            <span>വീണ്ടും ആഘോഷിക്കൂ! 🎊</span>
-                          </button>
-                        </div>
-                      )}
                       {/* STUDENT PROFILE STRIP */}
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 p-4 rounded-2xl text-xs">
                         <div>
@@ -1208,15 +1498,15 @@ export default function StudentResultPortal({
                         </div>
 
                         <div>
-                          <span className="text-slate-500 block text-[10px]">പരീക്ഷാ ഫലം (Result):</span>
+                          <span className="text-slate-500 block text-[11px]">പരീക്ഷാ ഫലം (Result):</span>
                           {isPassed ? (
-                            <span className="inline-flex items-center gap-1 font-extrabold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2.5 py-1 rounded-full text-xs">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-800 text-sm">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                               <span>വിജയിച്ചു (PASSED)</span>
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 font-extrabold text-rose-800 bg-rose-100 border border-rose-300 px-2.5 py-1 rounded-full text-xs">
-                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-rose-800 text-sm">
+                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                               <span>തോറ്റു (FAILED)</span>
                             </span>
                           )}
@@ -1251,30 +1541,27 @@ export default function StudentResultPortal({
 
                       {/* SUBJECT-WISE MARKS TABLE OR CLEAN OVERALL PASS/FAIL CARD */}
                       {showSubjectTable ? (
-                        <div className="overflow-x-auto border border-slate-200 rounded-2xl">
-                          <table className="w-full text-left border-collapse text-xs">
+                        <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                          <table className="w-full text-left border-collapse text-xs sm:text-sm">
                             <thead>
                               <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                                <th className="p-3 w-12 text-center">#</th>
-                                <th className="p-3">വിഷയം (Subject)</th>
-                                
-                                {/* CONDITIONAL COLUMNS BASED ON DISPLAY MODE */}
-                                {displayMode === "marks_and_grades" && (
-                                  <>
-                                    <th className="p-3 text-center w-24">പരമാവധി</th>
-                                    <th className="p-3 text-center w-24">പാസ്സ്</th>
-                                    <th className="p-3 text-center w-28">നേടിയ മാർക്ക്</th>
-                                  </>
-                                )}
-
-                                {displayMode === "grades_only" && (
-                                  <th className="p-3 text-center w-32">ഗ്രേഡ് (Grade)</th>
-                                )}
-
-                                <th className="p-3 text-center w-28">ഫലം (Status)</th>
+                                <th className="py-2.5 px-1.5 sm:px-3 w-8 sm:w-12 text-center">#</th>
+                                <th className="py-2.5 px-2 sm:px-3">വിഷയം</th>
 
                                 {displayMode === "marks_and_grades" && (
-                                  <th className="p-3 text-center w-28">ഗ്രേഡ്</th>
+                                  <th className="py-2.5 px-2 sm:px-3 w-24 sm:w-32 text-center whitespace-nowrap">
+                                    ലഭിച്ച മാർക്ക്
+                                  </th>
+                                )}
+
+                                {displayMode === "pass_fail_only" ? (
+                                  <th className="py-2.5 px-2 sm:px-3 w-24 sm:w-32 text-center whitespace-nowrap">
+                                    ഫലം
+                                  </th>
+                                ) : (
+                                  <th className="py-2.5 px-1.5 sm:px-3 w-14 sm:w-24 text-center whitespace-nowrap">
+                                    ഗ്രേഡ്
+                                  </th>
                                 )}
                               </tr>
                             </thead>
@@ -1283,60 +1570,75 @@ export default function StudentResultPortal({
                                 const mark = activeStudent.subjectMarks[sub];
                                 const directGrade = activeStudent.subjectGrades?.[sub];
                                 const directPass = activeStudent.subjectPassStatus?.[sub];
-                                const scoreEval = evaluateSubjectScore(mark, sub, settings, activeStudent.maxMarks);
-                                const displayMark = scoreEval.isAbsent ? "Absent" : mark;
-                                
+                                const isExplicitAbsent = Boolean(activeStudent.absentSubjects?.includes(sub));
+                                const scoreEval = evaluateSubjectScore(mark, sub, settings, activeStudent.maxMarks, isExplicitAbsent, activeStudent.classLevel, resultData?.term);
+                                const isAbsent = scoreEval.isAbsent;
+
                                 const subjectPassed = directPass ? directPass === "pass" : (directGrade ? directGrade !== "F" : scoreEval.isPassed);
 
+                                const resolved = resolveSubjectAssessment(sub, activeStudent.classLevel || "", resultData?.term, settings);
+                                const compValues = resolved.components.map((comp, cIdx) => ({
+                                  comp,
+                                  val: getStudentComponentMarkValue(activeStudent, sub, comp, cIdx),
+                                }));
+                                const hasAnyCompVal = compValues.some((cv) => typeof cv.val === "number");
+                                const showBreakdown =
+                                  settings?.showSubMarksInReport !== false &&
+                                  !isAbsent &&
+                                  resolved.hasSplit &&
+                                  hasAnyCompVal;
+
                                 return (
-                                  <tr key={sub} className={`hover:bg-slate-50/80 ${!subjectPassed ? "bg-rose-50/40" : ""}`}>
-                                    <td className="p-3 text-center text-slate-500 font-mono">{idx + 1}</td>
-                                    <td className="p-3 font-bold text-slate-900">
-                                      <div className="flex items-center gap-2">
-                                        <span>{sub}</span>
-                                        {scoreEval.passMark === 20 && displayMode === "marks_and_grades" && (
-                                          <span className="text-[9px] bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded font-bold font-mono">
-                                            പാസ്സ്: 20
-                                          </span>
-                                        )}
-                                      </div>
+                                  <tr key={sub} className={`hover:bg-slate-50/80 ${isAbsent ? (settings?.absentFail !== false ? "bg-rose-50/50" : "bg-amber-50/50") : !subjectPassed ? "bg-rose-50/40" : ""}`}>
+                                    <td className="py-2.5 px-1.5 sm:px-3 text-center text-slate-500 font-mono tabular-nums">{idx + 1}</td>
+                                    <td className="py-2.5 px-2 sm:px-3 font-bold text-slate-900 break-words">
+                                      {sub}
                                     </td>
 
-                                    {/* FULL MARKS COLUMNS */}
+                                    {/* MARKS CELL (49/50 FORMAT) */}
                                     {displayMode === "marks_and_grades" && (
-                                      <>
-                                        <td className="p-3 text-center font-mono text-slate-600">{scoreEval.maxMark}</td>
-                                        <td className="p-3 text-center font-mono text-slate-600">{scoreEval.passMark}</td>
-                                        <td className="p-3 text-center font-mono font-extrabold text-slate-900 text-sm">
-                                          {displayMark}
-                                        </td>
-                                      </>
-                                    )}
-
-                                    {/* GRADES ONLY COLUMN */}
-                                    {displayMode === "grades_only" && (
-                                      <td className="p-3 text-center font-bold text-slate-800 text-xs">
-                                        {directGrade || scoreEval.grade}
+                                      <td className="py-2.5 px-2 sm:px-3 text-center font-mono font-extrabold text-slate-900 text-xs sm:text-sm tabular-nums whitespace-nowrap">
+                                        {isAbsent ? (
+                                          <span className={`px-2 py-0.5 rounded text-[11px] font-black tracking-wider ${
+                                            settings?.absentFail !== false ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-900"
+                                          }`}>
+                                            ABS
+                                          </span>
+                                        ) : (
+                                          <div>
+                                            <div>
+                                              {mark ?? "-"}
+                                              <span className="text-slate-400 font-semibold text-[11px] sm:text-xs">/{scoreEval.maxMark}</span>
+                                            </div>
+                                            {showBreakdown && (
+                                              <div className="text-[10px] font-medium text-slate-500 mt-0.5 tabular-nums leading-tight whitespace-normal">
+                                                {compValues
+                                                  .map((cv) => `${cv.comp.labelMl}: ${cv.val ?? 0}`)
+                                                  .join(" + ")}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
                                       </td>
                                     )}
 
-                                    {/* STATUS COLUMN (PASS / FAIL) */}
-                                    <td className="p-3 text-center">
-                                      {subjectPassed ? (
-                                        <span className="inline-flex items-center gap-1 font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded text-[11px]">
-                                          <CheckCircle2 className="w-3 h-3" />
-                                          <span>വിജയിച്ചു (PASS)</span>
-                                        </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 font-bold text-rose-800 bg-rose-100 px-2 py-0.5 rounded text-[11px]">
-                                          <AlertTriangle className="w-3 h-3" />
-                                          <span>തോറ്റു (FAIL)</span>
-                                        </span>
-                                      )}
-                                    </td>
-
-                                    {displayMode === "marks_and_grades" && (
-                                      <td className="p-3 text-center font-bold text-emerald-800">
+                                    {/* GRADE OR PASS/FAIL ONLY CELL */}
+                                    {displayMode === "pass_fail_only" ? (
+                                      <td className="py-2.5 px-2 sm:px-3 text-center font-bold whitespace-nowrap">
+                                        {isAbsent ? (
+                                          <span className={settings?.absentFail !== false ? "text-rose-700" : "text-amber-700"}>
+                                            ഹാജരായില്ല
+                                          </span>
+                                        ) : subjectPassed ? (
+                                          <span className="text-emerald-700">വിജയിച്ചു</span>
+                                        ) : (
+                                          <span className="text-rose-700">തോറ്റു</span>
+                                        )}
+                                      </td>
+                                    ) : (
+                                      <td className={`py-2.5 px-1.5 sm:px-3 text-center font-extrabold text-xs sm:text-sm whitespace-nowrap ${
+                                        !subjectPassed || isAbsent ? "text-rose-700" : "text-emerald-800"
+                                      }`}>
                                         {directGrade || scoreEval.grade}
                                       </td>
                                     )}
@@ -1346,37 +1648,42 @@ export default function StudentResultPortal({
                             </tbody>
                             <tfoot>
                               <tr className="bg-slate-50 font-black border-t-2 border-slate-300 text-slate-900">
-                                <td colSpan={2} className="p-3 text-right">ആകെ ഫലം (OVERALL RESULT):</td>
-                                
-                                {displayMode === "marks_and_grades" && (
-                                  <>
-                                    <td className="p-3 text-center font-mono text-slate-600">
-                                      {showTotalMarks ? overallEval.maxTotalMarks : "-"}
-                                    </td>
-                                    <td className="p-3 text-center font-mono text-slate-500">-</td>
-                                    <td className="p-3 text-center font-mono text-emerald-800 text-sm">
-                                      {showTotalMarks ? overallEval.totalMarks : "-"}
-                                    </td>
-                                  </>
-                                )}
-
-                                {displayMode === "grades_only" && (
-                                  <td className="p-3 text-center font-bold text-emerald-800 text-xs">
-                                    {activeStudent.grade || overallEval.grade}
-                                  </td>
-                                )}
-
-                                <td className="p-3 text-center">
-                                  {isPassed ? (
-                                    <span className="font-extrabold text-emerald-800">വിജയിച്ചു</span>
-                                  ) : (
-                                    <span className="font-extrabold text-rose-800">തോറ്റു</span>
-                                  )}
+                                <td colSpan={2} className="py-2.5 px-2 sm:px-3 text-right">
+                                  ആകെ ഫലം:
                                 </td>
 
                                 {displayMode === "marks_and_grades" && (
-                                  <td className="p-3 text-center text-emerald-800 text-xs">
-                                    {activeStudent.grade || overallEval.grade}
+                                  <td className="py-2.5 px-2 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap">
+                                    {showTotalMarks ? (
+                                      <span className="text-emerald-800 text-xs sm:text-sm">
+                                        {overallEval.totalMarks}
+                                        <span className="text-slate-400 font-semibold text-[11px] sm:text-xs">/{overallEval.maxTotalMarks}</span>
+                                      </span>
+                                    ) : "-"}
+                                    <div className={`text-[10px] font-extrabold mt-0.5 ${isPassed ? "text-emerald-700" : "text-rose-700"}`}>
+                                      {isPassed ? "വിജയിച്ചു" : "തോറ്റു"}
+                                    </div>
+                                  </td>
+                                )}
+
+                                {displayMode === "pass_fail_only" ? (
+                                  <td className="py-2.5 px-2 sm:px-3 text-center whitespace-nowrap">
+                                    {isPassed ? (
+                                      <span className="font-extrabold text-emerald-800">വിജയിച്ചു</span>
+                                    ) : (
+                                      <span className="font-extrabold text-rose-800">തോറ്റു</span>
+                                    )}
+                                  </td>
+                                ) : (
+                                  <td className={`py-2.5 px-1.5 sm:px-3 text-center text-xs sm:text-sm whitespace-nowrap ${
+                                    isPassed ? "text-emerald-800" : "text-rose-700"
+                                  }`}>
+                                    <div>{activeStudent.grade || overallEval.grade}</div>
+                                    {displayMode === "grades_only" && (
+                                      <div className={`text-[10px] font-extrabold mt-0.5 ${isPassed ? "text-emerald-700" : "text-rose-700"}`}>
+                                        {isPassed ? "വിജയിച്ചു" : "തോറ്റു"}
+                                      </div>
+                                    )}
                                   </td>
                                 )}
                               </tr>
@@ -1425,8 +1732,8 @@ export default function StudentResultPortal({
                         </div>
                       )}
 
-                      {/* OVERALL PERFORMANCE SUMMARY BOXES (WHEN SUBJECT TABLE IS SHOWN) */}
-                      {showSubjectTable && (
+                      {/* OVERALL PERFORMANCE SUMMARY BOXES (WHEN SUBJECT TABLE IS SHOWN AND NOT PASS_FAIL_ONLY) */}
+                      {showSubjectTable && displayMode !== "pass_fail_only" && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           {showPercentage && displayMode === "marks_and_grades" && (
                             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-center">
@@ -1453,24 +1760,26 @@ export default function StudentResultPortal({
                         </div>
                       )}
 
-                      {/* GRADE SYSTEM REFERENCE (ബോർഡ് ഗ്രേഡ് സൂചിക) */}
-                      <div className="pt-2">
-                        <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-[10px] text-slate-600 space-y-1.5">
-                          <div className="font-bold text-slate-800 flex items-center justify-between">
-                            <span>ഗ്രേഡ് മാനദണ്ഡം (Grading Scale):</span>
-                            <span className="font-semibold text-[9px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                              D+ ഉം അതിനു മുകളിലും വിജയം
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-700">
-                            {(settings?.gradeRules || OFFICIAL_BOARD_GRADE_RULES).map(gr => (
-                              <span key={gr.id} className="inline-flex items-center gap-1 font-mono">
-                                <strong className={`font-black ${gr.isPass ? "text-slate-900" : "text-rose-600"}`}>{gr.grade}</strong>: {gr.minMark}-{gr.maxMark} ({gr.minPercentage}%)
+                      {/* GRADE SYSTEM REFERENCE (ബോർഡ് ഗ്രേഡ് സൂചിക - OMITTED ENTIRELY IF PASS_FAIL_ONLY) */}
+                      {displayMode !== "pass_fail_only" && (
+                        <div className="pt-2">
+                          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] text-slate-600 space-y-1.5">
+                            <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                              <span>ഗ്രേഡ് മാനദണ്ഡം (Grading Scale):</span>
+                              <span className="font-bold text-[11px] text-emerald-800">
+                                D+ ഉം അതിനു മുകളിലും വിജയം
                               </span>
-                            ))}
+                            </div>
+                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-700 tabular-nums">
+                              {(settings?.gradeRules || OFFICIAL_BOARD_GRADE_RULES).map(gr => (
+                                <span key={gr.id} className="inline-flex items-center gap-1 font-mono">
+                                  <strong className={`font-black ${gr.isPass ? "text-slate-900" : "text-rose-700"}`}>{gr.grade}</strong>: {gr.minMark}-{gr.maxMark} ({gr.minPercentage}%)
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
                     </>
                   );
                 })()}
@@ -1491,22 +1800,60 @@ export default function StudentResultPortal({
               </div>
             )}
           </div>
-        ) : (
-          <div className={`p-10 rounded-3xl text-center space-y-2 border transition-colors ${
-            isDark ? "bg-slate-900/40 border-slate-800 text-slate-500" : "bg-white border-slate-200 text-slate-500 shadow-sm"
-          }`}>
-            <Search className="w-8 h-8 text-slate-400 mx-auto" />
-            <p className={`text-sm font-bold ${isDark ? "text-slate-400" : "text-slate-800"}`}>
-              റിസൾട്ട് കാണാൻ മുകളിൽ നിന്ന് ക്ലാസ്സും കുട്ടിയുടെ പേരും തിരഞ്ഞെടുക്കുക.
-            </p>
-            <p className="text-xs text-slate-500">
-              ഡ്രോപ്പ്ഡൗൺ ലിസ്റ്റിൽ നിന്ന് കുട്ടി തിരഞ്ഞെടുക്കുമ്പോൾ ഔദ്യോഗിക പരീക്ഷാ ഫലം ഇവിടെ കാണാം.
-            </p>
+        ) : null}
+
+
+
+        {/* LICENSE / VIP PLAN ACTIVATION MODAL */}
+        <LicenseActivationModal
+          isOpen={isUpgradeModalOpen}
+          onClose={() => setIsUpgradeModalOpen(false)}
+          madrasaName={resultData.madrasaName}
+          madrasaId={resultData.madrasaId || madrasaId}
+          adminWhatsApp={officePhone}
+          onActivated={() => setIsUpgradeModalOpen(false)}
+        />
+
+        {/* COMPLIANCE FOOTER & PRIVACY POLICY (GOOGLE ADSENSE REQUIREMENT) */}
+        <div className="no-print pt-6 pb-2 text-center text-xs text-slate-500 space-y-2 border-t border-slate-200 mt-6">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-medium text-slate-600">
+            <button
+              type="button"
+              onClick={() => setPrivacyModalTab("privacy")}
+              className="min-h-[44px] px-2 hover:text-emerald-700 transition cursor-pointer hover:underline inline-flex items-center"
+            >
+              സ്വകാര്യതാ നയം (Privacy Policy)
+            </button>
+            <span aria-hidden="true">•</span>
+            <button
+              type="button"
+              onClick={() => setPrivacyModalTab("adsense")}
+              className="min-h-[44px] px-2 hover:text-emerald-700 transition cursor-pointer hover:underline inline-flex items-center"
+            >
+              Google AdSense & Cookies
+            </button>
+            <span aria-hidden="true">•</span>
+            <button
+              type="button"
+              onClick={() => setPrivacyModalTab("terms")}
+              className="min-h-[44px] px-2 hover:text-emerald-700 transition cursor-pointer hover:underline inline-flex items-center"
+            >
+              ഉപയോഗ നിബന്ധനകൾ (Terms)
+            </button>
           </div>
-        )}
+          <p className="text-[11px] text-slate-500">
+            © 2026 {resultData.madrasaName || "Madrasa Portal"}. Educational & Non-Profit Services.
+          </p>
+        </div>
+
+        {/* PRIVACY & COMPLIANCE MODAL */}
+        <PrivacyPolicyModal
+          isOpen={Boolean(privacyModalTab)}
+          defaultTab={privacyModalTab || "privacy"}
+          onClose={() => setPrivacyModalTab(null)}
+        />
 
       </div>
-
     </div>
   );
 }

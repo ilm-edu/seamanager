@@ -24,14 +24,13 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
       const user = auth.currentUser;
       if (!user) throw new Error('Not authenticated');
 
-      // Collections to clean: institutions, users (maybe not users), system_settings (maybe not), print_orders, suggestions, madrasa_results, madrasa_tarbiyah
+      // Collections to clean: suggestions, madrasa_results, tarbiyah_cycles
       // Timetables are excluded.
       // Institution specific data is in /institutions/{user.uid}/data/examMaster
       
       const collectionsToClean = [
         'madrasa_results',
-        'madrasa_tarbiyah',
-        'print_orders',
+        'tarbiyah_cycles',
         'suggestions'
       ];
 
@@ -39,8 +38,8 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
 
       for (const colName of collectionsToClean) {
         const querySnapshot = await getDocs(collection(db, colName));
-        querySnapshot.forEach((doc) => {
-          batch.delete(doc.ref);
+        querySnapshot.forEach((docSnap) => {
+          batch.delete(docSnap.ref);
         });
       }
       
@@ -49,6 +48,33 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
       batch.delete(examMasterRef);
 
       await batch.commit();
+
+      // Also purge stale Tarbiyah cache keys from browser storage
+      try {
+        const localKeysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (
+            k &&
+            (k.startsWith('madrasa_tarbiyah_') ||
+              k.startsWith('tarbiyah_cycles_list_') ||
+              k.startsWith('tarbiyah_active_num_'))
+          ) {
+            localKeysToRemove.push(k);
+          }
+        }
+        localKeysToRemove.forEach((k) => localStorage.removeItem(k));
+
+        const sessionKeysToRemove: string[] = [];
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith('tarbiyah_fp_')) {
+            sessionKeysToRemove.push(k);
+          }
+        }
+        sessionKeysToRemove.forEach((k) => sessionStorage.removeItem(k));
+      } catch {}
+
       setFeedback('Cleanup completed successfully!');
       setTimeout(onClose, 2000);
     } catch (e: any) {

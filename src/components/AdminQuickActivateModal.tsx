@@ -13,6 +13,7 @@ import {
   AlertTriangle
 } from "lucide-react";
 import { MadrasaLicense } from "../types";
+import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
 
 interface AdminQuickActivateModalProps {
   isOpen: boolean;
@@ -39,7 +40,7 @@ export const AdminQuickActivateModal: React.FC<AdminQuickActivateModalProps> = (
   const [inputName, setInputName] = useState<string>(madrasaName || "");
   const [inputRegNo, setInputRegNo] = useState<string>(madrasaRegNo || "");
   const [durationMonths, setDurationMonths] = useState<number>(12);
-  const [amountPaid, setAmountPaid] = useState<number>(149);
+  const [amountPaid, setAmountPaid] = useState<number>(399);
   const [notes, setNotes] = useState<string>("WhatsApp payment screenshot verified");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [activatedLicense, setActivatedLicense] = useState<MadrasaLicense | null>(null);
@@ -66,11 +67,12 @@ export const AdminQuickActivateModal: React.FC<AdminQuickActivateModalProps> = (
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
+      const authHeaders = await getSuperAdminAuthHeaders(true);
       const res = await fetch("/api/licenses/activate", {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "X-Admin-Email": approverEmail
+        headers: {
+          ...authHeaders,
+          "X-Admin-Email": approverEmail || authHeaders["x-admin-email"] || ""
         },
         body: JSON.stringify({
           key: targetKey,

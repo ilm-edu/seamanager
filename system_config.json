@@ -1,0 +1,62 @@
+{
+  "appName": "Seat manager ai studio",
+  "adminWhatsApp": "9633465267",
+  "adminPhone": "9633465267",
+  "gpayUpiId": "9633465267@okbizaxis",
+  "payeeName": "Seat manager ai studio",
+  "showPricingInUI": false,
+  "customPricingNoticeMl": "വിലവിവരങ്ങൾക്കും നേരിട്ടുള്ള പ്രിന്റിംഗ് ഓർഡറുകൾക്കും WhatsApp വഴി ബന്ധപ്പെടുക.",
+  "customPricingNoticeEn": "Contact directly on WhatsApp for printing rates, custom packages & confirmation.",
+  "supportHours": "24x7 WhatsApp Support & Instant Help",
+  "freeDeliveryNoteMl": "കേരളത്തിലെവിടെയും സ്പീഡ് പോസ്റ്റ് / കൊറിയർ ഡെലിവറി ലഭ്യമാണ്.",
+  "superAdmins": [
+    {
+      "isRoot": true,
+      "email": "edavachalniyas@gmail.com",
+      "name": "Niyas Edavachal (Root SuperAdmin)",
+      "addedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "accountsUsers": [
+    {
+      "name": "Central Accounts Team",
+      "addedBy": "edavachalniyas@gmail.com",
+      "email": "accounts@madrasaseating.com",
+      "addedAt": "2026-01-01T00:00:00.000Z",
+      "phone": "9633465267"
+    }
+  ],
+  "appModulesStatus": {
+    "seating": {
+      "nameMl": "എക്സാം സീറ്റിംഗ് & ഹാൾടിക്കറ്റ്",
+      "showToPublic": true,
+      "statusNoticeEn": "Fully live and active.",
+      "badgeTextMl": "സജീവം • Live",
+      "status": "active",
+      "statusNoticeMl": "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+      "id": "seating",
+      "nameEn": "Exam Seating & Hall Tickets"
+    },
+    "result": {
+      "statusNoticeEn": "Fully live and active.",
+      "nameEn": "Exam Result Management",
+      "id": "result",
+      "status": "active",
+      "nameMl": "പരീക്ഷാ ഫല മാനേജ്മെന്റ്",
+      "showToPublic": true,
+      "statusNoticeMl": "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+      "badgeTextMl": "സജീവം • Live"
+    },
+    "tarbiyah": {
+      "showToPublic": true,
+      "nameEn": "Tarbiyah & Continuous Evaluation",
+      "badgeTextMl": "സജീവം • Live",
+      "statusNoticeMl": "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+      "status": "active",
+      "id": "tarbiyah",
+      "statusNoticeEn": "Fully live and active.",
+      "nameMl": "തർബിയ്യത്ത് & നിരന്തര മൂല്യനിർണ്ണയം"
+    }
+  },
+  "updatedAt": "2026-11-16T17:37:35.000Z"
+}

@@ -23,7 +23,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
   const [lang, setLang] = useState<Language>(() => {
     if (initialLang) return initialLang;
     const saved = localStorage.getItem("madrasa_app_lang") as Language;
-    return saved === "ml" ? "ml" : "en";
+    return saved === "en" ? "en" : "ml";
   });
 
   // Madrasa Meta State
@@ -51,6 +51,11 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedRegNo, setSubmittedRegNo] = useState("");
+  const [portalToast, setPortalToast] = useState<{ text: string; type: "success" | "error" } | null>(null);
+  const showPortalToast = (text: string, type: "success" | "error" = "success") => {
+    setPortalToast({ text, type });
+    setTimeout(() => setPortalToast(curr => (curr?.text === text ? null : curr)), 4000);
+  };
 
   const handleAddRow = () => {
     const nextAdm = students.length > 0 
@@ -123,13 +128,13 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
         setStudents([...students, ...parsed]);
         setBulkText("");
         setShowBulkPasteArea(false);
-        alert(lang === "ml" 
+        showPortalToast(lang === "ml" 
           ? `${parsed.length} വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ ചേർത്തു!` 
-          : `Successfully extracted and added ${parsed.length} student records!`);
+          : `Successfully extracted and added ${parsed.length} student records!`, "success");
       } else {
-        alert(lang === "ml" 
+        showPortalToast(lang === "ml" 
           ? "വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ കണ്ടെത്താനായില്ല. ഓരോ വരിയിലും ഒരു വിദ്യാർത്ഥിയുടെ പേര് നൽകുക." 
-          : "Could not extract student records. Make sure each student is on a new line.");
+          : "Could not extract student records. Make sure each student is on a new line.", "error");
       }
       setIsParsingBulk(false);
     }, 400);
@@ -159,13 +164,13 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
           { admissionNumber: "EX-302", name: "Shahina Banu (From Excel)", gender: "Female", classLevel: "Class 6", division: "A" },
           { admissionNumber: "EX-303", name: "Muhammed Anas (From Excel)", gender: "Male", classLevel: "Class 7", division: "A" }
         ]);
-        alert(lang === "ml" 
+        showPortalToast(lang === "ml" 
           ? `എക്സെൽ ഫയൽ "${file.name}" ലിങ്ക് ചെയ്തു! വിവരങ്ങൾ ചേർത്തു.` 
-          : `Linked Excel template "${file.name}"! 3 students extracted automatically.`);
+          : `Linked Excel template "${file.name}"! 3 students extracted automatically.`, "success");
       } else {
-        alert(lang === "ml" 
+        showPortalToast(lang === "ml" 
           ? "സാധുവായ ഒരു എക്സെൽ (.xlsx, .xls) അല്ലെങ്കിൽ CSV ഫയൽ തിരഞ്ഞെടുക്കുക." 
-          : "Please drop a valid Excel (.xlsx, .xls) or CSV file.");
+          : "Please drop a valid Excel (.xlsx, .xls) or CSV file.", "error");
       }
     }
   };
@@ -179,7 +184,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
         { admissionNumber: "EX-501", name: "Rashid Ali (From File)", gender: "Male", classLevel: "Class 5", division: "A" },
         { admissionNumber: "EX-502", name: "Nisha Fathima (From File)", gender: "Female", classLevel: "Class 6", division: "B" }
       ]);
-      alert(lang === "ml" ? `ഫയൽ "${file.name}" ചേർത്തു!` : `Linked File "${file.name}".`);
+      showPortalToast(lang === "ml" ? `ഫയൽ "${file.name}" ചേർത്തു!` : `Linked File "${file.name}".`, "success");
     }
   };
 
@@ -187,16 +192,16 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !regNo.trim() || !place.trim() || !phone.trim()) {
-      alert(lang === "ml" 
+      showPortalToast(lang === "ml" 
         ? "ദയവായി മദ്റസയുടെ പേര്, രജിസ്ട്രേഷൻ നമ്പർ, സ്ഥലം, ഫോൺ നമ്പർ എന്നിവ പൂർണ്ണമായി നൽകുക!" 
-        : "Please fill in all Madrasa details (Name, Registration Number, Place, Phone) first!");
+        : "Please fill in all Madrasa details (Name, Registration Number, Place, Phone) first!", "error");
       return;
     }
 
     if (students.some(s => !s.name.trim() || !s.admissionNumber.trim())) {
-      alert(lang === "ml" 
+      showPortalToast(lang === "ml" 
         ? "എല്ലാ വിദ്യാർത്ഥികൾക്കും പേരും റോൾ നമ്പറും നൽകിയിട്ടുണ്ടെന്ന് ഉറപ്പുവരുത്തുക!" 
-        : "Please ensure all student rows have a Name and Roll Number!");
+        : "Please ensure all student rows have a Name and Roll Number!", "error");
       return;
     }
 
@@ -229,7 +234,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
         throw new Error(data.error || "Server registration failed");
       }
     } catch (err: any) {
-      alert(lang === "ml" ? "രജിസ്ട്രേഷൻ പിശക്: " + err.message : "Registration Error: " + err.message);
+      showPortalToast(lang === "ml" ? "രജിസ്ട്രേഷൻ പിശക്: " + err.message : "Registration Error: " + err.message, "error");
     } finally {
       setIsSubmitting(false);
     }
@@ -239,8 +244,8 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 select-none font-sans">
         <div className="bg-white p-8 md:p-12 rounded-3xl border border-slate-200 shadow-2xl max-w-xl w-full text-center space-y-6">
-          <div className="w-20 h-20 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-sm animate-bounce">
-            <CheckCircle2 className="w-12 h-12" />
+          <div className="w-16 h-16 bg-emerald-50 border border-emerald-200 text-emerald-600 rounded-2xl flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-9 h-9" />
           </div>
           
           <div className="space-y-2">
@@ -254,14 +259,14 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
             </p>
           </div>
 
-          <div className="p-4 bg-slate-50 rounded-2xl text-left border border-slate-100 text-3xs text-slate-600 space-y-2.5">
-            <div className="font-bold uppercase tracking-wider text-slate-400 text-[9px]">
+          <div className="p-4 bg-slate-50 rounded-2xl text-left border border-slate-200 text-xs text-slate-700 space-y-2.5">
+            <div className="font-bold uppercase tracking-wider text-slate-500 text-[11px]">
               {lang === "ml" ? "രസീത് വിവരങ്ങൾ" : "Receipt Details"}
             </div>
             <div>• <strong>{lang === "ml" ? "മദ്റസ പേര്:" : "Madrasa Name:"}</strong> {name}</div>
             <div>• <strong>{lang === "ml" ? "സ്ഥലം:" : "Location:"}</strong> {place}</div>
             <div>• <strong>{lang === "ml" ? "ഫോൺ നമ്പർ:" : "Contact:"}</strong> {phone}</div>
-            <div>• <strong>{lang === "ml" ? "ആകെ വിദ്യാർത്ഥികൾ:" : "Total Students Listed:"}</strong> {students.length}</div>
+            <div>• <strong>{lang === "ml" ? "ആകെ വിദ്യാർത്ഥികൾ:" : "Total Students Listed:"}</strong> <span className="tabular-nums">{students.length}</span></div>
             <div>• <strong>{lang === "ml" ? "സ്റ്റാറ്റസ്:" : "Verification Status:"}</strong> {lang === "ml" ? "സീറ്റിംഗ് ക്രമീകരണത്തിനായി കാത്തിരിക്കുന്നു" : "Pending Central Seat Assignment"}</div>
           </div>
 
@@ -278,14 +283,14 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                 setExcelFile(null);
                 setIsSubmitted(false);
               }}
-              className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition shadow-md cursor-pointer"
+              className="flex-1 min-h-[44px] py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition shadow-md cursor-pointer"
             >
               {lang === "ml" ? "മറ്റൊരു മദ്റസ സമർപ്പിക്കുക" : "Submit Another Madrasa"}
             </button>
             {onBackToAdmin && (
               <button
                 onClick={onBackToAdmin}
-                className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs transition shadow-md cursor-pointer"
+                className="flex-1 min-h-[44px] py-3 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs transition shadow-md cursor-pointer"
               >
                 {lang === "ml" ? "അഡ്മിൻ കൺസോളിലേക്ക് മടങ്ങുക" : "Go Back to Admin Console"}
               </button>
@@ -298,32 +303,44 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
 
   return (
     <div className={`min-h-screen bg-slate-100 flex flex-col font-sans select-none ${isEmbed ? "p-0 min-h-0 bg-transparent" : "p-4 md:p-8"}`}>
+      {portalToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] max-w-md w-[92vw] animate-fade-in">
+          <div className={`px-4 py-3 rounded-2xl shadow-xl border text-xs font-bold flex items-center justify-between gap-3 ${
+            portalToast.type === "error"
+              ? "bg-rose-600 text-white border-rose-500"
+              : "bg-emerald-600 text-white border-emerald-500"
+          }`}>
+            <span>{portalToast.text}</span>
+            <button type="button" onClick={() => setPortalToast(null)} className="opacity-80 hover:opacity-100 cursor-pointer shrink-0">✕</button>
+          </div>
+        </div>
+      )}
       
       {/* Top Banner */}
       {!isEmbed && (
-        <div className="max-w-6xl w-full mx-auto flex items-center justify-between mb-6">
+        <div className="max-w-6xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 mb-6">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center font-extrabold text-xl shadow-md">أن</div>
+            <div className="w-10 h-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center font-extrabold text-xl shadow-md shrink-0">أن</div>
             <div>
               <h2 className="font-display font-extrabold text-slate-800 text-base leading-tight">
                 {lang === "ml" ? "പരീക്ഷാ പോർട്ടൽ" : "Exam Portal"}
               </h2>
-              <p className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider">
+              <p className="text-[11px] text-emerald-700 font-bold uppercase tracking-wider">
                 {lang === "ml" ? "മദ്റസ സ്വയം രജിസ്ട്രേഷൻ സർവീസ്" : "Madrasa Self-Registration Service"}
               </p>
             </div>
           </div>
           
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Language Switcher */}
-            <div className="flex items-center bg-white p-0.5 rounded-xl border border-slate-200 shadow-xs">
+            <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 shadow-xs">
               <button
                 type="button"
                 onClick={() => {
                   setLang("en");
                   localStorage.setItem("madrasa_app_lang", "en");
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                   lang === "en" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
@@ -335,7 +352,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                   setLang("ml");
                   localStorage.setItem("madrasa_app_lang", "ml");
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                   lang === "ml" ? "bg-emerald-700 text-white" : "text-slate-600 hover:text-emerald-900"
                 }`}
               >
@@ -346,7 +363,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
             {onBackToAdmin && (
               <button
                 onClick={onBackToAdmin}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-bold transition shadow-sm cursor-pointer"
+                className="min-h-[44px] px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
               >
                 {lang === "ml" ? "← അഡ്മിൻ കൺസോൾ" : "← Back to Admin Console"}
               </button>
@@ -356,33 +373,33 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
       )}
 
       {/* Main Container */}
-      <div className="max-w-6xl w-full mx-auto bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+      <div className="max-w-6xl w-full mx-auto bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
         
-        {/* Left Information Column */}
-        <div className="lg:col-span-4 bg-emerald-900 text-emerald-100 p-6 md:p-8 flex flex-col justify-between space-y-8">
-          <div className="space-y-6">
+        {/* Left Information Column (Clean Enterprise Light) */}
+        <div className="lg:col-span-4 bg-emerald-50/75 border-b lg:border-b-0 lg:border-r border-slate-200 text-slate-800 p-6 md:p-8 flex flex-col justify-between space-y-8">
+          <div className="space-y-5">
             <div className="space-y-2">
-              <span className="px-2.5 py-1 bg-emerald-800 rounded-full text-3xs font-extrabold uppercase tracking-widest text-emerald-300">
-                {lang === "ml" ? "പൊതു രജിസ്ട്രേഷൻ ലിങ്ക്" : "Public Link Portal"}
-              </span>
-              <h3 className="font-display font-black text-white text-2xl leading-tight">
-                {lang === "ml" ? "മദ്റസ പരീക്ഷാ രജിസ്‌ട്രേഷൻ" : "Madrasa Exam Registration"}
+              <p className="text-xs font-bold text-emerald-700">
+                {lang === "ml" ? "പൊതു രജിസ്ട്രേഷൻ പോർട്ടൽ" : "Public Registration Portal"}
+              </p>
+              <h3 className="font-display font-bold text-slate-900 text-2xl leading-tight">
+                {lang === "ml" ? "മദ്റസ പരീക്ഷാ രജിസ്ട്രേഷൻ" : "Madrasa Exam Registration"}
               </h3>
-              <p className="text-xs text-emerald-200/85 leading-relaxed font-sans">
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-sans">
                 {lang === "ml" 
-                  ? "സ്വാഗതം! നിങ്ങളുടെ മദ്റസയുടെ വിവരങ്ങളും വിദ്യാർത്ഥികളുടെ ലിസ്റ്റും ഇവിടെ സമർപ്പിക്കുക. കേന്ദ്ര അഡ്മിൻ ഓട്ടോമാറ്റിക്കായി പരീക്ഷാ ഹാളുകൾ ക്രമീകരിക്കും." 
-                  : "Welcome! Please submit your Madrasa registration details, place, contact phone, and student list here. The Central Admin will automatically group and arrange exam halls."}
+                  ? "നിങ്ങളുടെ മദ്റസയുടെ വിവരങ്ങളും കുട്ടികളുടെ ലിസ്റ്റും ഇവിടെ സമർപ്പിക്കുക. കേന്ദ്ര അഡ്മിൻ പരീക്ഷാ ഹാളുകൾ ക്രമീകരിക്കും." 
+                  : "Submit your Madrasa registration details, place, contact phone, and student list here. The Central Admin will arrange exam halls."}
               </p>
             </div>
 
-            <div className="space-y-4 pt-4">
+            <div className="space-y-4 pt-3">
               <div className="flex gap-3">
-                <div className="w-8 h-8 rounded-full bg-emerald-800 shrink-0 flex items-center justify-center font-bold text-xs text-emerald-300">1</div>
+                <div className="w-8 h-8 rounded-xl bg-emerald-700 shrink-0 flex items-center justify-center font-bold text-xs text-white tabular-nums">1</div>
                 <div>
-                  <h4 className="font-bold text-xs text-white">
+                  <h4 className="font-bold text-xs text-slate-900">
                     {lang === "ml" ? "അടിസ്ഥാന വിവരങ്ങൾ" : "Basic Info"}
                   </h4>
-                  <p className="text-3xs text-emerald-200/70 mt-0.5">
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                     {lang === "ml" 
                       ? "മദ്റസ പേര്, രജിസ്ട്രേഷൻ നമ്പർ, സ്ഥലം, ഫോൺ നമ്പർ നൽകുക." 
                       : "Enter Madrasa name, Reg number, place, and contact phone."}
@@ -390,12 +407,12 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                 </div>
               </div>
               <div className="flex gap-3">
-                <div className="w-8 h-8 rounded-full bg-emerald-800 shrink-0 flex items-center justify-center font-bold text-xs text-emerald-300">2</div>
+                <div className="w-8 h-8 rounded-xl bg-emerald-700 shrink-0 flex items-center justify-center font-bold text-xs text-white tabular-nums">2</div>
                 <div>
-                  <h4 className="font-bold text-xs text-white">
+                  <h4 className="font-bold text-xs text-slate-900">
                     {lang === "ml" ? "വിദ്യാർത്ഥികളുടെ ലിസ്റ്റ്" : "Students List"}
                   </h4>
-                  <p className="text-3xs text-emerald-200/70 mt-0.5">
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                     {lang === "ml" 
                       ? "എക്സെൽ ഫയൽ അപ്‌ലോഡ് ചെയ്യുകയോ വാട്സ്ആപ്പ് ലിസ്റ്റ് പേസ്റ്റ് ചെയ്യുകയോ ചെയ്യാം." 
                       : "Simulate dropping an Excel template, paste unstructured lines, or write rows manually."}
@@ -403,12 +420,12 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                 </div>
               </div>
               <div className="flex gap-3">
-                <div className="w-8 h-8 rounded-full bg-emerald-800 shrink-0 flex items-center justify-center font-bold text-xs text-emerald-300">3</div>
+                <div className="w-8 h-8 rounded-xl bg-emerald-700 shrink-0 flex items-center justify-center font-bold text-xs text-white tabular-nums">3</div>
                 <div>
-                  <h4 className="font-bold text-xs text-white">
+                  <h4 className="font-bold text-xs text-slate-900">
                     {lang === "ml" ? "സീറ്റിംഗ് & കൊറിയർ ഡെലിവറി" : "Auto Seating & Courier Delivery"}
                   </h4>
-                  <p className="text-3xs text-emerald-200/70 mt-0.5">
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                     {lang === "ml" 
                       ? "തയ്യാറാക്കിയ സീറ്റിംഗ് പ്ലാൻ കാണുകയോ ലാമിനേറ്റ് ചെയ്ത സ്റ്റിക്കറുകൾ മദ്റസയിലേക്ക് ഓർഡർ ചെയ്യുകയോ ചെയ്യാം." 
                       : "Submit to get instant anti-cheating seat allocations or order laminated desk stickers & door registers couriered to your Madrasa address!"}
@@ -418,9 +435,9 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
             </div>
           </div>
 
-          <div className="p-4 bg-emerald-800/50 rounded-2xl border border-emerald-700/40 text-3xs space-y-1.5 text-emerald-200/90 leading-relaxed font-sans">
-            <div className="font-extrabold text-white uppercase tracking-wider mb-1 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" /> 
+          <div className="p-4 bg-white rounded-2xl border border-emerald-200 text-xs space-y-1.5 text-slate-700 leading-relaxed font-sans shadow-2xs">
+            <div className="font-extrabold text-emerald-900 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" /> 
               {lang === "ml" ? "പ്രിന്റിംഗും സ്പീഡ് പോസ്റ്റ് ഡെലിവറിയും" : "Physical Printing & Speed Post Delivery"}
             </div>
             <div>• {lang === "ml" ? "സൗജന്യ ആന്റി-കോപ്പിയടി സീറ്റിംഗ് പ്ലാൻ നിർമ്മാണം" : "Free Anti-Cheating Seating Plan Generation"}</div>
@@ -450,7 +467,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50"
+                    className="w-full min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50 text-sm"
                     placeholder={lang === "ml" ? "ഉദാ: ദാറുൽ ഹുദാ മദ്റസ" : "e.g. Darul Huda Madrasa"}
                   />
                 </div>
@@ -463,7 +480,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                     required
                     value={regNo}
                     onChange={(e) => setRegNo(e.target.value)}
-                    className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50"
+                    className="w-full min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50 text-sm"
                     placeholder="e.g. SK-2841"
                   />
                 </div>
@@ -476,7 +493,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                     required
                     value={place}
                     onChange={(e) => setPlace(e.target.value)}
-                    className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50"
+                    className="w-full min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50 text-sm"
                     placeholder={lang === "ml" ? "ഉദാ: വളാഞ്ചേരി, മലപ്പുറം" : "e.g. Valanchery, Malappuram"}
                   />
                 </div>
@@ -489,7 +506,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                     required
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full p-2.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50"
+                    className="w-full min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-emerald-500 bg-slate-50/50 text-sm tabular-nums"
                     placeholder="e.g. 9845112233"
                   />
                 </div>
@@ -498,7 +515,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
 
             {/* Section 2: Student Upload Link / Paste */}
             <div className="space-y-4 pt-2">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                 <h4 className="text-xs font-display font-extrabold text-slate-800 uppercase tracking-widest">
                   {lang === "ml" ? "2. വിദ്യാർത്ഥികളുടെ ലിസ്റ്റ് നൽകുക" : "2. Upload Student List"}
                 </h4>
@@ -506,12 +523,12 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                   <button
                     type="button"
                     onClick={() => setShowBulkPasteArea(!showBulkPasteArea)}
-                    className="text-3xs px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-full font-bold transition flex items-center gap-1 cursor-pointer"
+                    className="min-h-[44px] text-xs px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer"
                   >
-                    <ClipboardList className="w-3 h-3 text-slate-500" />
+                    <ClipboardList className="w-3.5 h-3.5 text-slate-600" />
                     {showBulkPasteArea 
                       ? (lang === "ml" ? "റദ്ദാക്കുക" : "Cancel Paste") 
-                      : (lang === "ml" ? "⚡ വാട്സ്ആപ്പ് ലിസ്റ്റ് പേസ്റ്റ് ചെയ്യുക" : "⚡ Paste WhatsApp List")}
+                      : (lang === "ml" ? "⚡ വാട്സ്ആപ്പ് ലിസ്റ്റ് പേസ്റ്റ്" : "⚡ Paste WhatsApp List")}
                   </button>
                 </div>
               </div>
@@ -519,14 +536,14 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
               {/* Conditionally show Bulk Paste Block */}
               {showBulkPasteArea ? (
                 <div className="bg-amber-50/35 border border-amber-100 p-4 rounded-2xl space-y-3">
-                  <label className="block text-slate-600 font-bold text-3xs uppercase tracking-wider">
+                  <label className="block text-slate-700 font-bold text-xs">
                     {lang === "ml" ? "വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ താഴെ പേസ്റ്റ് ചെയ്യുക (ഒരു വരിയിൽ ഒരാൾ):" : "Paste raw student records below (One line per student):"}
                   </label>
                   <textarea
                     value={bulkText}
                     onChange={(e) => setBulkText(e.target.value)}
                     rows={4}
-                    className="w-full text-xs p-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-amber-500 bg-white"
+                    className="w-full text-sm p-3 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-amber-500 bg-white"
                     placeholder={lang === "ml" 
                       ? "ഉദാ:&#10;101 മുഹമ്മദ് അമീൻ ക്ലാസ്സ് 5 ആൺകുട്ടി&#10;102 ഫാത്തിമ സഫ ക്ലാസ്സ് 5 പെൺകുട്ടി" 
                       : "e.g.&#10;101 Muhammed Ameen Class 5 Male&#10;102 Fathima Safa Class 5 Girl"}
@@ -536,7 +553,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                       type="button"
                       disabled={isParsingBulk}
                       onClick={handleParseBulkText}
-                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs transition cursor-pointer"
+                      className="min-h-[44px] px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
                     >
                       {isParsingBulk 
                         ? (lang === "ml" ? "വിവരങ്ങൾ എടുക്കുന്നു..." : "Parsing...") 
@@ -567,11 +584,11 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                     />
                   <label htmlFor="excel-upload" className="cursor-pointer flex flex-col items-center">
                     {excelFile ? (
-                      <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mb-3">
+                      <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mb-3">
                         <FileSpreadsheet className="w-6 h-6" />
                       </div>
                     ) : (
-                      <div className="w-12 h-12 bg-slate-50 text-slate-400 rounded-full flex items-center justify-center mb-3">
+                      <div className="w-12 h-12 bg-slate-50 text-slate-500 rounded-2xl flex items-center justify-center mb-3">
                         <Upload className="w-5 h-5" />
                       </div>
                     )}
@@ -581,7 +598,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                         ? `${lang === "ml" ? "ലിങ്ക് ചെയ്ത എക്സെൽ ഫയൽ:" : "Linked Excel:"} ${excelFile.name}` 
                         : (lang === "ml" ? "എക്സെൽ ഫയൽ അപ്‌ലോഡ് ചെയ്യുക (ഓപ്ഷണൽ)" : "Upload Madrasa Student Excel (Optional)")}
                     </span>
-                    <span className="text-3xs text-slate-400 mt-1 max-w-sm">
+                    <span className="text-[11px] text-slate-500 mt-1 max-w-sm">
                       {lang === "ml" 
                         ? "എക്സെൽ (.xlsx, .xls) അല്ലെങ്കിൽ CSV ഫയൽ ഇവിടെ ഡ്രാഗ് ചെയ്യുക അല്ലെങ്കിൽ ക്ലിക്ക് ചെയ്ത് ബ്രൗസ് ചെയ്യുക." 
                         : "Drag and drop your Excel (.xlsx, .xls) or CSV list here, or click to browse."}
@@ -592,9 +609,9 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
 
               {/* Section 3: Interactive Student Grid */}
               <div className="space-y-3 pt-2">
-                <div className="flex justify-between items-center">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <UserCheck className="w-4 h-4 text-emerald-600" />
+                    <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                     {lang === "ml" 
                       ? `വിദ്യാർത്ഥികളുടെ പട്ടിക (${students.length} എണ്ണം)` 
                       : `Students list database row grid (${students.length} rows)`}
@@ -602,64 +619,62 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                   <button
                     type="button"
                     onClick={handleAddRow}
-                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-lg text-3xs transition flex items-center gap-1 border border-emerald-200 cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold rounded-xl text-xs transition flex items-center gap-1.5 border border-emerald-200 cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" /> {lang === "ml" ? "വരി ചേർക്കുക" : "Add Row Manual"}
+                    <Plus className="w-3.5 h-3.5" /> {lang === "ml" ? "വരി ചേർക്കുക" : "Add Row Manual"}
                   </button>
                 </div>
 
-                <div className="border border-slate-150 rounded-xl overflow-hidden max-h-80 overflow-y-auto text-xs">
-                  <table className="w-full border-collapse">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-80 overflow-y-auto text-xs">
+                  <table className="w-full min-w-[560px] border-collapse">
                     <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold text-left">
-                        <th className="p-2 w-16 text-3xs uppercase">{lang === "ml" ? "റോൾ നം" : "Roll No"}</th>
-                        <th className="p-2 text-3xs uppercase">{lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേര്" : "Student Name"}</th>
-                        
-                        <th className="p-2 w-20 text-3xs uppercase">{lang === "ml" ? "ലിംഗം" : "Gender"}</th>
-                        <th className="p-2 w-28 text-3xs uppercase">{lang === "ml" ? "ക്ലാസ്സ് / ഡിവിഷൻ" : "Class/Div"}</th>
-                        <th className="p-2 w-10 text-center text-3xs uppercase">{lang === "ml" ? "ഒഴിവാക്കുക" : "Rem"}</th>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold text-left">
+                        <th className="p-2.5 w-20 text-[11px] uppercase">{lang === "ml" ? "റോൾ നം" : "Roll No"}</th>
+                        <th className="p-2.5 text-[11px] uppercase">{lang === "ml" ? "വിദ്യാർത്ഥിയുടെ പേര്" : "Student Name"}</th>
+                        <th className="p-2.5 w-24 text-[11px] uppercase">{lang === "ml" ? "ലിംഗം" : "Gender"}</th>
+                        <th className="p-2.5 w-32 text-[11px] uppercase">{lang === "ml" ? "ക്ലാസ്സ് / ഡിവിഷൻ" : "Class/Div"}</th>
+                        <th className="p-2.5 w-12 text-center text-[11px] uppercase">{lang === "ml" ? "നീക്കം" : "Rem"}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {students.map((student, idx) => (
                         <tr key={student.admissionNumber ? `${student.admissionNumber}-${idx}` : idx} className="hover:bg-slate-50/55">
-                          <td className="p-1">
+                          <td className="p-1.5">
                             <input
                               type="text"
                               required
                               value={student.admissionNumber || ""}
                               onChange={(e) => handleRowChange(idx, "admissionNumber", e.target.value)}
-                              className="w-full p-1.5 border border-slate-200 rounded text-center font-mono font-bold"
+                              className="w-full min-h-[44px] px-2 border border-slate-200 rounded-lg text-center font-mono font-bold text-xs tabular-nums"
                               placeholder="101"
                             />
                           </td>
-                          <td className="p-1">
+                          <td className="p-1.5">
                             <input
                               type="text"
                               required
                               value={student.name || ""}
                               onChange={(e) => handleRowChange(idx, "name", e.target.value)}
-                              className="w-full p-1.5 border border-slate-200 rounded font-semibold text-slate-800"
+                              className="w-full min-h-[44px] px-2.5 border border-slate-200 rounded-lg font-semibold text-slate-800 text-xs"
                               placeholder={lang === "ml" ? "ഉദാ: മുഹമ്മദ് അമീൻ" : "e.g. Muhammed Ameen"}
                             />
                           </td>
-                          
-                          <td className="p-1">
+                          <td className="p-1.5">
                             <select
                               value={student.gender || "Male"}
                               onChange={(e) => handleRowChange(idx, "gender", e.target.value)}
-                              className="w-full p-1.5 border border-slate-200 rounded font-bold"
+                              className="w-full min-h-[44px] px-2 border border-slate-200 rounded-lg font-bold text-xs bg-white"
                             >
                               <option value="Male">{lang === "ml" ? "ആൺകുട്ടി" : "Boy"}</option>
                               <option value="Female">{lang === "ml" ? "പെൺകുട്ടി" : "Girl"}</option>
                             </select>
                           </td>
-                          <td className="p-1">
+                          <td className="p-1.5">
                             <div className="flex gap-1">
                               <select
                                 value={student.classLevel || "Class 5"}
                                 onChange={(e) => handleRowChange(idx, "classLevel", e.target.value)}
-                                className="w-1/2 p-1.5 border border-slate-200 rounded font-semibold text-slate-700"
+                                className="w-2/3 min-h-[44px] px-1.5 border border-slate-200 rounded-lg font-semibold text-slate-700 text-xs bg-white"
                               >
                                 <option value="Class 5">{lang === "ml" ? "ക്ലാസ്സ് 5" : "Class 5"}</option>
                                 <option value="Class 6">{lang === "ml" ? "ക്ലാസ്സ് 6" : "Class 6"}</option>
@@ -669,7 +684,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                               <select
                                 value={student.division || "A"}
                                 onChange={(e) => handleRowChange(idx, "division", e.target.value)}
-                                className="w-1/2 p-1.5 border border-slate-200 rounded font-bold text-slate-600"
+                                className="w-1/3 min-h-[44px] px-1 border border-slate-200 rounded-lg font-bold text-slate-600 text-xs bg-white"
                               >
                                 <option value="A">A</option>
                                 <option value="B">B</option>
@@ -677,11 +692,12 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
                               </select>
                             </div>
                           </td>
-                          <td className="p-1 text-center">
+                          <td className="p-1.5 text-center">
                             <button
                               type="button"
                               onClick={() => handleRemoveRow(idx)}
-                              className="p-1.5 text-red-500 hover:bg-red-50 rounded cursor-pointer"
+                              aria-label={lang === "ml" ? "ഒഴിവാക്കുക" : "Remove row"}
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -698,7 +714,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
           </div>
 
           <div className="pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <span className="text-3xs text-slate-400 font-medium text-center sm:text-left">
+            <span className="text-[11px] text-slate-500 font-medium text-center sm:text-left">
               {lang === "ml" 
                 ? "* ആൺകുട്ടികളുടെയും പെൺകുട്ടികളുടെയും വിവരങ്ങൾ കൃത്യമായി വേർതിരിച്ച് നൽകുക." 
                 : "* Enrolled students list must contain strictly separated genders to prevent classroom assignment clashes."}
@@ -706,7 +722,7 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
             <button
               type="submit"
               disabled={isSubmitting || students.length === 0}
-              className="w-full sm:w-auto px-8 py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full sm:w-auto min-h-[46px] px-8 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer"
             >
               <Send className="w-4 h-4" /> 
               {isSubmitting 
