@@ -93,6 +93,7 @@ export default function TarbiyahManager({
   madrasaPlace,
   workspaceStudents,
   usthads = [],
+  activeUsthadSession = null,
   deletedStudentIds = [],
   classDivisionsMap = {},
   autoCalculateMeeladCategory = true,
@@ -118,17 +119,37 @@ export default function TarbiyahManager({
   const [hasUnsaved, setHasUnsaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [highlightedCycleId, setHighlightedCycleId] = useState<string | null>(null);
+  const [hubFeedback, setHubFeedback] = useState<{ title: string; subtitle: string } | null>(null);
   const [confirmOptions, setConfirmOptions] = useState<ConfirmDialogOptions | null>(null);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const hydratedRef = useRef(false);
 
-  const themeDark = useMemo(() => {
+  const [themeDark, setThemeDark] = useState<boolean>(() => {
     try {
       return document.documentElement.classList.contains("dark");
     } catch {
       return false;
     }
+  });
+
+  useEffect(() => {
+    const syncTheme = () => {
+      try {
+        setThemeDark(document.documentElement.classList.contains("dark"));
+      } catch {}
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    try {
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    } catch {}
+    window.addEventListener("storage", syncTheme);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("storage", syncTheme);
+    };
   }, []);
 
   const effectiveUsthads = useMemo(
@@ -228,17 +249,28 @@ export default function TarbiyahManager({
   }, [canonicalId, workspaceStudents, deletedStudentIds]);
 
   const handleOpenWorkspace = (cycleId: string, initialTab: WorkspaceTab = "entry") => {
+    setHubFeedback(null);
+    setHighlightedCycleId(null);
     setStore((prev) => saveTarbiyahV2StoreLocally(canonicalId, { ...prev, activeCycleId: cycleId }));
     setRanksInitialMode("cycle_ranks");
     setWorkspaceTab(initialTab);
     setViewMode("workspace");
   };
 
+  const handleEditCycleFromHub = (targetCycle: TarbiyahCycle) => {
+    setHubFeedback(null);
+    setCloneSource(null);
+    setEditDraftSource(targetCycle);
+    setWizardOpen(true);
+  };
+
   const handleCreateCycle = async (
     newCycle: TarbiyahCycle,
     options?: { openWorkspace?: boolean; replaceId?: string }
   ) => {
-    const existsReplace = options?.replaceId && store.cycles.some((c) => c.id === options.replaceId);
+    const existsReplace = Boolean(
+      options?.replaceId && store.cycles.some((c) => c.id === options.replaceId)
+    );
     const nextCycles = existsReplace
       ? store.cycles.map((c) => (c.id === options!.replaceId ? newCycle : c))
       : [...store.cycles, newCycle];
@@ -257,12 +289,24 @@ export default function TarbiyahManager({
     setStore(saved);
     setSaving(false);
     setHasUnsaved(false);
-    if (options?.openWorkspace !== false && newCycle.status !== "draft") {
-      setRanksInitialMode("cycle_ranks");
-      setWorkspaceTab("entry");
-      setViewMode("workspace");
+    setViewMode("hub");
+    setHighlightedCycleId(newCycle.id);
+
+    if (newCycle.status === "draft") {
+      setHubFeedback({
+        title: "തർബിയ്യത്ത് ഡ്രാഫ്റ്റായി സേവ് ചെയ്തു",
+        subtitle: `"${newCycle.title}" ടേം ഹബ്ബിൽ സേവ് ചെയ്തിട്ടുണ്ട്. 'ഡ്രാഫ്റ്റ് തുടരുക' അല്ലെങ്കിൽ 'എഡിറ്റ്' വഴി പൂർത്തിയാക്കാം.`,
+      });
+    } else if (existsReplace) {
+      setHubFeedback({
+        title: "തർബിയ്യത്ത് മാറ്റങ്ങൾ വിജയകരമായി സേവ് ചെയ്തു",
+        subtitle: `"${newCycle.title}" അപ്‌ഡേറ്റ് ചെയ്ത് ടേം ഹബ്ബിൽ ചേർത്തു. താഴെയുള്ള കാർഡിൽ തുറക്കാനോ വീണ്ടും എഡിറ്റ് ചെയ്യാനോ കഴിയും.`,
+      });
     } else {
-      setViewMode("hub");
+      setHubFeedback({
+        title: "തർബിയ്യത്ത് പ്രോഗ്രാം വിജയകരമായി പ്രസിദ്ധീകരിച്ചു",
+        subtitle: `"${newCycle.title}" ടേം ഹബ്ബിൽ സജീവമായി ചേർത്തു. താഴെയുള്ള കാർഡിൽ 'തുറക്കുക' അല്ലെങ്കിൽ 'എഡിറ്റ്' ഉപയോഗിക്കാം.`,
+      });
     }
   };
 
@@ -424,7 +468,7 @@ export default function TarbiyahManager({
                 setEditDraftSource(null);
                 setWizardOpen(true);
               }}
-              className="min-h-[40px] px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">പുതിയ ടേം</span>
@@ -453,7 +497,7 @@ export default function TarbiyahManager({
                   onClick={() => setWorkspaceTab(tab.id)}
                   className={`min-h-[40px] px-3.5 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition ${
                     active
-                      ? "bg-teal-600 text-white"
+                      ? "bg-emerald-600 text-white"
                       : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
@@ -475,22 +519,27 @@ export default function TarbiyahManager({
             students={workspaceStudents}
             onOpenWorkspace={handleOpenWorkspace}
             onCreateNew={() => {
+              setHubFeedback(null);
               setCloneSource(null);
               setEditDraftSource(null);
               setWizardOpen(true);
             }}
-            onResumeDraft={(draftCycle) => {
-              setCloneSource(null);
-              setEditDraftSource(draftCycle);
-              setWizardOpen(true);
-            }}
+            onEditCycle={handleEditCycleFromHub}
+            onResumeDraft={handleEditCycleFromHub}
             onDuplicate={(src) => {
+              setHubFeedback(null);
               setEditDraftSource(null);
               handleDuplicate(src);
             }}
             onArchiveToggle={handleArchiveToggle}
             onRequestDelete={handleRequestDeleteFromHub}
             onOpenMasterSummary={handleOpenMasterSummary}
+            highlightedCycleId={highlightedCycleId}
+            hubFeedback={hubFeedback}
+            onDismissHubFeedback={() => {
+              setHubFeedback(null);
+              setHighlightedCycleId(null);
+            }}
             themeDark={themeDark}
           />
         ) : (
@@ -500,6 +549,7 @@ export default function TarbiyahManager({
                 cycle={activeCycle}
                 students={workspaceStudents}
                 availableClasses={availableClasses}
+                defaultEvaluatorName={activeUsthadSession?.name || "സദർ ഉസ്താദ്"}
                 onUpdateCycle={handleUpdateActiveCycle}
                 onOpenQuickAdd={() => setQuickAddOpen(true)}
                 onOpenCsvImporter={() => setCsvImportOpen(true)}
@@ -585,7 +635,7 @@ export default function TarbiyahManager({
               type="button"
               disabled={saving}
               onClick={handleSaveAll}
-              className="min-h-[44px] px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
               <span>{saving ? "സേവ് ചെയ്യുന്നു..." : "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക"}</span>

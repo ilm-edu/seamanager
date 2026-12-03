@@ -1845,6 +1845,67 @@ app.post("/api/tarbiyah/:madrasaId", async (req, res) => {
       map[normId] = storedObj;
       if (madrasaId !== normId) map[madrasaId] = storedObj;
       saveTarbiyahCyclesMap(map);
+
+      // Mirror updated v2 cycles immediately into owned usthadPortalStore records so Parent & Usthad Portals stay synced
+      try {
+        const uStore = loadUsthadPortalStore();
+        let uModified = false;
+        const cycleById = new Map<string, any>();
+        mergedCycles.forEach((mc: any) => {
+          if (mc?.id) cycleById.set(mc.id, mc);
+        });
+        Object.entries(uStore).forEach(([storeKey, instRec]: [string, any]) => {
+          if (!instRec || typeof instRec !== "object") return;
+          const normReg = String(instRec.madrasaProfile?.madrasaRegNo || "").trim().replace(/\s+/g, "_").toLowerCase();
+          const normName = String(instRec.madrasaProfile?.madrasaName || "").trim().replace(/\s+/g, "_").toLowerCase();
+          const matchesInst =
+            storeKey === madrasaId ||
+            storeKey === normId ||
+            storeKey === verified.uid ||
+            (normReg && normReg === normId) ||
+            (normName && normName === normId) ||
+            instRec.ownerUid === verified.uid;
+          if (!matchesInst) return;
+          const canEdit = isSuper || !instRec.ownerUid || instRec.ownerUid === verified.uid || storeKey === verified.uid;
+          if (!canEdit) return;
+
+          const exInstList = Array.isArray(instRec.tarbiyahCyclesList)
+            ? instRec.tarbiyahCyclesList
+            : instRec.tarbiyahCycle
+            ? [instRec.tarbiyahCycle]
+            : [];
+          const exInstById = new Map<string, any>();
+          exInstList.forEach((c: any) => {
+            if (c?.id && !deletedSet.has(c.id)) exInstById.set(c.id, c);
+          });
+
+          const syncedList = mergedCycles.map((mc: any) => {
+            const existingInStore = exInstById.get(mc.id) || null;
+            return {
+              ...mergeTarbiyahCyclesSafely(existingInStore, mc),
+              schemaVersion: 2,
+              ownerUid,
+            };
+          });
+          const syncedPrimary =
+            syncedList.find((c: any) => c.id === activeCycle?.id) || syncedList[0] || null;
+          const prevDel: string[] = Array.isArray(instRec.deletedCycleIds) ? instRec.deletedCycleIds : [];
+          const nextDel = Array.from(new Set([...prevDel, ...deletedSet])).slice(-200);
+
+          uStore[storeKey] = {
+            ...instRec,
+            deletedCycleIds: nextDel,
+            tarbiyahCyclesList: syncedList,
+            tarbiyahCycle: syncedPrimary,
+            updatedAt: new Date().toISOString(),
+          };
+          uModified = true;
+        });
+        if (uModified) {
+          saveUsthadPortalStore(uStore);
+        }
+      } catch {}
+
       res.json({ success: true, data: storedObj });
       return;
     }
@@ -1891,10 +1952,34 @@ app.delete("/api/tarbiyah/:madrasaId/:cycleId?", async (req, res) => {
     candidateKeys.forEach((k) => {
       const entry = map[k];
       if (!entry) return;
-      if (cycleId && entry.id && entry.id !== cycleId && (k === madrasaId || k === normMadrasa)) return;
-      if (!entry.ownerUid || entry.ownerUid === verified.uid || isSuper) {
-        delete map[k];
+      if (entry.ownerUid && entry.ownerUid !== verified.uid && !isSuper) return;
+
+      // For v2 container entries, remove ONLY targetCycleId when cycleId is provided
+      if (cycleId && (entry.schemaVersion === 2 || Array.isArray(entry.cycles))) {
+        const nextDeleted = Array.from(
+          new Set([...(Array.isArray(entry.deletedIds) ? entry.deletedIds : []), targetCycleId])
+        ).slice(-200);
+        const remainingCycles = (Array.isArray(entry.cycles) ? entry.cycles : []).filter(
+          (c: any) => c && c.id !== targetCycleId
+        );
+        const nextActive =
+          entry.activeCycleId === targetCycleId
+            ? remainingCycles[0] || null
+            : remainingCycles.find((c: any) => c.id === entry.activeCycleId) || remainingCycles[0] || null;
+        map[k] = {
+          ...entry,
+          schemaVersion: 2,
+          activeCycleId: nextActive?.id || null,
+          cycle: nextActive,
+          cycles: remainingCycles,
+          deletedIds: nextDeleted,
+          updatedAt: new Date().toISOString(),
+        };
+        return;
       }
+
+      if (cycleId && entry.id && entry.id !== cycleId && (k === madrasaId || k === normMadrasa)) return;
+      delete map[k];
     });
     saveTarbiyahCyclesMap(map);
 
@@ -5395,10 +5480,16 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         const maxOpt = Math.max(...q.options.map((o: any) => Number(o?.points) || 0));
         if (maxOpt > 0) return maxOpt;
       }
-      if (q?.answerType === "stars" && (q?.starCount != null || q?.pointsPerStar != null)) {
-        const sc = Math.min(10, Math.max(1, Number(q.starCount) || 5));
-        const pps = Math.max(1, Number(q.pointsPerStar) || 1);
-        return sc * pps;
+      if (q?.answerType === "stars") {
+        if (Number(q?.maxPoints) > 0) {
+          return Number(q.maxPoints);
+        }
+        if (q?.starCount != null || q?.pointsPerStar != null) {
+          const sc = Math.min(10, Math.max(1, Number(q.starCount) || 5));
+          const pps = Math.max(1, Number(q.pointsPerStar) || 1);
+          return sc * pps;
+        }
+        return 5;
       }
       return Number(q?.maxPoints) || 5;
     };
@@ -5406,16 +5497,175 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
     const nowMsServer = Date.now();
     const istDate = new Date(nowMsServer + 330 * 60 * 1000);
     const todayServerYmd = istDate.toISOString().slice(0, 10);
-    const isoDay = istDate.getUTCDay() || 7;
+    const istDayOfWeek = istDate.getUTCDay();
+    const istNowMin = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+    const isoDay = istDayOfWeek || 7;
     const weekStartHelper = new Date(Date.UTC(istDate.getUTCFullYear(), istDate.getUTCMonth(), istDate.getUTCDate() + 4 - isoDay));
     const yrStart = new Date(Date.UTC(weekStartHelper.getUTCFullYear(), 0, 1));
     const wkNo = Math.ceil(((weekStartHelper.getTime() - yrStart.getTime()) / 86400000 + 1) / 7);
     const thisServerWeekKey = `${weekStartHelper.getUTCFullYear()}-W${String(wkNo).padStart(2, "0")}`;
 
+    const parseHHmmMinServer = (hhmm?: string): number | null => {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+      if (!m) return null;
+      const hh = Number(m[1]);
+      const mm = Number(m[2]);
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      return hh * 60 + mm;
+    };
+
+    const parseServerStartBoundaryMs = (val?: string | null): number | null => {
+      const s = String(val || "").trim();
+      if (!s) return null;
+      if (/^(\d{4})-(\d{2})-(\d{2})$/.test(s)) {
+        return Date.parse(`${s}T00:00:00.000+05:30`);
+      }
+      const naiveDt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+      if (naiveDt) {
+        const [, y, m, d, hh, mm, ss] = naiveDt;
+        return Date.parse(`${y}-${m}-${d}T${hh}:${mm}:${ss || "00"}.000+05:30`);
+      }
+      const parsed = Date.parse(s);
+      return Number.isNaN(parsed) ? null : parsed;
+    };
+
+    const evaluateServerCadenceForParentQ = (q: any): { isOpen: boolean; periodKey: string } => {
+      const cadence = resolveQServedCadence(q);
+      const sched = tc.cadenceSchedules?.[cadence];
+      if (sched && sched.enabled === false) {
+        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
+      }
+
+      const startStr = sched?.startDate || tc.parentStartDate || tc.startDate;
+      const endStr = sched?.endDate || tc.parentDeadline || tc.endDate;
+      const startMs = parseServerStartBoundaryMs(startStr);
+      if (startMs !== null && nowMsServer < startMs) {
+        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
+      }
+      const endMs = parseServerDeadlineMs(endStr);
+      if (endMs !== null && nowMsServer > endMs) {
+        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
+      }
+
+      if (cadence === "daily") {
+        if (Array.isArray(sched?.skippedDates) && sched.skippedDates.includes(todayServerYmd)) {
+          return { isOpen: false, periodKey: todayServerYmd };
+        }
+        const qWin = q?.dailyTimeBySide?.parent;
+        const dStart =
+          qWin?.startTime ||
+          sched?.parentDailyStartTime ||
+          sched?.dailyStartTime ||
+          (tc.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.startTime : undefined);
+        const dEnd =
+          qWin?.endTime ||
+          sched?.parentDailyEndTime ||
+          sched?.dailyEndTime ||
+          (tc.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.endTime : undefined);
+        if (dStart && dEnd) {
+          const sMin = parseHHmmMinServer(dStart);
+          const eMin = parseHHmmMinServer(dEnd);
+          if (sMin !== null && eMin !== null) {
+            const inWin = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+            if (!inWin) return { isOpen: false, periodKey: todayServerYmd };
+          }
+        }
+        return { isOpen: true, periodKey: todayServerYmd };
+      }
+
+      if (cadence === "weekly") {
+        const skippedWeeks = new Set<string>(Array.isArray(sched?.skippedWeeks) ? sched.skippedWeeks : []);
+        let matchedWkKey = thisServerWeekKey;
+        let shiftedOv: any = null;
+        if (sched?.weekOverrides) {
+          for (const [wkKey, roleMap] of Object.entries(sched.weekOverrides as Record<string, any>)) {
+            if (skippedWeeks.has(wkKey)) continue;
+            const ov = roleMap?.parent;
+            if (ov?.startYmd && ov?.endYmd) {
+              const sYmd = ov.startYmd <= ov.endYmd ? ov.startYmd : ov.endYmd;
+              const eYmd = ov.startYmd <= ov.endYmd ? ov.endYmd : ov.startYmd;
+              if (todayServerYmd >= sYmd && todayServerYmd <= eYmd) {
+                matchedWkKey = wkKey;
+                shiftedOv = ov;
+                break;
+              }
+            }
+          }
+        }
+        if (!shiftedOv && skippedWeeks.has(thisServerWeekKey)) {
+          return { isOpen: false, periodKey: thisServerWeekKey };
+        }
+        const hasConfiguredWeekly = Boolean(
+          shiftedOv ||
+            sched?.parentWeeklyWindow ||
+            sched?.weeklyStartDay !== undefined ||
+            sched?.weeklyEndDay !== undefined ||
+            sched?.weekOverrides?.[thisServerWeekKey]?.parent
+        );
+        if (hasConfiguredWeekly) {
+          const def = sched?.parentWeeklyWindow || {};
+          const rawOv = shiftedOv || sched?.weekOverrides?.[thisServerWeekKey]?.parent || {};
+          const effStartYmd = rawOv.startYmd;
+          const effEndYmd = rawOv.endYmd;
+          const effStartDay = ((Number(rawOv.startDay ?? def.startDay ?? sched?.weeklyStartDay ?? 4) % 7) + 7) % 7;
+          const effEndDay = ((Number(rawOv.endDay ?? def.endDay ?? sched?.weeklyEndDay ?? 5) % 7) + 7) % 7;
+          const effStartTime = rawOv.startTime !== undefined ? rawOv.startTime : def.startTime;
+          const effEndTime = rawOv.endTime !== undefined ? rawOv.endTime : def.endTime;
+          const sMin = parseHHmmMinServer(effStartTime);
+          const eMin = parseHHmmMinServer(effEndTime);
+
+          if (effStartYmd && effEndYmd) {
+            const sY = effStartYmd <= effEndYmd ? effStartYmd : effEndYmd;
+            const eY = effStartYmd <= effEndYmd ? effEndYmd : effStartYmd;
+            if (todayServerYmd < sY || todayServerYmd > eY) return { isOpen: false, periodKey: matchedWkKey };
+            if (sY === eY) {
+              if (sMin !== null && eMin !== null) {
+                const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+                if (!okT) return { isOpen: false, periodKey: matchedWkKey };
+              } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+              else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+            } else {
+              if (todayServerYmd === sY && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+              if (todayServerYmd === eY && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+            }
+          } else {
+            const inDays = effStartDay <= effEndDay
+              ? istDayOfWeek >= effStartDay && istDayOfWeek <= effEndDay
+              : istDayOfWeek >= effStartDay || istDayOfWeek <= effEndDay;
+            if (!inDays) return { isOpen: false, periodKey: matchedWkKey };
+            if (effStartDay === effEndDay) {
+              if (sMin !== null && eMin !== null) {
+                const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+                if (!okT) return { isOpen: false, periodKey: matchedWkKey };
+              } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+              else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+            } else {
+              if (istDayOfWeek === effStartDay && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+              if (istDayOfWeek === effEndDay && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+            }
+          }
+        }
+        return { isOpen: true, periodKey: matchedWkKey };
+      }
+
+      return { isOpen: true, periodKey: "term" };
+    };
+
+    const anyParentQOpen = parentQs.length === 0 || parentQs.some((q: any) => evaluateServerCadenceForParentQ(q).isOpen);
+    if (!anyParentQOpen) {
+      res.status(403).json({
+        success: false,
+        error: "നിലവിൽ ഈ സമയത്തോ ദിവസത്തിലോ തുറന്ന തർബിയ്യത്ത് ചോദ്യങ്ങളില്ല (അവധി അല്ലെങ്കിൽ സമയപരിധിക്ക് പുറത്താണ്).",
+      });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const prevParentLogs: Record<string, Record<string, any>> = { ...(existingRec.periodLogs?.parent || {}) };
     const cleanScores: Record<string, number> = { ...(existingRec.parentScores || {}) };
     const cleanBonusScores: Record<string, number> = { ...(existingRec.parentBonusScores || {}) };
+    const skippedDatesSet = new Set<string>(Array.isArray(tc.cadenceSchedules?.daily?.skippedDates) ? tc.cadenceSchedules.daily.skippedDates : []);
+    const skippedWeeksSet = new Set<string>(Array.isArray(tc.cadenceSchedules?.weekly?.skippedWeeks) ? tc.cadenceSchedules.weekly.skippedWeeks : []);
     let totalParentPoints = 0;
     let maxParentPoints = 0;
     let totalBonusPts = 0;
@@ -5424,13 +5674,14 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       const cadence = resolveQServedCadence(q);
       const qMax = computeServerTarbiyahQuestionMaxPoints(q);
       const qBonusMax = q?.bonusConfig?.enabled && Number(q.bonusConfig.points) > 0 ? Number(q.bonusConfig.points) : 0;
+      const cadEval = evaluateServerCadenceForParentQ(q);
       const val = Number(parentScores?.[q.id] ?? 0);
       const bounded = isNaN(val) ? 0 : Math.min(qMax, Math.max(0, val));
       const bonusEarned = qBonusMax > 0 && bonusCheckedMap?.[q.id] ? qBonusMax : 0;
 
       if (cadence === "daily" || cadence === "weekly") {
-        const pk = cadence === "daily" ? todayServerYmd : thisServerWeekKey;
-        if (parentScores?.[q.id] !== undefined || bonusCheckedMap?.[q.id] !== undefined) {
+        const pk = cadEval.periodKey;
+        if (cadEval.isOpen && (parentScores?.[q.id] !== undefined || bonusCheckedMap?.[q.id] !== undefined)) {
           prevParentLogs[pk] = {
             ...(prevParentLogs[pk] || {}),
             [q.id]: { score: bounded, bonusScore: bonusEarned, updatedAt: nowIso },
@@ -5440,6 +5691,9 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         let sumBonus = 0;
         let countP = 0;
         Object.entries(prevParentLogs).forEach(([logK, qMap]) => {
+          if ((cadence === "daily" && skippedDatesSet.has(logK)) || (cadence === "weekly" && skippedWeeksSet.has(logK))) {
+            return;
+          }
           const ok =
             (cadence === "daily" && /^\d{4}-\d{2}-\d{2}$/.test(logK)) ||
             (cadence === "weekly" && /^\d{4}-W\d{2}$/.test(logK));
@@ -5449,14 +5703,16 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
             sumBonus += Number(qMap[q.id].bonusScore) || 0;
           }
         });
-        cleanScores[q.id] = countP > 0 ? sumBase : bounded;
-        if (qBonusMax > 0) cleanBonusScores[q.id] = countP > 0 ? sumBonus : bonusEarned;
+        if (countP > 0) {
+          cleanScores[q.id] = sumBase;
+          if (qBonusMax > 0) cleanBonusScores[q.id] = sumBonus;
+        }
         const effPeriods = Math.max(1, countP);
-        totalParentPoints += cleanScores[q.id] + (cleanBonusScores[q.id] || 0);
-        totalBonusPts += cleanBonusScores[q.id] || 0;
+        totalParentPoints += (Number(cleanScores[q.id]) || 0) + (Number(cleanBonusScores[q.id]) || 0);
+        totalBonusPts += Number(cleanBonusScores[q.id]) || 0;
         maxParentPoints += qMax * effPeriods + qBonusMax * effPeriods;
       } else {
-        if (!existingRec.parentVerified || hasPostSubmitUnlock || allowPreDeadlineEdit) {
+        if (cadEval.isOpen && (!existingRec.parentVerified || hasPostSubmitUnlock || allowPreDeadlineEdit)) {
           cleanScores[q.id] = bounded;
           if (qBonusMax > 0) cleanBonusScores[q.id] = bonusEarned;
         }

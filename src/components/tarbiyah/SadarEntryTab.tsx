@@ -35,6 +35,7 @@ import {
   hasPendingQuestionsInActivePeriod,
   mergeSidePeriodSubmission,
   partitionQuestionsByPendingPriority,
+  resolveActiveWeeklyPeriodKey,
   sortQuestionsPinnedFirst,
 } from "../../utils/tarbiyahCadence";
 
@@ -42,6 +43,7 @@ interface SadarEntryTabProps {
   cycle: TarbiyahCycle;
   students: Student[];
   availableClasses: string[];
+  defaultEvaluatorName?: string;
   onUpdateCycle: (updater: (prev: TarbiyahCycle) => TarbiyahCycle) => void;
   onOpenQuickAdd: () => void;
   onOpenCsvImporter: () => void;
@@ -55,6 +57,7 @@ export default function SadarEntryTab({
   cycle,
   students,
   availableClasses,
+  defaultEvaluatorName = "സദർ ഉസ്താദ്",
   onUpdateCycle,
   onOpenQuickAdd,
   onOpenCsvImporter,
@@ -77,7 +80,8 @@ export default function SadarEntryTab({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [entryFilter, setEntryFilter] = useState<EntryFilter>("all");
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
-  const [studentRoleView, setStudentRoleView] = useState<"teacher" | "parent">("teacher");
+  const [roleViewByStudent, setRoleViewByStudent] = useState<Record<string, "teacher" | "parent">>({});
+  const [evaluatorName, setEvaluatorName] = useState<string>(defaultEvaluatorName || "സദർ ഉസ്താദ്");
   const [pinEditStudent, setPinEditStudent] = useState<Student | null>(null);
   const [pinDraftValue, setPinDraftValue] = useState("");
 
@@ -136,7 +140,7 @@ export default function SadarEntryTab({
 
   const classLockEval = evaluateParentEntryLockStatus(cycle, effectiveClass);
   const todayKey = getLocalPeriodKey("daily");
-  const weekKey = getLocalPeriodKey("weekly");
+  const weekKey = resolveActiveWeeklyPeriodKey(cycle, "teacher");
 
   const getDraftScoreForPeriod = (rec: StudentTarbiyahRecord | undefined, qId: string, cadence: "daily" | "weekly" | "term") => {
     if (!rec) return undefined;
@@ -186,6 +190,7 @@ export default function SadarEntryTab({
         periodBonusChecked: bonusMap,
         skippedDates: prev.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: prev.cadenceSchedules?.weekly?.skippedWeeks,
+        cycle: prev,
         studentMeta: {
           studentId: student.id,
           studentName: student.name,
@@ -194,7 +199,7 @@ export default function SadarEntryTab({
           rollNo: String(student.rollNo ?? student.rollNumber ?? ""),
           admissionNumber: student.admissionNumber,
         },
-        evaluatorName: "സദർ ഉസ്താദ്",
+        evaluatorName: evaluatorName.trim() || "സദർ ഉസ്താദ്",
       });
 
       return {
@@ -297,7 +302,7 @@ export default function SadarEntryTab({
   return (
     <div className="space-y-4">
       {/* Top Controls */}
-      <div className={`p-4 rounded-3xl border space-y-3 ${surfaceCls}`}>
+      <div className={`p-4 rounded-2xl border space-y-3 ${surfaceCls}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -335,7 +340,15 @@ export default function SadarEntryTab({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={evaluatorName}
+              onChange={(e) => setEvaluatorName(e.target.value)}
+              placeholder="വിലയിരുത്തുന്ന ആളുടെ പേര്"
+              aria-label="വിലയിരുത്തുന്ന ആളുടെ പേര്"
+              className={`min-h-[44px] w-44 px-3 rounded-xl border text-xs font-bold ${inputCls}`}
+            />
             <button
               type="button"
               onClick={onOpenQuickAdd}
@@ -343,7 +356,7 @@ export default function SadarEntryTab({
                 themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <UserPlus className="w-4 h-4 text-teal-600" />
+              <UserPlus className="w-4 h-4 text-emerald-600" />
               <span>+ കുട്ടി</span>
             </button>
             <button
@@ -353,7 +366,7 @@ export default function SadarEntryTab({
                 themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <FileSpreadsheet className="w-4 h-4 text-teal-600" />
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
               <span>CSV ഇംപോർട്ട്</span>
             </button>
           </div>
@@ -384,7 +397,7 @@ export default function SadarEntryTab({
                 type="button"
                 onClick={() => setEntryFilter(f.id)}
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
-                  entryFilter === f.id ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+                  entryFilter === f.id ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                 }`}
               >
                 {f.label}
@@ -396,7 +409,7 @@ export default function SadarEntryTab({
 
       {/* Students List */}
       {classStudents.length === 0 ? (
-        <div className={`p-8 rounded-3xl border text-center text-sm text-slate-500 ${surfaceCls}`}>
+        <div className={`p-8 rounded-2xl border text-center text-sm text-slate-500 ${surfaceCls}`}>
           ഈ ക്ലാസിൽ തിരഞ്ഞെടുത്ത ഫിൽറ്റർ അനുസരിച്ച് കുട്ടികളില്ല.
         </div>
       ) : (
@@ -405,6 +418,7 @@ export default function SadarEntryTab({
             const cls = normalizeTarbiyahClassName(st.classLevel);
             const rec = cycle.records?.[cls]?.[st.id];
             const isExpanded = expandedStudentId === st.id;
+            const studentRoleView = roleViewByStudent[st.id] || "teacher";
             const pPeriod = hasPendingQuestionsInActivePeriod(cycle.questions, rec, "parent", cycle);
             const tPeriod = hasPendingQuestionsInActivePeriod(cycle.questions, rec, "teacher", cycle);
             const pDone = pPeriod.openQuestionCount > 0 ? !pPeriod.hasPending : hasTarbiyahParentCompleted(rec);
@@ -419,7 +433,7 @@ export default function SadarEntryTab({
             );
 
             return (
-              <div key={st.id} className={`rounded-3xl border overflow-hidden ${surfaceCls}`}>
+              <div key={st.id} className={`rounded-2xl border overflow-hidden ${surfaceCls}`}>
                 <button
                   type="button"
                   onClick={() => setExpandedStudentId(isExpanded ? null : st.id)}
@@ -451,7 +465,7 @@ export default function SadarEntryTab({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right tabular-nums">
-                      <div className="text-sm font-black font-mono text-teal-600 dark:text-teal-400">
+                      <div className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">
                         {rec?.totalScore || 0}/{rec?.maxTotalScore || 0}
                       </div>
                       <div className="text-[11px] font-mono text-slate-500">{rec?.percentage || 0}%</div>
@@ -467,21 +481,21 @@ export default function SadarEntryTab({
                       <div className={`inline-flex p-1 rounded-xl border ${inputCls}`}>
                         <button
                           type="button"
-                          onClick={() => setStudentRoleView("teacher")}
+                          onClick={() => setRoleViewByStudent((prev) => ({ ...prev, [st.id]: "teacher" }))}
                           className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-                            studentRoleView === "teacher" ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+                            studentRoleView === "teacher" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                           }`}
                         >
                           ഉസ്താദ് മൂല്യനിർണ്ണയം {tPeriod.pendingCount > 0 ? `(${tPeriod.pendingCount} ബാക്കി)` : ""}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setStudentRoleView("parent")}
+                          onClick={() => setRoleViewByStudent((prev) => ({ ...prev, [st.id]: "parent" }))}
                           className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-                            studentRoleView === "parent" ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+                            studentRoleView === "parent" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          രക്ഷിതാവ് (Read-Only) {pPeriod.pendingCount > 0 ? `(${pPeriod.pendingCount} ബാക്കി)` : ""}
+                          രക്ഷിതാവ് (കാണാൻ മാത്രം) {pPeriod.pendingCount > 0 ? `(${pPeriod.pendingCount} ബാക്കി)` : ""}
                         </button>
                       </div>
 
@@ -511,7 +525,7 @@ export default function SadarEntryTab({
                               themeDark ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-700"
                             }`}
                           >
-                            <KeyRound className="w-3.5 h-3.5 text-teal-600" />
+                            <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
                             <span>PIN മാറ്റുക</span>
                           </button>
                         )}
@@ -606,7 +620,7 @@ export default function SadarEntryTab({
                             {timeline.length > 0 && (
                               <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs space-y-1">
                                 <div className="font-bold text-slate-600 dark:text-slate-300">
-                                  മുൻ പിരീഡ് രേഖകൾ (Read-Only)
+                                  മുൻ പിരീഡ് രേഖകൾ
                                 </div>
                                 <div className="flex flex-wrap gap-2 text-[11px] font-mono text-slate-500 tabular-nums">
                                   {timeline.map((item) => (
@@ -620,7 +634,7 @@ export default function SadarEntryTab({
 
                             {/* Remarks */}
                             <div className="space-y-1">
-                              <label className="block text-xs font-bold">ഉസ്താദ് / സദർ കുറിപ്പ് (Remarks)</label>
+                              <label className="block text-xs font-bold">ഉസ്താദ് / സദർ കുറിപ്പ്</label>
                               <input
                                 type="text"
                                 value={rec?.remarks || ""}
@@ -681,7 +695,7 @@ export default function SadarEntryTab({
       {/* Inline Custom PIN Modal */}
       {pinEditStudent && onUpsertStudentPin && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className={`w-full max-w-sm rounded-3xl border p-5 space-y-4 ${surfaceCls}`}>
+          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${surfaceCls}`}>
             <h4 className="text-base font-black">കസ്റ്റം PIN തിരുത്തുക · {pinEditStudent.name}</h4>
             <input
               type="text"
@@ -704,7 +718,7 @@ export default function SadarEntryTab({
                   onUpsertStudentPin(pinEditStudent, pinDraftValue.trim());
                   setPinEditStudent(null);
                 }}
-                className="min-h-[44px] px-4 rounded-xl bg-teal-600 text-white text-xs font-extrabold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
               >
                 സേവ് ചെയ്യുക
               </button>

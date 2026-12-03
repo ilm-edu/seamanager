@@ -90,13 +90,12 @@ export default function SadarRemindersStaffTab({
     );
   }, [matrix]);
 
-  const sendWhatsApp = (phone: string | undefined, message: string) => {
+  const buildWaUrl = (phone: string | undefined, message: string) => {
     const cleanPhone = String(phone || "").replace(/\D/g, "");
     const target = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-    const url = target
+    return target
       ? `https://wa.me/${target}?text=${encodeURIComponent(message)}`
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
-    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const buildStudentParentMessage = (st: Student) => {
@@ -142,21 +141,21 @@ export default function SadarRemindersStaffTab({
           { label: "ഉസ്താദുമാർ പൂർത്തിയാക്കി", val: totals.usthadDone, sub: `${totals.students > 0 ? Math.round((totals.usthadDone / totals.students) * 100) : 0}%` },
           { label: "രണ്ടും പൂർത്തിയായത്", val: totals.bothDone, sub: `${totals.students > 0 ? Math.round((totals.bothDone / totals.students) * 100) : 0}%` },
         ].map((m) => (
-          <div key={m.label} className={`p-4 rounded-3xl border ${surfaceCls}`}>
+          <div key={m.label} className={`p-4 rounded-2xl border ${surfaceCls}`}>
             <div className="text-xs font-bold text-slate-500 dark:text-slate-400">{m.label}</div>
             <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
               <span className="text-2xl font-black font-mono">{m.val}</span>
-              <span className="text-xs font-mono font-bold text-teal-600 dark:text-teal-400">{m.sub}</span>
+              <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">{m.sub}</span>
             </div>
           </div>
         ))}
       </div>
 
       {/* Role Switch & Period Pending Breakdown */}
-      <div className={`p-4 rounded-3xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${surfaceCls}`}>
+      <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${surfaceCls}`}>
         <div className={`inline-flex p-1 rounded-xl border ${themeDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
           {[
-            { id: "all", label: "എല്ലാവരും (Both)" },
+            { id: "all", label: "എല്ലാവരും" },
             { id: "usthad", label: "ഉസ്താദ് വിഭാഗം" },
             { id: "parent", label: "രക്ഷിതാവ് വിഭാഗം" },
           ].map((tab) => (
@@ -165,7 +164,7 @@ export default function SadarRemindersStaffTab({
               type="button"
               onClick={() => setRoleView(tab.id as "all" | "usthad" | "parent")}
               className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-                roleView === tab.id ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+                roleView === tab.id ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
               }`}
             >
               {tab.label}
@@ -176,20 +175,20 @@ export default function SadarRemindersStaffTab({
         <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
           {roleView !== "parent" && (
             <span>
-              ഉസ്താദ് ബാക്കി · Daily {periodPendingSummary.teacher.daily} · Weekly {periodPendingSummary.teacher.weekly} · Term {periodPendingSummary.teacher.term}
+              ഉസ്താദ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.teacher.daily} · ആഴ്ചതോറും {periodPendingSummary.teacher.weekly} · ടേം {periodPendingSummary.teacher.term}
             </span>
           )}
           {roleView === "all" && <span className="mx-2 text-slate-400">|</span>}
           {roleView !== "usthad" && (
             <span>
-              രക്ഷിതാവ് ബാക്കി · Daily {periodPendingSummary.parent.daily} · Weekly {periodPendingSummary.parent.weekly} · Term {periodPendingSummary.parent.term}
+              രക്ഷിതാവ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.parent.daily} · ആഴ്ചതോറും {periodPendingSummary.parent.weekly} · ടേം {periodPendingSummary.parent.term}
             </span>
           )}
         </div>
       </div>
 
       {/* Class-Division Matrix */}
-      <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+      <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-black">ക്ലാസ്സ് & ഡിവിഷൻ പുരോഗതി</h3>
@@ -269,9 +268,9 @@ export default function SadarRemindersStaffTab({
 
       {/* Staff Effort Leaderboard */}
       {roleView !== "parent" && (
-        <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+        <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
           <div>
-            <h3 className="text-base font-black">ഉസ്താദുമാരുടെ പുരോഗതി (Staff Effort)</h3>
+            <h3 className="text-base font-black">ഉസ്താദുമാരുടെ പുരോഗതി</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               ഓരോ ക്ലാസ് ഉസ്താദും പൂർത്തിയാക്കിയ മൂല്യനിർണ്ണയങ്ങളുടെ ശതമാനം.
             </p>
@@ -280,36 +279,51 @@ export default function SadarRemindersStaffTab({
             <p className="text-xs text-slate-500 py-3">ഉസ്താദുമാരുടെ ലിസ്റ്റ് ലഭ്യമല്ല.</p>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {staffRows.map((u, idx) => (
-                <div key={u.usthadId} className="py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono font-black text-teal-600 dark:text-teal-400 tabular-nums">
-                        #{idx + 1}
-                      </span>
-                      <span className="text-sm font-bold truncate">{u.usthadName}</span>
+              {staffRows.map((u, idx) => {
+                const msg = `${madrasaName}\nപ്രിയ ${u.usthadName},\n"${cycle.title}" തർബിയ്യത്ത് എൻട്രിയിൽ ${u.totalAssigned - u.evaluatedCount} കുട്ടികൾ ബാക്കിയുണ്ട്. ദയവായി ഉടൻ പൂർത്തിയാക്കുക.`;
+                return (
+                  <div key={u.usthadId} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-bold truncate">{u.usthadName}</span>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {u.classLabel} · ഉസ്താദ് {u.evaluatedCount}/{u.totalAssigned} ({u.completionPct}%) · രക്ഷിതാവ് {u.parentVerifiedCount}/{u.totalAssigned}
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {u.classLabel} · ഉസ്താദ് {u.evaluatedCount}/{u.totalAssigned} ({u.completionPct}%) · രക്ഷിതാവ് {u.parentVerifiedCount}/{u.totalAssigned}
-                    </div>
+                    {u.evaluatedCount < u.totalAssigned && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={buildWaUrl(u.phone, msg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          <span>ഓർമ്മിപ്പിക്കുക</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => copyText(`staff_${u.usthadId}`, msg)}
+                          title="മെസ്സേജ് കോപ്പി ചെയ്യുക"
+                          className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                            themeDark ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {copiedId === `staff_${u.usthadId}` ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {u.evaluatedCount < u.totalAssigned && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        sendWhatsApp(
-                          u.phone,
-                          `${madrasaName}\nപ്രിയ ${u.usthadName},\n"${cycle.title}" തർബിയ്യത്ത് എൻട്രിയിൽ ${u.totalAssigned - u.evaluatedCount} കുട്ടികൾ ബാക്കിയുണ്ട്. ദയവായി ഉടൻ പൂർത്തിയാക്കുക.`
-                        )
-                      }
-                      className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>ഓർമ്മിപ്പിക്കുക</span>
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -318,7 +332,7 @@ export default function SadarRemindersStaffTab({
       {/* Remaining Students Modal */}
       {modalRow && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className={`w-full sm:max-w-xl max-h-[88vh] rounded-t-3xl sm:rounded-3xl border flex flex-col overflow-hidden ${surfaceCls}`}>
+          <div className={`w-full sm:max-w-xl max-h-[88vh] rounded-t-2xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceCls}`}>
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div>
                 <h4 className="text-base font-black">{modalRow.label} · ബാക്കിയുള്ളവർ</h4>
@@ -340,7 +354,7 @@ export default function SadarRemindersStaffTab({
                 type="button"
                 onClick={() => setModalSide("parent")}
                 className={`flex-1 min-h-[44px] rounded-xl text-xs font-bold cursor-pointer ${
-                  modalSide === "parent" ? "bg-teal-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  modalSide === "parent" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
                 രക്ഷിതാവ് ബാക്കി ({modalRow.pendingParents.length})
@@ -349,7 +363,7 @@ export default function SadarRemindersStaffTab({
                 type="button"
                 onClick={() => setModalSide("usthad")}
                 className={`flex-1 min-h-[44px] rounded-xl text-xs font-bold cursor-pointer ${
-                  modalSide === "usthad" ? "bg-teal-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  modalSide === "usthad" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
                 ഉസ്താദ് ബാക്കി ({modalRow.pendingUsthads.length})
@@ -362,54 +376,70 @@ export default function SadarRemindersStaffTab({
                   എല്ലാവരും പൂർത്തിയാക്കി!
                 </p>
               ) : (
-                (modalSide === "parent" ? modalRow.pendingParents : modalRow.pendingUsthads).map((st) => (
-                  <div
-                    key={st.id}
-                    className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                      themeDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">
-                        #{st.rollNo ?? st.rollNumber ?? "-"} {st.name}
+                (modalSide === "parent" ? modalRow.pendingParents : modalRow.pendingUsthads).map((st) => {
+                  const pMsg = buildStudentParentMessage(st);
+                  return (
+                    <div
+                      key={st.id}
+                      className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        themeDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold truncate">
+                          #{st.rollNo ?? st.rollNumber ?? "-"} {st.name}
+                        </div>
+                        <div className="text-xs text-slate-500">{st.fatherName || "—"}</div>
                       </div>
-                      <div className="text-xs text-slate-500">{st.fatherName || "—"}</div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {modalSide === "parent" ? (
-                        <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {modalSide === "parent" ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onUnlockStudent(st.id)}
+                              className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>അൺലോക്ക്</span>
+                            </button>
+                            <a
+                              href={buildWaUrl(st.phone, pMsg)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>WhatsApp</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => copyText(`st_${st.id}`, pMsg)}
+                              title="മെസ്സേജ് കോപ്പി ചെയ്യുക"
+                              className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-300 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                            >
+                              {copiedId === `st_${st.id}` ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => onUnlockStudent(st.id)}
-                            className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            onClick={() => {
+                              setModalRow(null);
+                              onJumpToEntry();
+                            }}
+                            className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                           >
-                            <Unlock className="w-3.5 h-3.5 text-teal-600" />
-                            <span>അൺലോക്ക്</span>
+                            എൻട്രിയിലേക്ക് പോകുക
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => sendWhatsApp(st.phone, buildStudentParentMessage(st))}
-                            className="min-h-[40px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>WhatsApp</span>
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalRow(null);
-                            onJumpToEntry();
-                          }}
-                          className="min-h-[40px] px-3 rounded-xl bg-teal-600 text-white text-xs font-bold cursor-pointer"
-                        >
-                          എൻട്രിയിലേക്ക് പോകുക
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

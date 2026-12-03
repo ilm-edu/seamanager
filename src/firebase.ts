@@ -25,6 +25,23 @@ try {
 
 // Ignore transient background IndexedDB "Database is closing/hidden" and offline fallback warnings in preview iframes
 if (typeof window !== "undefined") {
+  const isTransientFirestoreOfflineNotice = (text: string): boolean =>
+    text.includes("Could not reach Cloud Firestore backend") ||
+    text.includes("client will operate in offline mode") ||
+    (text.includes("@firebase/firestore") && text.includes("code=unavailable"));
+
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    const joined = args
+      .map((a) => (typeof a === "string" ? a : a instanceof Error ? a.message : ""))
+      .join(" ");
+    if (isTransientFirestoreOfflineNotice(joined)) {
+      console.warn("Handled transient Firestore offline/reconnect notice:", joined);
+      return;
+    }
+    origConsoleError(...args);
+  };
+
   window.addEventListener("unhandledrejection", (event) => {
     const reasonStr = event?.reason?.message || event?.reason?.toString?.() || "";
     if (
@@ -71,7 +88,7 @@ try {
 
 export { auth };
 
-// Initialize Firestore with robust local offline cache and forced long-polling to prevent WebSocket failures in iframes
+// Initialize Firestore with robust local offline cache and auto-detected long polling for reliable iframe & proxy streaming
 let firestoreDb;
 try {
   firestoreDb = initializeFirestore(
@@ -80,8 +97,7 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
-      // experimentalForceLongPolling avoids the failed WebSocket handshake in sandboxed iframe environments
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId || undefined
   );
@@ -144,6 +160,9 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {

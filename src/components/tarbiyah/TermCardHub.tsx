@@ -5,12 +5,13 @@ import {
   Award,
   CheckCircle2,
   Copy,
-  Edit3,
   FolderOpen,
+  Pencil,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   Student,
@@ -31,11 +32,15 @@ export interface TermCardHubProps {
   students: Student[];
   onOpenWorkspace: (cycleId: string, initialTab?: "entry" | "reminders" | "ranks" | "questions" | "settings") => void;
   onCreateNew: () => void;
+  onEditCycle: (cycle: TarbiyahCycle) => void;
   onResumeDraft?: (cycle: TarbiyahCycle) => void;
   onDuplicate: (cycle: TarbiyahCycle) => void;
   onArchiveToggle: (cycle: TarbiyahCycle) => void;
   onRequestDelete: (cycle: TarbiyahCycle) => void;
   onOpenMasterSummary: () => void;
+  highlightedCycleId?: string | null;
+  hubFeedback?: { title: string; subtitle: string } | null;
+  onDismissHubFeedback?: () => void;
   themeDark?: boolean;
 }
 
@@ -47,11 +52,15 @@ export default function TermCardHub({
   students,
   onOpenWorkspace,
   onCreateNew,
+  onEditCycle,
   onResumeDraft,
   onDuplicate,
   onArchiveToggle,
   onRequestDelete,
   onOpenMasterSummary,
+  highlightedCycleId = null,
+  hubFeedback = null,
+  onDismissHubFeedback,
   themeDark = false,
 }: TermCardHubProps) {
   const [searchTerm, setSearchTerm] = useState("");
@@ -135,12 +144,43 @@ export default function TermCardHub({
 
   return (
     <div className="space-y-4">
+      {hubFeedback && (
+        <div
+          role="status"
+          className={`p-3.5 sm:p-4 rounded-2xl border flex items-start justify-between gap-3 ${
+            themeDark
+              ? "bg-emerald-950/50 border-emerald-700/80 text-emerald-100"
+              : "bg-emerald-50 border-emerald-300 text-emerald-950"
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-black">{hubFeedback.title}</div>
+              <div className="text-[11px] sm:text-xs text-emerald-800 dark:text-emerald-300 mt-0.5">
+                {hubFeedback.subtitle}
+              </div>
+            </div>
+          </div>
+          {onDismissHubFeedback && (
+            <button
+              type="button"
+              onClick={onDismissHubFeedback}
+              aria-label="സന്ദേശം അടയ്ക്കുക"
+              className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Header & Action Bar */}
-      <div className={`p-4 sm:p-5 rounded-3xl border ${surfaceCls}`}>
+      <div className={`p-4 sm:p-5 rounded-2xl border ${surfaceCls}`}>
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-lg sm:text-xl font-black tracking-tight">
-              തർബിയ്യത്ത് ടേമുകൾ (Terms Hub)
+              തർബിയ്യത്ത് ടേമുകൾ
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
               ആകെ {counts.all} ടേമുകൾ · {counts.active} സജീവം · {counts.archived} ആർക്കൈവ്
@@ -164,7 +204,7 @@ export default function TermCardHub({
             <button
               type="button"
               onClick={onCreateNew}
-              className="min-h-[44px] px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
             >
               <Plus className="w-4 h-4" />
               <span>പുതിയ തർബിയ്യത്ത്</span>
@@ -183,8 +223,8 @@ export default function TermCardHub({
               placeholder="ടേമിന്റെ പേര് തിരയുക..."
               className={`w-full min-h-[44px] pl-9 pr-3 rounded-xl border text-sm outline-none transition ${
                 themeDark
-                  ? "bg-slate-950 border-slate-800 text-white focus:border-teal-500"
-                  : "bg-slate-50 border-slate-200 text-slate-900 focus:border-teal-600 focus:bg-white"
+                  ? "bg-slate-950 border-slate-800 text-white focus:border-emerald-500"
+                  : "bg-slate-50 border-slate-200 text-slate-900 focus:border-emerald-600 focus:bg-white"
               }`}
             />
           </div>
@@ -204,7 +244,7 @@ export default function TermCardHub({
                 onClick={() => setStatusFilter(tab.id)}
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition tabular-nums ${
                   statusFilter === tab.id
-                    ? "bg-teal-600 text-white"
+                    ? "bg-emerald-600 text-white"
                     : themeDark
                       ? "text-slate-300 hover:bg-slate-900"
                       : "text-slate-600 hover:bg-white"
@@ -219,8 +259,8 @@ export default function TermCardHub({
 
       {/* Empty State */}
       {cycles.length === 0 ? (
-        <div className={`p-8 sm:p-12 rounded-3xl border text-center space-y-4 ${surfaceCls}`}>
-          <div className="w-12 h-12 rounded-2xl bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400 flex items-center justify-center mx-auto">
+        <div className={`p-8 sm:p-12 rounded-2xl border text-center space-y-4 ${surfaceCls}`}>
+          <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
             <Sparkles className="w-6 h-6" />
           </div>
           <div className="max-w-md mx-auto space-y-1.5">
@@ -234,41 +274,51 @@ export default function TermCardHub({
           <button
             type="button"
             onClick={onCreateNew}
-            className="min-h-[44px] px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition"
+            className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition"
           >
             <Plus className="w-4 h-4" />
             <span>ആദ്യത്തെ തർബിയ്യത്ത് നിർമ്മിക്കുക</span>
           </button>
         </div>
       ) : filtered.length === 0 ? (
-        <div className={`p-8 rounded-3xl border text-center text-sm text-slate-500 ${surfaceCls}`}>
+        <div className={`p-8 rounded-2xl border text-center text-sm text-slate-500 ${surfaceCls}`}>
           തിരഞ്ഞെടുത്ത വിഭാഗത്തിൽ ടേമുകൾ ഒന്നും കണ്ടെത്തിയില്ല.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtered.map(({ cycle, lifecycle, visEval, pubEval, stats, maxPts, cadenceSummary }) => {
             const isSelected = cycle.id === activeCycleId;
+            const isHighlighted = Boolean(highlightedCycleId && cycle.id === highlightedCycleId);
             return (
               <div
                 key={cycle.id}
-                className={`p-4 sm:p-5 rounded-3xl border flex flex-col justify-between gap-4 transition ${
-                  isSelected
+                className={`p-4 sm:p-5 rounded-2xl border flex flex-col justify-between gap-4 transition ${
+                  isHighlighted
                     ? themeDark
-                      ? "bg-slate-900 border-teal-500"
-                      : "bg-white border-teal-600"
-                    : surfaceCls
+                      ? "bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/25"
+                      : "bg-white border-emerald-500 ring-2 ring-emerald-500/20"
+                    : isSelected
+                      ? themeDark
+                        ? "bg-slate-900 border-emerald-500"
+                        : "bg-white border-emerald-600"
+                      : surfaceCls
                 }`}
               >
                 <div className="space-y-3">
                   {/* Card Top Row */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold tabular-nums">
                         <span className={statusToneCls(lifecycle)}>● {statusLabel(lifecycle)}</span>
                         <span className="text-slate-400">·</span>
                         <span className="text-slate-500 dark:text-slate-400 font-mono">
                           {cycle.academicYear}
                         </span>
+                        {isHighlighted && (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">
+                            · ഇപ്പോൾ സേവ് ചെയ്തത്
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-base font-black mt-1 leading-snug line-clamp-2">
                         {cycle.title}
@@ -298,11 +348,11 @@ export default function TermCardHub({
                       <span className="text-slate-500 dark:text-slate-400">
                         രക്ഷിതാവ് {stats.parentCompleted}/{stats.totalStudents} · ഉസ്താദ് {stats.teacherCompleted}/{stats.totalStudents}
                       </span>
-                      <span className="font-mono text-teal-600 dark:text-teal-400">{stats.completionPct}%</span>
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">{stats.completionPct}%</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                       <div
-                        className="h-full bg-teal-600 rounded-full transition-all"
+                        className="h-full bg-emerald-600 rounded-full transition-all"
                         style={{ width: `${Math.min(100, Math.max(0, stats.completionPct))}%` }}
                       />
                     </div>
@@ -318,22 +368,23 @@ export default function TermCardHub({
                         ? onResumeDraft(cycle)
                         : onOpenWorkspace(cycle.id, "entry")
                     }
-                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition whitespace-nowrap"
                   >
                     <FolderOpen className="w-4 h-4 shrink-0" />
                     <span>{lifecycle === "draft" ? "ഡ്രാഫ്റ്റ് തുടരുക" : "തുറക്കുക"}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => onOpenWorkspace(cycle.id, "settings")}
-                    title="സെറ്റിംഗ്സ് എഡിറ്റ് ചെയ്യുക"
-                    className={`min-h-[44px] min-w-[44px] px-2.5 rounded-xl border flex items-center justify-center cursor-pointer transition ${
+                    onClick={() => onEditCycle(cycle)}
+                    title="ഈ തർബിയ്യത്ത് എഡിറ്റ് ചെയ്യുക"
+                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0 ${
                       themeDark
-                        ? "border-slate-800 text-slate-300 hover:bg-slate-800"
-                        : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                        ? "border-slate-700 text-slate-100 hover:bg-slate-800"
+                        : "border-slate-300 text-slate-800 hover:bg-slate-50"
                     }`}
                   >
-                    <Edit3 className="w-4 h-4" />
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>എഡിറ്റ്</span>
                   </button>
                   <button
                     type="button"

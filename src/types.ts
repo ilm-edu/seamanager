@@ -1191,6 +1191,11 @@ export interface TarbiyahPublishCheckpoint {
   >;
 }
 
+export interface TarbiyahDailySideWindow {
+  startTime?: string; // HH:mm
+  endTime?: string; // HH:mm
+}
+
 export interface TarbiyahQuestion {
   id: string;
   title: string;
@@ -1200,6 +1205,10 @@ export interface TarbiyahQuestion {
   answerType: TarbiyahAnswerType; // "stars", "mcq_points", "yes_no", "slider", "grade_pills", "numeric", "namaz_options"
   maxPoints: number;
   cadence?: TarbiyahQuestionCadence; // Question-level frequency: "daily" | "weekly" | "term"
+  dailyTimeBySide?: {
+    parent?: TarbiyahDailySideWindow;
+    teacher?: TarbiyahDailySideWindow;
+  };
   bonusConfig?: TarbiyahBonusConfig; // Optional bonus sub-action (e.g., Tahiyyatul Masjid +2 pt)
   options?: TarbiyahMcqOption[]; // Custom options for namaz_options, mcq_points, grade_pills, yes_no
   starCount?: number; // For stars: number of stars (1-10)
@@ -1276,15 +1285,44 @@ export interface ParentStudentOverride {
   reason?: string;
 }
 
+export interface TarbiyahWeeklyRoleWindow {
+  startDay?: number;  // 0=Sun .. 6=Sat
+  endDay?: number;    // 0=Sun .. 6=Sat
+  startTime?: string; // HH:mm optional
+  endTime?: string;   // HH:mm optional
+}
+
+export interface TarbiyahWeeklyWeekOverride {
+  startYmd?: string;  // YYYY-MM-DD optional exact start date for this week
+  endYmd?: string;    // YYYY-MM-DD optional exact end date for this week
+  startDay?: number;  // 0=Sun .. 6=Sat fallback
+  endDay?: number;    // 0=Sun .. 6=Sat fallback
+  startTime?: string; // HH:mm optional
+  endTime?: string;   // HH:mm optional
+}
+
 export interface TarbiyahCadenceSchedule {
   enabled?: boolean;
   startDate?: string; // ISO date or YYYY-MM-DDTHH:mm
   endDate?: string; // ISO date or YYYY-MM-DDTHH:mm
-  dailyStartTime?: string; // HH:mm
-  dailyEndTime?: string; // HH:mm
+  dailyStartTime?: string; // HH:mm legacy shared default
+  dailyEndTime?: string; // HH:mm legacy shared default
+  parentDailyStartTime?: string; // HH:mm role default for parents
+  parentDailyEndTime?: string; // HH:mm role default for parents
+  teacherDailyStartTime?: string; // HH:mm role default for teachers/usthads
+  teacherDailyEndTime?: string; // HH:mm role default for teachers/usthads
   dueTime?: string; // HH:mm reminder / cutoff reference
-  weeklyStartDay?: number; // 0=Sun .. 6=Sat
-  weeklyEndDay?: number; // 0=Sun .. 6=Sat
+  weeklyStartDay?: number; // 0=Sun .. 6=Sat (legacy shared fallback)
+  weeklyEndDay?: number; // 0=Sun .. 6=Sat (legacy shared fallback)
+  parentWeeklyWindow?: TarbiyahWeeklyRoleWindow;
+  teacherWeeklyWindow?: TarbiyahWeeklyRoleWindow;
+  weekOverrides?: Record<
+    string,
+    {
+      parent?: TarbiyahWeeklyWeekOverride;
+      teacher?: TarbiyahWeeklyWeekOverride;
+    }
+  >;
   skippedDates?: string[]; // YYYY-MM-DD holidays excluded from daily pending & max
   skippedWeeks?: string[]; // YYYY-Www weeks excluded from weekly pending & max
 }
@@ -1656,10 +1694,13 @@ export function computeTarbiyahQuestionMaxPoints(q?: Partial<TarbiyahQuestion> |
     const maxOpt = Math.max(...q.options.map((o) => Number(o?.points) || 0));
     return maxOpt > 0 ? maxOpt : (Number(q.maxPoints) || 5);
   }
-  if (q.answerType === "stars" && (q.starCount != null || q.pointsPerStar != null)) {
-    const sc = Math.min(10, Math.max(1, Number(q.starCount) || 5));
-    const pps = Math.max(1, Number(q.pointsPerStar) || 1);
-    return sc * pps;
+  if (q.answerType === "stars") {
+    if (q.pointsPerStar != null) {
+      const sc = Math.min(10, Math.max(1, Number(q.starCount) || 5));
+      const pps = Math.max(1, Number(q.pointsPerStar) || 1);
+      return Number(q.maxPoints) > 0 ? Number(q.maxPoints) : sc * pps;
+    }
+    return Number(q.maxPoints) > 0 ? Number(q.maxPoints) : (Math.min(10, Math.max(1, Number(q.starCount) || 5)));
   }
   return Number(q.maxPoints) || 5;
 }
@@ -1700,20 +1741,40 @@ export function recalculateStudentTarbiyahRecord(
 ): StudentTarbiyahRecord {
   const enabledTeacherQs = questions.filter(isTarbiyahTeacherQuestion);
   const enabledParentQs = questions.filter(isTarbiyahParentQuestion);
-  const maxTeacherPoints = enabledTeacherQs.reduce((s, q) => s + computeTarbiyahQuestionMaxPoints(q), 0);
-  const maxParentPoints = enabledParentQs.reduce((s, q) => s + computeTarbiyahQuestionMaxPoints(q), 0);
+  const qBonus = (q: TarbiyahQuestion) =>
+    q.bonusConfig?.enabled && Number(q.bonusConfig.points) > 0 ? Number(q.bonusConfig.points) : 0;
+
+  const maxTeacherPoints = enabledTeacherQs.reduce(
+    (s, q) => s + computeTarbiyahQuestionMaxPoints(q) + qBonus(q),
+    0
+  );
+  const maxParentPoints = enabledParentQs.reduce(
+    (s, q) => s + computeTarbiyahQuestionMaxPoints(q) + qBonus(q),
+    0
+  );
 
   const tScores = rec.teacherScores || {};
   const pScores = rec.parentScores || {};
+  const tBonus = rec.teacherBonusScores || {};
+  const pBonus = rec.parentBonusScores || {};
 
   const totalTeacherPoints = enabledTeacherQs.reduce(
-    (sum, q) => sum + (typeof tScores[q.id] === "number" ? Number(tScores[q.id]) || 0 : 0),
+    (sum, q) =>
+      sum +
+      (typeof tScores[q.id] === "number" ? Number(tScores[q.id]) || 0 : 0) +
+      (Number(tBonus[q.id]) || 0),
     0
   );
   const totalParentPoints = enabledParentQs.reduce(
-    (sum, q) => sum + (typeof pScores[q.id] === "number" ? Number(pScores[q.id]) || 0 : 0),
+    (sum, q) =>
+      sum +
+      (typeof pScores[q.id] === "number" ? Number(pScores[q.id]) || 0 : 0) +
+      (Number(pBonus[q.id]) || 0),
     0
   );
+  const bonusPointsTotal =
+    enabledTeacherQs.reduce((s, q) => s + (Number(tBonus[q.id]) || 0), 0) +
+    enabledParentQs.reduce((s, q) => s + (Number(pBonus[q.id]) || 0), 0);
 
   const maxTotalScore = maxTeacherPoints + maxParentPoints;
   const totalScore = totalTeacherPoints + totalParentPoints;
@@ -1725,6 +1786,7 @@ export function recalculateStudentTarbiyahRecord(
     maxParentPoints,
     totalTeacherPoints,
     maxTeacherPoints,
+    bonusPointsTotal,
     totalScore,
     maxTotalScore,
     percentage,

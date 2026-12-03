@@ -1,12 +1,22 @@
 import React, { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, CalendarOff, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, RotateCcw, Trash2 } from "lucide-react";
 import {
   StudentPinSourceType,
   TarbiyahCadenceSchedule,
   TarbiyahCycle,
+  TarbiyahWeeklyRoleWindow,
+  TarbiyahWeeklyWeekOverride,
   buildDefaultClasses1To12,
 } from "../../types";
-import { enumerateProgramWeeks, formatPeriodKeyMl } from "../../utils/tarbiyahCadence";
+import {
+  computeDefaultWeekDatesForSlot,
+  enumerateProgramDays,
+  enumerateProgramWeeks,
+  formatWeeklyWindowSummaryMl,
+  getQuestionCadence,
+  getRoleWeeklyDefaultWindow,
+  resolveWeekEffectiveWindow,
+} from "../../utils/tarbiyahCadence";
 import DateTimeDeadlineInput from "../DateTimeDeadlineInput";
 
 interface SadarSettingsTabProps {
@@ -38,7 +48,7 @@ export default function SadarSettingsTab({
 }: SadarSettingsTabProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState("");
-  const [skipDateInput, setSkipDateInput] = useState("");
+  const [dayMonthFilter, setDayMonthFilter] = useState("ALL");
 
   const normClasses = useMemo(
     () => buildDefaultClasses1To12(availableClasses),
@@ -46,10 +56,47 @@ export default function SadarSettingsTab({
   );
 
   const weeklySched = cycle.cadenceSchedules?.weekly || {};
-  const programWeeks = useMemo(
-    () => enumerateProgramWeeks(weeklySched.startDate || cycle.startDate, weeklySched.endDate || cycle.endDate),
-    [weeklySched.startDate, weeklySched.endDate, cycle.startDate, cycle.endDate]
+  const programDays = useMemo(
+    () => enumerateProgramDays(cycle.startDate, cycle.endDate),
+    [cycle.startDate, cycle.endDate]
   );
+  const programMonths = useMemo(() => {
+    const map = new Map<string, string>();
+    programDays.forEach((d) => {
+      if (!map.has(d.monthKey)) map.set(d.monthKey, d.monthLabelMl);
+    });
+    return Array.from(map.entries()).map(([key, label]) => ({ key, label }));
+  }, [programDays]);
+  const programWeeks = useMemo(
+    () => enumerateProgramWeeks(cycle.startDate, cycle.endDate),
+    [cycle.startDate, cycle.endDate]
+  );
+
+  const cadenceFlags = useMemo(() => {
+    const activeQs = (cycle.questions || []).filter((q) => q && q.enabled !== false);
+    let hasDailyParent = false;
+    let hasDailyTeacher = false;
+    let hasWeeklyParent = false;
+    let hasWeeklyTeacher = false;
+    activeQs.forEach((q) => {
+      const cad = getQuestionCadence(q);
+      if (cad === "daily") {
+        if (q.target === "parent" || q.target === "both") hasDailyParent = true;
+        if (q.target === "teacher" || q.target === "both") hasDailyTeacher = true;
+      } else if (cad === "weekly") {
+        if (q.target === "parent" || q.target === "both") hasWeeklyParent = true;
+        if (q.target === "teacher" || q.target === "both") hasWeeklyTeacher = true;
+      }
+    });
+    return {
+      hasDailyParent,
+      hasDailyTeacher,
+      hasAnyDaily: hasDailyParent || hasDailyTeacher,
+      hasWeeklyParent,
+      hasWeeklyTeacher,
+      hasWeekly: hasWeeklyParent || hasWeeklyTeacher,
+    };
+  }, [cycle.questions]);
 
   const isAllClasses = !cycle.applicableClasses || cycle.applicableClasses === "ALL" || cycle.applicableClasses.length === 0;
 
@@ -70,7 +117,10 @@ export default function SadarSettingsTab({
     patch: Partial<TarbiyahCadenceSchedule>
   ) => {
     onUpdateCycle((prev) => {
-      const nextDaily = { ...(prev.cadenceSchedules?.daily || {}), ...(cadence === "daily" ? patch : {}) };
+      const nextDaily: TarbiyahCadenceSchedule = {
+        ...(prev.cadenceSchedules?.daily || {}),
+        ...(cadence === "daily" ? patch : {}),
+      };
       const nextSched = {
         ...(prev.cadenceSchedules || {}),
         [cadence]: {
@@ -78,15 +128,17 @@ export default function SadarSettingsTab({
           ...patch,
         },
       };
+      const effParentStart = nextDaily.parentDailyStartTime || nextDaily.dailyStartTime || prev.dailyTimeWindow?.startTime || "";
+      const effParentEnd = nextDaily.parentDailyEndTime || nextDaily.dailyEndTime || prev.dailyTimeWindow?.endTime || "";
       return {
         ...prev,
         cadenceSchedules: nextSched,
         ...(cadence === "daily"
           ? {
               dailyTimeWindow: {
-                enabled: Boolean(nextDaily.dailyStartTime && nextDaily.dailyEndTime),
-                startTime: nextDaily.dailyStartTime || prev.dailyTimeWindow?.startTime || "",
-                endTime: nextDaily.dailyEndTime || prev.dailyTimeWindow?.endTime || "",
+                enabled: Boolean(effParentStart && effParentEnd),
+                startTime: effParentStart,
+                endTime: effParentEnd,
               },
             }
           : {}),
@@ -108,7 +160,7 @@ export default function SadarSettingsTab({
   return (
     <div className="space-y-4">
       {/* 1. Basic Info, Applicable Classes & Parent Portal Visibility */}
-      <div className={`p-5 rounded-3xl border space-y-4 ${surfaceCls}`}>
+      <div className={`p-5 rounded-2xl border space-y-4 ${surfaceCls}`}>
         <h3 className="text-base font-black">1. ടേം വിവരങ്ങൾ, ക്ലാസുകൾ & പാരന്റ് പോർട്ടൽ ദൃശ്യത</h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -149,7 +201,7 @@ export default function SadarSettingsTab({
                 }))
               }
               className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                isAllClasses ? "bg-teal-600 text-white border-teal-500" : "border-slate-300 dark:border-slate-700"
+                isAllClasses ? "bg-emerald-600 text-white border-emerald-500" : "border-slate-300 dark:border-slate-700"
               }`}
             >
               {isAllClasses ? "✓ എല്ലാ ക്ലാസുകളും" : "തിരഞ്ഞെടുത്ത ക്ലാസുകൾ"}
@@ -166,7 +218,7 @@ export default function SadarSettingsTab({
                     onClick={() => toggleApplicableClass(cls)}
                     className={`min-h-[44px] px-2 rounded-xl border text-xs font-bold cursor-pointer ${
                       active
-                        ? "bg-teal-600 text-white border-teal-500"
+                        ? "bg-emerald-600 text-white border-emerald-500"
                         : themeDark
                           ? "bg-slate-950 border-slate-800 text-slate-300"
                           : "bg-slate-50 border-slate-200 text-slate-700"
@@ -203,7 +255,7 @@ export default function SadarSettingsTab({
                 }
                 className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                   (cycle.portalVisibility?.mode || "immediate") === m.id
-                    ? "bg-teal-600 text-white border-teal-500"
+                    ? "bg-emerald-600 text-white border-emerald-500"
                     : themeDark
                       ? "bg-slate-950 border-slate-800 text-slate-300"
                       : "bg-slate-50 border-slate-200 text-slate-700"
@@ -249,16 +301,26 @@ export default function SadarSettingsTab({
         </div>
       </div>
 
-      {/* 2. Per-Cadence Start/End Schedule, Skip Dates/Weeks & Global Deadlines */}
-      <div className={`p-5 rounded-3xl border space-y-4 ${surfaceCls}`}>
-        <h3 className="text-base font-black">2. സമയക്രമവും അവധി / ആഴ്ച ഒഴിവാക്കലും (Schedules & Skips)</h3>
+      {/* 2. Program Dates, Role Daily Defaults & Skip Dates/Weeks */}
+      <div className={`p-5 rounded-2xl border space-y-4 ${surfaceCls}`}>
+        <h3 className="text-base font-black">2. സമയക്രമവും അവധി / ആഴ്ച ഒഴിവാക്കലും</h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <DateTimeDeadlineInput
             label="പ്രോഗ്രാം ആരംഭ തീയതി"
             value={cycle.startDate}
             onChange={(v) =>
-              onUpdateCycle((prev) => ({ ...prev, startDate: v, updatedAt: new Date().toISOString() }))
+              onUpdateCycle((prev) => ({
+                ...prev,
+                startDate: v,
+                parentStartDate: v,
+                teacherStartDate: v,
+                cadenceSchedules: {
+                  ...(prev.cadenceSchedules || {}),
+                  term: { ...(prev.cadenceSchedules?.term || {}), startDate: v },
+                },
+                updatedAt: new Date().toISOString(),
+              }))
             }
             defaultTime="00:00"
             isDark={themeDark}
@@ -267,28 +329,17 @@ export default function SadarSettingsTab({
             label="പ്രോഗ്രാം അവസാന തീയതി"
             value={cycle.endDate}
             onChange={(v) =>
-              onUpdateCycle((prev) => ({ ...prev, endDate: v, updatedAt: new Date().toISOString() }))
-            }
-            defaultTime="23:59"
-            isDark={themeDark}
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <DateTimeDeadlineInput
-            label="രക്ഷിതാക്കളുടെ എൻട്രി അവസാന സമയം"
-            value={cycle.parentDeadline}
-            onChange={(v) =>
-              onUpdateCycle((prev) => ({ ...prev, parentDeadline: v, updatedAt: new Date().toISOString() }))
-            }
-            defaultTime="23:59"
-            isDark={themeDark}
-          />
-          <DateTimeDeadlineInput
-            label="ഉസ്താദുമാരുടെ എൻട്രി അവസാന സമയം"
-            value={cycle.teacherDeadline}
-            onChange={(v) =>
-              onUpdateCycle((prev) => ({ ...prev, teacherDeadline: v, updatedAt: new Date().toISOString() }))
+              onUpdateCycle((prev) => ({
+                ...prev,
+                endDate: v,
+                parentDeadline: v,
+                teacherDeadline: v,
+                cadenceSchedules: {
+                  ...(prev.cadenceSchedules || {}),
+                  term: { ...(prev.cadenceSchedules?.term || {}), endDate: v },
+                },
+                updatedAt: new Date().toISOString(),
+              }))
             }
             defaultTime="23:59"
             isDark={themeDark}
@@ -332,242 +383,723 @@ export default function SadarSettingsTab({
           </button>
         </div>
 
-        {/* Daily Cadence + Holiday Skip Dates */}
-        <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-black">Daily (പ്രതിദിന ചോദ്യങ്ങൾ · സമയവും അവധിയും)</span>
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={dailySched.enabled !== false}
-                onChange={(e) => updateCadenceSched("daily", { enabled: e.target.checked })}
-                className="w-4 h-4 accent-teal-600"
-              />
-              <span>സജീവം</span>
-            </label>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ദിവസം തുടക്കം</label>
-              <input
-                type="time"
-                value={dailySched.dailyStartTime || ""}
-                onChange={(e) => updateCadenceSched("daily", { dailyStartTime: e.target.value })}
-                className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ദിവസം അവസാനം</label>
-              <input
-                type="time"
-                value={dailySched.dailyEndTime || ""}
-                onChange={(e) => updateCadenceSched("daily", { dailyEndTime: e.target.value })}
-                className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ആരംഭ തീയതി</label>
-              <input
-                type="date"
-                value={(dailySched.startDate || "").split("T")[0]}
-                onChange={(e) => updateCadenceSched("daily", { startDate: e.target.value })}
-                className={`w-full min-h-[44px] px-2 rounded-xl border text-xs font-mono ${surfaceCls}`}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">അവസാന തീയതി</label>
-              <input
-                type="date"
-                value={(dailySched.endDate || "").split("T")[0]}
-                onChange={(e) => updateCadenceSched("daily", { endDate: e.target.value })}
-                className={`w-full min-h-[44px] px-2 rounded-xl border text-xs font-mono ${surfaceCls}`}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2 pt-1">
-            <label className="block text-[11px] font-bold">അവധി / ഒഴിവാക്കിയ ദിവസങ്ങൾ (Skipped Dates)</label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="date"
-                value={skipDateInput}
-                onChange={(e) => setSkipDateInput(e.target.value)}
-                className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-mono ${surfaceCls}`}
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const clean = skipDateInput.trim();
-                  if (!clean) return;
-                  const cur = dailySched.skippedDates || [];
-                  if (!cur.includes(clean)) {
-                    updateCadenceSched("daily", { skippedDates: [...cur, clean].sort() });
-                  }
-                  setSkipDateInput("");
-                }}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <CalendarOff className="w-3.5 h-3.5 text-amber-600" />
-                <span>അവധി ചേർക്കുക</span>
-              </button>
-            </div>
-            {(dailySched.skippedDates?.length || 0) > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {dailySched.skippedDates!.map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() =>
-                      updateCadenceSched("daily", {
-                        skippedDates: (dailySched.skippedDates || []).filter((x) => x !== d),
-                      })
-                    }
-                    className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[11px] font-mono font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>{formatPeriodKeyMl(d)}</span>
-                    <X className="w-3 h-3" />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Weekly Cadence + Skip Weeks */}
-        <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-black">Weekly (ആഴ്ചതോറും · ആഴ്ച സ്കിപ്പ്)</span>
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={weeklySched.enabled !== false}
-                onChange={(e) => updateCadenceSched("weekly", { enabled: e.target.checked })}
-                className="w-4 h-4 accent-teal-600"
-              />
-              <span>സജീവം</span>
-            </label>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ആഴ്ച ആരംഭ ദിവസം</label>
-              <select
-                value={weeklySched.weeklyStartDay ?? 4}
-                onChange={(e) => updateCadenceSched("weekly", { weeklyStartDay: Number(e.target.value) })}
-                className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${surfaceCls}`}
-              >
-                {WEEKDAYS.map((d) => (
-                  <option key={d.val} value={d.val}>{d.label}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ആഴ്ച അവസാന ദിവസം</label>
-              <select
-                value={weeklySched.weeklyEndDay ?? 5}
-                onChange={(e) => updateCadenceSched("weekly", { weeklyEndDay: Number(e.target.value) })}
-                className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${surfaceCls}`}
-              >
-                {WEEKDAYS.map((d) => (
-                  <option key={d.val} value={d.val}>{d.label}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">ആരംഭ തീയതി</label>
-              <input
-                type="date"
-                value={(weeklySched.startDate || "").split("T")[0]}
-                onChange={(e) => updateCadenceSched("weekly", { startDate: e.target.value })}
-                className={`w-full min-h-[44px] px-2 rounded-xl border text-xs font-mono ${surfaceCls}`}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold mb-1">അവസാന തീയതി</label>
-              <input
-                type="date"
-                value={(weeklySched.endDate || "").split("T")[0]}
-                onChange={(e) => updateCadenceSched("weekly", { endDate: e.target.value })}
-                className={`w-full min-h-[44px] px-2 rounded-xl border text-xs font-mono ${surfaceCls}`}
-              />
-            </div>
-          </div>
-
-          {programWeeks.length > 0 && (
-            <div className="space-y-1.5 pt-1">
-              <label className="block text-[11px] font-bold">
-                ഒഴിവാക്കേണ്ട ആഴ്ചകൾ (ടാപ്പ് ചെയ്ത് Skip ചെയ്യാം · {programWeeks.length} ആഴ്ചകൾ)
+        {/* Daily Role Default Timing & Dated Day Cards (only if Daily questions exist) */}
+        {cadenceFlags.hasAnyDaily && (
+          <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black">പ്രതിദിന സമയവും ദിവസ കാർഡുകളും</span>
+              <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dailySched.enabled !== false}
+                  onChange={(e) => updateCadenceSched("daily", { enabled: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600"
+                />
+                <span>സജീവം</span>
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-1">
-                {programWeeks.map((wk) => {
-                  const skipped = weeklySched.skippedWeeks || [];
-                  const isSkipped = skipped.includes(wk.weekKey);
-                  return (
-                    <button
-                      key={wk.weekKey}
-                      type="button"
-                      onClick={() =>
-                        updateCadenceSched("weekly", {
-                          skippedWeeks: isSkipped
-                            ? skipped.filter((w) => w !== wk.weekKey)
-                            : [...skipped, wk.weekKey],
+            </div>
+
+            <div
+              className={`grid grid-cols-1 ${
+                cadenceFlags.hasDailyParent && cadenceFlags.hasDailyTeacher ? "sm:grid-cols-2" : ""
+              } gap-3`}
+            >
+              {cadenceFlags.hasDailyParent && (
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold">രക്ഷിതാവിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="time"
+                      value={dailySched.parentDailyStartTime || dailySched.dailyStartTime || ""}
+                      onChange={(e) =>
+                        updateCadenceSched("daily", {
+                          parentDailyStartTime: e.target.value,
+                          dailyStartTime: e.target.value,
                         })
                       }
-                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-left transition cursor-pointer ${
-                        isSkipped
-                          ? "border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300"
-                          : surfaceCls
-                      }`}
-                    >
-                      <div className="text-[11px] font-black flex items-center justify-between gap-1">
-                        <span>{wk.labelMl}</span>
-                        <span>{isSkipped ? "Skip" : "✓"}</span>
-                      </div>
-                      <div className="text-[10px] opacity-75 truncate">{wk.rangeLabel}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
+                    />
+                    <input
+                      type="time"
+                      value={dailySched.parentDailyEndTime || dailySched.dailyEndTime || ""}
+                      onChange={(e) =>
+                        updateCadenceSched("daily", {
+                          parentDailyEndTime: e.target.value,
+                          dailyEndTime: e.target.value,
+                        })
+                      }
+                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
+                    />
+                  </div>
+                </div>
+              )}
 
-        {/* Term Cadence */}
-        <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-black">ടേം (Term) ചോദ്യങ്ങളുടെ സമയക്രമം</span>
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={termSched.enabled !== false}
-                onChange={(e) => updateCadenceSched("term", { enabled: e.target.checked })}
-                className="w-4 h-4 accent-teal-600"
-              />
-              <span>സജീവം</span>
-            </label>
+              {cadenceFlags.hasDailyTeacher && (
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold">ഉസ്താദിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="time"
+                      value={dailySched.teacherDailyStartTime || dailySched.dailyStartTime || ""}
+                      onChange={(e) =>
+                        updateCadenceSched("daily", {
+                          teacherDailyStartTime: e.target.value,
+                        })
+                      }
+                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
+                    />
+                    <input
+                      type="time"
+                      value={dailySched.teacherDailyEndTime || dailySched.dailyEndTime || ""}
+                      onChange={(e) =>
+                        updateCadenceSched("daily", {
+                          teacherDailyEndTime: e.target.value,
+                        })
+                      }
+                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {programDays.length > 0 && (() => {
+              const skippedDays = dailySched.skippedDates || [];
+              const activeDays = programDays.filter((d) => !skippedDays.includes(d.ymd));
+              const visibleDays =
+                dayMonthFilter === "ALL"
+                  ? activeDays
+                  : activeDays.filter((d) => d.monthKey === dayMonthFilter);
+              const removedDays = programDays.filter((d) => skippedDays.includes(d.ymd));
+              return (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold tabular-nums">
+                      സജീവ ദിവസ കാർഡുകൾ ({activeDays.length} / {programDays.length})
+                      <span className="text-slate-500 dark:text-slate-400 font-medium ml-2">
+                        · അവധി ദിവസങ്ങൾ Delete ചെയ്യാം
+                      </span>
+                    </div>
+                    {programMonths.length > 1 && (
+                      <select
+                        value={dayMonthFilter}
+                        onChange={(e) => setDayMonthFilter(e.target.value)}
+                        aria-label="മാസം തിരഞ്ഞെടുക്കുക"
+                        className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-bold ${surfaceCls}`}
+                      >
+                        <option value="ALL">എല്ലാ മാസങ്ങളും ({activeDays.length})</option>
+                        {programMonths.map((m) => (
+                          <option key={m.key} value={m.key}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {activeDays.length === 0 ? (
+                    <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      എല്ലാ ദിവസങ്ങളും ഒഴിവാക്കിയിരിക്കുന്നു. താഴെ നിന്ന് ആവശ്യമുള്ള ദിവസങ്ങൾ തിരിച്ചെടുക്കാം.
+                    </div>
+                  ) : visibleDays.length === 0 ? (
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-500">
+                      ഈ മാസത്തിൽ സജീവ ദിവസങ്ങളൊന്നും ബാക്കിയില്ല.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                      {visibleDays.map((d) => (
+                        <div
+                          key={d.ymd}
+                          className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${surfaceCls}`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-black truncate tabular-nums">{d.labelMl}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                              {d.dateLabel} · {d.weekdayMl}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCadenceSched("daily", {
+                                skippedDates: [...skippedDays, d.ymd].sort(),
+                              })
+                            }
+                            title={`${d.labelMl} (${d.dateLabel}) അവധിയായി ഒഴിവാക്കുക`}
+                            aria-label={`${d.labelMl} (${d.dateLabel}) നീക്കം ചെയ്യുക`}
+                            className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer shrink-0 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {removedDays.length > 0 && (
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          ഒഴിവാക്കിയ ദിവസങ്ങൾ ({removedDays.length}) · ടാപ്പ് ചെയ്ത് തിരിച്ചെടുക്കാം:
+                        </span>
+                        {removedDays.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => updateCadenceSched("daily", { skippedDates: [] })}
+                            className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 underline cursor-pointer"
+                          >
+                            എല്ലാം തിരിച്ചെടുക്കുക
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {removedDays.map((d) => (
+                          <button
+                            key={d.ymd}
+                            type="button"
+                            onClick={() =>
+                              updateCadenceSched("daily", {
+                                skippedDates: skippedDays.filter((x) => x !== d.ymd),
+                              })
+                            }
+                            className="min-h-[36px] px-2.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5 cursor-pointer tabular-nums"
+                          >
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span>{d.labelMl} ({d.dateLabel})</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <DateTimeDeadlineInput
-              label="ടേം ചോദ്യങ്ങൾ തുടങ്ങുന്നത്"
-              value={termSched.startDate || cycle.parentStartDate || cycle.startDate}
-              onChange={(v) => updateCadenceSched("term", { startDate: v })}
-              defaultTime="00:00"
-              isDark={themeDark}
-              allowClear
+        )}
+
+        {/* Weekly Cadence + Role Defaults + Dated Week Cards (only if Weekly questions exist) */}
+        {cadenceFlags.hasWeekly && (() => {
+          const parentDef = getRoleWeeklyDefaultWindow(cycle, "parent");
+          const teacherDef = getRoleWeeklyDefaultWindow(cycle, "teacher");
+
+          const patchRoleDefault = (
+            role: "parent" | "teacher",
+            patch: Partial<TarbiyahWeeklyRoleWindow>
+          ) => {
+            const cur = role === "parent" ? parentDef : teacherDef;
+            const merged: TarbiyahWeeklyRoleWindow = {
+              startDay: patch.startDay !== undefined ? patch.startDay : cur.startDay,
+              endDay: patch.endDay !== undefined ? patch.endDay : cur.endDay,
+              ...(patch.startTime !== undefined
+                ? patch.startTime
+                  ? { startTime: patch.startTime }
+                  : {}
+                : cur.startTime
+                  ? { startTime: cur.startTime }
+                  : {}),
+              ...(patch.endTime !== undefined
+                ? patch.endTime
+                  ? { endTime: patch.endTime }
+                  : {}
+                : cur.endTime
+                  ? { endTime: cur.endTime }
+                  : {}),
+            };
+            updateCadenceSched("weekly", {
+              ...(role === "parent" ? { parentWeeklyWindow: merged } : { teacherWeeklyWindow: merged }),
+              weeklyStartDay: role === "parent" ? merged.startDay : weeklySched.weeklyStartDay ?? merged.startDay,
+              weeklyEndDay: role === "parent" ? merged.endDay : weeklySched.weeklyEndDay ?? merged.endDay,
+            });
+          };
+
+          const updateWeekRoleOv = (
+            weekKey: string,
+            role: "parent" | "teacher",
+            patch: Partial<TarbiyahWeeklyWeekOverride>
+          ) => {
+            const curOverrides = { ...(weeklySched.weekOverrides || {}) };
+            const curWk = curOverrides[weekKey] || {};
+            const curRole = curWk[role] || {};
+            const rawNext = { ...curRole, ...patch };
+            const cleanNext: TarbiyahWeeklyWeekOverride = {};
+            if (rawNext.startYmd) cleanNext.startYmd = rawNext.startYmd;
+            if (rawNext.endYmd) cleanNext.endYmd = rawNext.endYmd;
+            if (rawNext.startDay !== undefined) cleanNext.startDay = rawNext.startDay;
+            if (rawNext.endDay !== undefined) cleanNext.endDay = rawNext.endDay;
+            if (rawNext.startTime !== undefined) cleanNext.startTime = rawNext.startTime;
+            if (rawNext.endTime !== undefined) cleanNext.endTime = rawNext.endTime;
+            curOverrides[weekKey] = {
+              ...curWk,
+              [role]: cleanNext,
+            };
+            updateCadenceSched("weekly", { weekOverrides: curOverrides });
+          };
+
+          const resetWeekOv = (weekKey: string) => {
+            const curOverrides = { ...(weeklySched.weekOverrides || {}) };
+            delete curOverrides[weekKey];
+            updateCadenceSched("weekly", { weekOverrides: curOverrides });
+          };
+
+          return (
+            <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black">ആഴ്ചതോറുമുള്ള സമയക്രമവും ആഴ്ച കാർഡുകളും</span>
+                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeklySched.enabled !== false}
+                    onChange={(e) => updateCadenceSched("weekly", { enabled: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  <span>സജീവം</span>
+                </label>
+              </div>
+
+              <div
+                className={`grid grid-cols-1 ${
+                  cadenceFlags.hasWeeklyParent && cadenceFlags.hasWeeklyTeacher ? "sm:grid-cols-2" : ""
+                } gap-3`}
+              >
+                {cadenceFlags.hasWeeklyParent && (
+                  <div className={`p-3 rounded-2xl border space-y-2 ${surfaceCls}`}>
+                    <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
+                      രക്ഷിതാവിന്റെ ആഴ്ച ഡിഫോൾട്ട്
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">തുടങ്ങുന്ന ദിവസം</label>
+                        <select
+                          value={parentDef.startDay}
+                          onChange={(e) => patchRoleDefault("parent", { startDay: Number(e.target.value) })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+                        >
+                          {WEEKDAYS.map((d) => (
+                            <option key={d.val} value={d.val}>{d.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">അവസാനിക്കുന്ന ദിവസം</label>
+                        <select
+                          value={parentDef.endDay}
+                          onChange={(e) => patchRoleDefault("parent", { endDay: Number(e.target.value) })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+                        >
+                          {WEEKDAYS.map((d) => (
+                            <option key={d.val} value={d.val}>{d.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">സമയം മുതൽ (ഓപ്ഷണൽ)</label>
+                        <input
+                          type="time"
+                          value={parentDef.startTime || ""}
+                          onChange={(e) => patchRoleDefault("parent", { startTime: e.target.value })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">സമയം വരെ (ഓപ്ഷണൽ)</label>
+                        <input
+                          type="time"
+                          value={parentDef.endTime || ""}
+                          onChange={(e) => patchRoleDefault("parent", { endTime: e.target.value })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {cadenceFlags.hasWeeklyTeacher && (
+                  <div className={`p-3 rounded-2xl border space-y-2 ${surfaceCls}`}>
+                    <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
+                      ഉസ്താദിന്റെ ആഴ്ച ഡിഫോൾട്ട്
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">തുടങ്ങുന്ന ദിവസം</label>
+                        <select
+                          value={teacherDef.startDay}
+                          onChange={(e) => patchRoleDefault("teacher", { startDay: Number(e.target.value) })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+                        >
+                          {WEEKDAYS.map((d) => (
+                            <option key={d.val} value={d.val}>{d.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">അവസാനിക്കുന്ന ദിവസം</label>
+                        <select
+                          value={teacherDef.endDay}
+                          onChange={(e) => patchRoleDefault("teacher", { endDay: Number(e.target.value) })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+                        >
+                          {WEEKDAYS.map((d) => (
+                            <option key={d.val} value={d.val}>{d.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">സമയം മുതൽ (ഓപ്ഷണൽ)</label>
+                        <input
+                          type="time"
+                          value={teacherDef.startTime || ""}
+                          onChange={(e) => patchRoleDefault("teacher", { startTime: e.target.value })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold mb-1">സമയം വരെ (ഓപ്ഷണൽ)</label>
+                        <input
+                          type="time"
+                          value={teacherDef.endTime || ""}
+                          onChange={(e) => patchRoleDefault("teacher", { endTime: e.target.value })}
+                          className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {programWeeks.length > 0 && (() => {
+                const skipped = weeklySched.skippedWeeks || [];
+                const activeWks = programWeeks.filter((wk) => !skipped.includes(wk.weekKey));
+                const removedWks = programWeeks.filter((wk) => skipped.includes(wk.weekKey));
+                return (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold tabular-nums">
+                      <span>ആഴ്ച കാർഡുകൾ ({activeWks.length} / {programWeeks.length})</span>
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">
+                        ഓരോ ആഴ്ച കാർഡിലും തീയതിയും സമയവും നേരിട്ട് മാറ്റാം
+                      </span>
+                    </div>
+
+                    {activeWks.length === 0 ? (
+                      <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                        എല്ലാ ആഴ്ചകളും നീക്കം ചെയ്തിരിക്കുന്നു. താഴെ നിന്ന് ആവശ്യമുള്ള ആഴ്ച തിരിച്ചെടുക്കാം.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+                        {activeWks.map((wk) => {
+                          const parentEff = cadenceFlags.hasWeeklyParent
+                            ? resolveWeekEffectiveWindow(cycle, wk.weekKey, "parent")
+                            : null;
+                          const teacherEff = cadenceFlags.hasWeeklyTeacher
+                            ? resolveWeekEffectiveWindow(cycle, wk.weekKey, "teacher")
+                            : null;
+                          const hasCustom = Boolean(parentEff?.isCustom || teacherEff?.isCustom);
+                          const wkOv = weeklySched.weekOverrides?.[wk.weekKey] || {};
+                          const bothRoles =
+                            cadenceFlags.hasWeeklyParent && cadenceFlags.hasWeeklyTeacher;
+
+                          const parentDefaultDates = computeDefaultWeekDatesForSlot(
+                            wk,
+                            parentDef.startDay,
+                            parentDef.endDay
+                          );
+                          const teacherDefaultDates = computeDefaultWeekDatesForSlot(
+                            wk,
+                            teacherDef.startDay,
+                            teacherDef.endDay
+                          );
+
+                          const pStartVal = wkOv.parent?.startYmd || parentDefaultDates.startYmd;
+                          const pEndVal = wkOv.parent?.endYmd || parentDefaultDates.endYmd;
+                          const pStartTimeVal = wkOv.parent?.startTime ?? parentDef.startTime ?? "";
+                          const pEndTimeVal = wkOv.parent?.endTime ?? parentDef.endTime ?? "";
+
+                          const tStartVal = wkOv.teacher?.startYmd || teacherDefaultDates.startYmd;
+                          const tEndVal = wkOv.teacher?.endYmd || teacherDefaultDates.endYmd;
+                          const tStartTimeVal = wkOv.teacher?.startTime ?? teacherDef.startTime ?? "";
+                          const tEndTimeVal = wkOv.teacher?.endTime ?? teacherDef.endTime ?? "";
+
+                          return (
+                            <div
+                              key={wk.weekKey}
+                              className={`p-3.5 rounded-2xl border space-y-3 ${
+                                hasCustom
+                                  ? themeDark
+                                    ? "bg-slate-900 border-amber-700/70"
+                                    : "bg-white border-amber-300"
+                                  : surfaceCls
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs sm:text-sm font-black tabular-nums">
+                                      {wk.labelMl}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-bold tabular-nums">
+                                      {wk.rangeLabel}
+                                    </span>
+                                    {hasCustom && (
+                                      <span className="text-[11px] font-extrabold text-amber-600 dark:text-amber-400">
+                                        · കസ്റ്റം സമയം
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                                    {parentEff && (
+                                      <span>രക്ഷിതാവ്: {formatWeeklyWindowSummaryMl(parentEff)}</span>
+                                    )}
+                                    {teacherEff && (
+                                      <span>ഉസ്താദ്: {formatWeeklyWindowSummaryMl(teacherEff)}</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {hasCustom && (
+                                    <button
+                                      type="button"
+                                      onClick={() => resetWeekOv(wk.weekKey)}
+                                      className="min-h-[38px] px-2.5 rounded-xl border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>ഡിഫോൾട്ടാക്കുക</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateCadenceSched("weekly", {
+                                        skippedWeeks: [...skipped, wk.weekKey],
+                                      })
+                                    }
+                                    title={`${wk.labelMl} (${wk.rangeLabel}) നീക്കം ചെയ്യുക`}
+                                    aria-label={`${wk.labelMl} നീക്കം ചെയ്യുക`}
+                                    className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer shrink-0 transition"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div
+                                className={`grid grid-cols-1 ${
+                                  bothRoles ? "md:grid-cols-2" : ""
+                                } gap-3`}
+                              >
+                                {cadenceFlags.hasWeeklyParent && (
+                                  <div className={`p-3 rounded-xl border space-y-2 ${inputCls}`}>
+                                    <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
+                                      രക്ഷിതാവ് · {wk.labelMl}
+                                    </div>
+                                    <div
+                                      className={`grid grid-cols-2 ${
+                                        bothRoles ? "" : "sm:grid-cols-4"
+                                      } gap-2`}
+                                    >
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          തുടങ്ങുന്ന തീയതി
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={pStartVal}
+                                          onChange={(e) => {
+                                            const v = e.target.value;
+                                            updateWeekRoleOv(wk.weekKey, "parent", {
+                                              startYmd: v,
+                                              endYmd: pEndVal >= v ? pEndVal : v,
+                                            });
+                                          }}
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          അവസാന തീയതി
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={pEndVal}
+                                          onChange={(e) => {
+                                            const v = e.target.value;
+                                            updateWeekRoleOv(wk.weekKey, "parent", {
+                                              startYmd: pStartVal <= v ? pStartVal : v,
+                                              endYmd: v,
+                                            });
+                                          }}
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          സമയം മുതൽ
+                                        </label>
+                                        <input
+                                          type="time"
+                                          value={pStartTimeVal}
+                                          onChange={(e) =>
+                                            updateWeekRoleOv(wk.weekKey, "parent", {
+                                              startTime: e.target.value,
+                                            })
+                                          }
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          സമയം വരെ
+                                        </label>
+                                        <input
+                                          type="time"
+                                          value={pEndTimeVal}
+                                          onChange={(e) =>
+                                            updateWeekRoleOv(wk.weekKey, "parent", {
+                                              endTime: e.target.value,
+                                            })
+                                          }
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {cadenceFlags.hasWeeklyTeacher && (
+                                  <div className={`p-3 rounded-xl border space-y-2 ${inputCls}`}>
+                                    <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
+                                      ഉസ്താദ് · {wk.labelMl}
+                                    </div>
+                                    <div
+                                      className={`grid grid-cols-2 ${
+                                        bothRoles ? "" : "sm:grid-cols-4"
+                                      } gap-2`}
+                                    >
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          തുടങ്ങുന്ന തീയതി
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={tStartVal}
+                                          onChange={(e) => {
+                                            const v = e.target.value;
+                                            updateWeekRoleOv(wk.weekKey, "teacher", {
+                                              startYmd: v,
+                                              endYmd: tEndVal >= v ? tEndVal : v,
+                                            });
+                                          }}
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          അവസാന തീയതി
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={tEndVal}
+                                          onChange={(e) => {
+                                            const v = e.target.value;
+                                            updateWeekRoleOv(wk.weekKey, "teacher", {
+                                              startYmd: tStartVal <= v ? tStartVal : v,
+                                              endYmd: v,
+                                            });
+                                          }}
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          സമയം മുതൽ
+                                        </label>
+                                        <input
+                                          type="time"
+                                          value={tStartTimeVal}
+                                          onChange={(e) =>
+                                            updateWeekRoleOv(wk.weekKey, "teacher", {
+                                              startTime: e.target.value,
+                                            })
+                                          }
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold mb-1">
+                                          സമയം വരെ
+                                        </label>
+                                        <input
+                                          type="time"
+                                          value={tEndTimeVal}
+                                          onChange={(e) =>
+                                            updateWeekRoleOv(wk.weekKey, "teacher", {
+                                              endTime: e.target.value,
+                                            })
+                                          }
+                                          className={`w-full min-h-[38px] px-2 rounded-xl border text-xs font-mono tabular-nums ${surfaceCls}`}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {removedWks.length > 0 && (
+                      <div className="pt-1 space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          നീക്കം ചെയ്ത ആഴ്ചകൾ ({removedWks.length}) · ടാപ്പ് ചെയ്ത് തിരിച്ചെടുക്കാം:
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {removedWks.map((wk) => (
+                            <button
+                              key={wk.weekKey}
+                              type="button"
+                              onClick={() =>
+                                updateCadenceSched("weekly", {
+                                  skippedWeeks: skipped.filter((w) => w !== wk.weekKey),
+                                })
+                              }
+                              className="min-h-[36px] px-2.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5 cursor-pointer tabular-nums"
+                            >
+                              <RotateCcw className="w-3 h-3 shrink-0" />
+                              <span>{wk.labelMl} ({wk.rangeLabel}) · തിരിച്ചെടുക്കുക</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          );
+        })()}
+
+        {/* Term Cadence Toggle */}
+        <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${inputCls}`}>
+          <span className="text-xs font-black">ടേം ചോദ്യങ്ങൾ സജീവം (മുകളിലെ പ്രോഗ്രാം തീയതി ബാധകം)</span>
+          <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={termSched.enabled !== false}
+              onChange={(e) => updateCadenceSched("term", { enabled: e.target.checked })}
+              className="w-4 h-4 accent-emerald-600"
             />
-            <DateTimeDeadlineInput
-              label="ടേം ചോദ്യങ്ങൾ അവസാനിക്കുന്നത്"
-              value={termSched.endDate || cycle.parentDeadline || cycle.endDate}
-              onChange={(v) => updateCadenceSched("term", { endDate: v })}
-              defaultTime="23:59"
-              isDark={themeDark}
-              allowClear
-            />
-          </div>
+            <span>സജീവം</span>
+          </label>
         </div>
       </div>
 
       {/* 3. Parent Security & Edit Permissions */}
-      <div className={`p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+      <div className={`p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
         <h3 className="text-base font-black">3. രക്ഷിതാക്കളുടെ PIN സുരക്ഷയും എഡിറ്റ് അനുമതിയും</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
@@ -605,7 +1137,7 @@ export default function SadarSettingsTab({
                     updatedAt: new Date().toISOString(),
                   }))
                 }
-                className="w-4 h-4 accent-teal-600"
+                className="w-4 h-4 accent-emerald-600"
               />
               <span>അവസാന തീയതിക്ക് മുമ്പ് രക്ഷിതാക്കൾക്ക് തിരുത്താൻ അനുവദിക്കുക</span>
             </label>
@@ -620,7 +1152,7 @@ export default function SadarSettingsTab({
                     updatedAt: new Date().toISOString(),
                   }))
                 }
-                className="w-4 h-4 accent-teal-600"
+                className="w-4 h-4 accent-emerald-600"
               />
               <span>ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ ക്ലാസ് ഉസ്താദിന് അനുമതി നൽകുക</span>
             </label>
@@ -629,7 +1161,7 @@ export default function SadarSettingsTab({
       </div>
 
       {/* 4. Result Publish & Privacy */}
-      <div className={`p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+      <div className={`p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
         <h3 className="text-base font-black">4. ഫലം പ്രസിദ്ധീകരിക്കലും സ്വകാര്യതയും</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
@@ -648,9 +1180,9 @@ export default function SadarSettingsTab({
               }
               className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
             >
-              <option value="manual">സദർ നേരിട്ട് (Manual)</option>
+              <option value="manual">സദർ നേരിട്ട്</option>
               <option value="auto_after_deadline">സമയപരിധിക്ക് ശേഷം സ്വയം</option>
-              <option value="scheduled">നിശ്ചിത സമയത്ത് (Scheduled)</option>
+              <option value="scheduled">നിശ്ചിത സമയത്ത്</option>
             </select>
           </div>
           {(cycle.resultPublishConfig?.mode || "manual") === "scheduled" && (
@@ -677,7 +1209,7 @@ export default function SadarSettingsTab({
           {[
             { key: "showTeacherMarks", label: "ഉസ്താദിന്റെ പോയിന്റുകൾ രക്ഷിതാവിന് കാണിക്കുക" },
             { key: "showRank", label: "റാങ്ക് രക്ഷിതാവിന് കാണിക്കുക" },
-            { key: "showRemarks", label: "അധ്യാപക കുറിപ്പ് (Remarks) കാണിക്കുക" },
+            { key: "showRemarks", label: "അധ്യാപക കുറിപ്പ് കാണിക്കുക" },
             { key: "showQuestionBreakdown", label: "ഓരോ ചോദ്യത്തിന്റെയും മാർക്ക് കാണിക്കുക" },
           ].map((opt) => {
             const cfg = cycle.resultPublishConfig || { mode: "manual" };
@@ -697,7 +1229,7 @@ export default function SadarSettingsTab({
                       updatedAt: new Date().toISOString(),
                     }))
                   }
-                  className="w-4 h-4 accent-teal-600"
+                  className="w-4 h-4 accent-emerald-600"
                 />
                 <span>{opt.label}</span>
               </label>
@@ -707,7 +1239,7 @@ export default function SadarSettingsTab({
       </div>
 
       {/* 5. Danger Zone (Archive / Permanent Delete with DELETE Guard) */}
-      <div className={`p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+      <div className={`p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
         <h3 className="text-base font-black text-rose-600 dark:text-rose-400">5. ആർക്കൈവും നീക്കം ചെയ്യലും</h3>
         <div className="flex flex-wrap items-center gap-2">
           <button

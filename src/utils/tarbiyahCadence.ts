@@ -19,19 +19,32 @@ export function getQuestionCadence(q: Partial<TarbiyahQuestion> | null | undefin
 }
 
 export function getCadenceLabelMl(cadence: TarbiyahQuestionCadence): string {
-  if (cadence === "daily") return "പ്രതിദിനം (Daily)";
-  if (cadence === "weekly") return "ആഴ്ചയിൽ (Weekly)";
-  return "ടേം അടിസ്ഥാനം (Term)";
+  if (cadence === "daily") return "പ്രതിദിനം";
+  if (cadence === "weekly") return "ആഴ്ചതോറും";
+  return "ടേം അടിസ്ഥാനം";
 }
 
 export function getCadenceShortMl(cadence: TarbiyahQuestionCadence): string {
-  if (cadence === "daily") return "Daily";
-  if (cadence === "weekly") return "Weekly";
-  return "Term";
+  if (cadence === "daily") return "പ്രതിദിനം";
+  if (cadence === "weekly") return "ആഴ്ചതോറും";
+  return "ടേം";
+}
+
+export function getIstWallDate(nowMs: number = Date.now()): Date {
+  const ist = new Date(nowMs + 330 * 60 * 1000);
+  return new Date(
+    ist.getUTCFullYear(),
+    ist.getUTCMonth(),
+    ist.getUTCDate(),
+    ist.getUTCHours(),
+    ist.getUTCMinutes(),
+    ist.getUTCSeconds(),
+    ist.getUTCMilliseconds()
+  );
 }
 
 export function getLocalIsoWeekKey(dateInput?: Date): string {
-  const d = dateInput ? new Date(dateInput.getTime()) : new Date();
+  const d = dateInput ? new Date(dateInput.getTime()) : getIstWallDate();
   const localMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const dayNum = localMidnight.getDay() || 7;
   localMidnight.setDate(localMidnight.getDate() + 4 - dayNum);
@@ -41,7 +54,7 @@ export function getLocalIsoWeekKey(dateInput?: Date): string {
 }
 
 export function getLocalPeriodKey(cadence: TarbiyahQuestionCadence, dateInput?: Date): string {
-  const d = dateInput || new Date();
+  const d = dateInput || getIstWallDate();
   if (cadence === "daily") {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -82,9 +95,12 @@ export function computeQuestionBaseMaxPoints(q: TarbiyahQuestion): number {
     return Math.max(...q.options.map((o) => Number(o.points) || 0), 0);
   }
   if (q.answerType === "stars") {
-    const sc = Number(q.starCount) || 5;
-    const pps = Number(q.pointsPerStar) || 1;
-    return q.starCount || q.pointsPerStar ? sc * pps : Number(q.maxPoints) || 5;
+    if (q.pointsPerStar != null) {
+      const sc = Number(q.starCount) || 5;
+      const pps = Number(q.pointsPerStar) || 1;
+      return Number(q.maxPoints) > 0 ? Number(q.maxPoints) : sc * pps;
+    }
+    return Number(q.maxPoints) > 0 ? Number(q.maxPoints) : (Number(q.starCount) || 5);
   }
   return Number(q.maxPoints) || 5;
 }
@@ -189,6 +205,181 @@ export function enumerateProgramWeeks(startDate?: string, endDate?: string): Pro
   return slots;
 }
 
+export interface ProgramDaySlot {
+  ymd: string;
+  index: number;
+  dayOfWeek: number;
+  labelMl: string;
+  dateLabel: string;
+  weekdayMl: string;
+  monthKey: string;
+  monthLabelMl: string;
+}
+
+export function enumerateProgramDays(startDate?: string, endDate?: string): ProgramDaySlot[] {
+  const sMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(startDate || "").trim());
+  const eMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(endDate || "").trim());
+  const startDt = sMatch
+    ? new Date(Number(sMatch[1]), Number(sMatch[2]) - 1, Number(sMatch[3]))
+    : new Date();
+  const endDt = eMatch
+    ? new Date(Number(eMatch[1]), Number(eMatch[2]) - 1, Number(eMatch[3]))
+    : new Date(startDt.getTime() + 30 * 86400000);
+
+  if (endDt.getTime() < startDt.getTime()) return [];
+
+  const slots: ProgramDaySlot[] = [];
+  const cursor = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate());
+  let guard = 0;
+
+  while (cursor.getTime() <= endDt.getTime() && guard < 420) {
+    guard++;
+    const ymd = toYmd(cursor);
+    const dayOfWeek = cursor.getDay();
+    const monthKey = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`;
+    const monthLabelMl = cursor.toLocaleDateString("ml-IN", { month: "long", year: "numeric" });
+    slots.push({
+      ymd,
+      index: slots.length + 1,
+      dayOfWeek,
+      labelMl: `ദിവസം ${slots.length + 1}`,
+      dateLabel: formatYmdShortMl(ymd),
+      weekdayMl: WEEKDAY_LABELS_ML[dayOfWeek] || "ഞായർ",
+      monthKey,
+      monthLabelMl,
+    });
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return slots;
+}
+
+export interface RolePeriodBreakdown {
+  totalQuestions: number;
+  dailyQuestions: number;
+  weeklyQuestions: number;
+  termQuestions: number;
+  expectedEntries: number;
+}
+
+export interface ProgramPeriodSummary {
+  startYmd: string;
+  endYmd: string;
+  totalDays: number;
+  skippedDaysCount: number;
+  activeDays: number;
+  totalWeeks: number;
+  skippedWeeksCount: number;
+  activeWeeks: number;
+  parent: RolePeriodBreakdown;
+  teacher: RolePeriodBreakdown;
+}
+
+export function computeProgramPeriodSummary(params: {
+  startDate?: string;
+  endDate?: string;
+  questions?: TarbiyahQuestion[] | null;
+  skippedDates?: string[];
+  skippedWeeks?: string[];
+  dailyEnabled?: boolean;
+  weeklyEnabled?: boolean;
+  termEnabled?: boolean;
+}): ProgramPeriodSummary {
+  const sMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(params.startDate || "").trim());
+  const eMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(params.endDate || "").trim());
+  const startDt = sMatch
+    ? new Date(Number(sMatch[1]), Number(sMatch[2]) - 1, Number(sMatch[3]))
+    : new Date();
+  const endDt = eMatch
+    ? new Date(Number(eMatch[1]), Number(eMatch[2]) - 1, Number(eMatch[3]))
+    : new Date(startDt.getTime() + 30 * 86400000);
+
+  const skippedDateSet = new Set(params.skippedDates || []);
+  let totalDays = 0;
+  let skippedDaysCount = 0;
+
+  if (endDt.getTime() >= startDt.getTime()) {
+    const cursor = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate());
+    let guard = 0;
+    while (cursor.getTime() <= endDt.getTime() && guard < 420) {
+      guard++;
+      totalDays++;
+      if (skippedDateSet.has(toYmd(cursor))) {
+        skippedDaysCount++;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  const activeDays = Math.max(0, totalDays - skippedDaysCount);
+  const weeks = enumerateProgramWeeks(params.startDate, params.endDate);
+  const skippedWeekSet = new Set(params.skippedWeeks || []);
+  const totalWeeks = weeks.length;
+  const skippedWeeksCount = weeks.filter((w) => skippedWeekSet.has(w.weekKey)).length;
+  const activeWeeks = Math.max(0, totalWeeks - skippedWeeksCount);
+
+  const activeQuestions = (Array.isArray(params.questions) ? params.questions : []).filter(
+    (q) => q && q.enabled !== false
+  );
+
+  const dailyOn = params.dailyEnabled !== false;
+  const weeklyOn = params.weeklyEnabled !== false;
+  const termOn = params.termEnabled !== false;
+
+  const parent: RolePeriodBreakdown = {
+    totalQuestions: 0,
+    dailyQuestions: 0,
+    weeklyQuestions: 0,
+    termQuestions: 0,
+    expectedEntries: 0,
+  };
+  const teacher: RolePeriodBreakdown = {
+    totalQuestions: 0,
+    dailyQuestions: 0,
+    weeklyQuestions: 0,
+    termQuestions: 0,
+    expectedEntries: 0,
+  };
+
+  activeQuestions.forEach((q) => {
+    const cad = getQuestionCadence(q);
+    if (q.target === "parent" || q.target === "both") {
+      parent.totalQuestions++;
+      if (cad === "daily") parent.dailyQuestions++;
+      else if (cad === "weekly") parent.weeklyQuestions++;
+      else parent.termQuestions++;
+    }
+    if (q.target === "teacher" || q.target === "both") {
+      teacher.totalQuestions++;
+      if (cad === "daily") teacher.dailyQuestions++;
+      else if (cad === "weekly") teacher.weeklyQuestions++;
+      else teacher.termQuestions++;
+    }
+  });
+
+  parent.expectedEntries =
+    (dailyOn ? parent.dailyQuestions * activeDays : 0) +
+    (weeklyOn ? parent.weeklyQuestions * activeWeeks : 0) +
+    (termOn ? parent.termQuestions : 0);
+
+  teacher.expectedEntries =
+    (dailyOn ? teacher.dailyQuestions * activeDays : 0) +
+    (weeklyOn ? teacher.weeklyQuestions * activeWeeks : 0) +
+    (termOn ? teacher.termQuestions : 0);
+
+  return {
+    startYmd: toYmd(startDt),
+    endYmd: toYmd(endDt),
+    totalDays,
+    skippedDaysCount,
+    activeDays,
+    totalWeeks,
+    skippedWeeksCount,
+    activeWeeks,
+    parent,
+    teacher,
+  };
+}
+
 export function mergeSidePeriodSubmission(params: {
   questions: TarbiyahQuestion[];
   existingRec?: StudentTarbiyahRecord | null;
@@ -207,6 +398,7 @@ export function mergeSidePeriodSubmission(params: {
   nowIso?: string;
   skippedDates?: string[];
   skippedWeeks?: string[];
+  cycle?: Partial<TarbiyahCycle> | null;
 }): StudentTarbiyahRecord {
   const {
     questions,
@@ -226,7 +418,7 @@ export function mergeSidePeriodSubmission(params: {
   };
 
   const todayKey = getLocalPeriodKey("daily");
-  const weekKey = getLocalPeriodKey("weekly");
+  const weekKey = params.cycle ? resolveActiveWeeklyPeriodKey(params.cycle, side) : getLocalPeriodKey("weekly");
 
   const nextScores: Record<string, number> = {
     ...(side === "parent" ? existingRec?.parentScores : existingRec?.teacherScores),
@@ -530,7 +722,7 @@ function parseHHmmMinutes(hhmm?: string): number | null {
   return hh * 60 + mm;
 }
 
-function format12HourTime(hhmm?: string): string {
+export function format12HourTime(hhmm?: string): string {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
   if (!m) return String(hhmm || "");
   const hh = Number(m[1]);
@@ -546,22 +738,14 @@ function parseBoundaryMs(val?: string | null, isEnd: boolean = false): number | 
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (dateOnly) {
     const [, y, m, d] = dateOnly;
-    return isEnd
-      ? new Date(Number(y), Number(m) - 1, Number(d), 23, 59, 59, 999).getTime()
-      : new Date(Number(y), Number(m) - 1, Number(d), 0, 0, 0, 0).getTime();
+    return Date.parse(`${y}-${m}-${d}T${isEnd ? "23:59:59.999" : "00:00:00.000"}+05:30`);
   }
   const naiveDt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
   if (naiveDt) {
     const [, y, m, d, hh, mm, ss] = naiveDt;
-    return new Date(
-      Number(y),
-      Number(m) - 1,
-      Number(d),
-      Number(hh),
-      Number(mm),
-      ss !== undefined ? Number(ss) : isEnd ? 59 : 0,
-      isEnd ? 999 : 0
-    ).getTime();
+    return Date.parse(
+      `${y}-${m}-${d}T${hh}:${mm}:${ss !== undefined ? ss : isEnd ? "59" : "00"}.${isEnd ? "999" : "000"}+05:30`
+    );
   }
   const parsed = Date.parse(s);
   return Number.isNaN(parsed) ? null : parsed;
@@ -585,10 +769,251 @@ export interface TarbiyahCadenceAvailability {
   windowLabelMl: string;
 }
 
+export function getRoleDailyDefaultWindow(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  side: "parent" | "teacher"
+): { startTime?: string; endTime?: string } {
+  const sched = cycle?.cadenceSchedules?.daily;
+  const roleStart = side === "parent" ? sched?.parentDailyStartTime : sched?.teacherDailyStartTime;
+  const roleEnd = side === "parent" ? sched?.parentDailyEndTime : sched?.teacherDailyEndTime;
+  if (roleStart && roleEnd) {
+    return { startTime: roleStart, endTime: roleEnd };
+  }
+  const sharedStart = sched?.dailyStartTime || (cycle?.dailyTimeWindow?.enabled ? cycle.dailyTimeWindow.startTime : undefined);
+  const sharedEnd = sched?.dailyEndTime || (cycle?.dailyTimeWindow?.enabled ? cycle.dailyTimeWindow.endTime : undefined);
+  if (sharedStart && sharedEnd) {
+    return { startTime: sharedStart, endTime: sharedEnd };
+  }
+  return {};
+}
+
+export function resolveQuestionDailyWindow(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  question: Partial<TarbiyahQuestion> | null | undefined,
+  side: "parent" | "teacher"
+): { startTime?: string; endTime?: string; isCustom: boolean } {
+  const def = getRoleDailyDefaultWindow(cycle, side);
+  const qWin = question?.dailyTimeBySide?.[side];
+  if (qWin?.startTime && qWin?.endTime) {
+    const matchesDef =
+      Boolean(def.startTime && def.endTime) &&
+      qWin.startTime === def.startTime &&
+      qWin.endTime === def.endTime;
+    return {
+      startTime: qWin.startTime,
+      endTime: qWin.endTime,
+      isCustom: !matchesDef,
+    };
+  }
+  return {
+    startTime: def.startTime,
+    endTime: def.endTime,
+    isCustom: false,
+  };
+}
+
+export function formatQuestionDailySummaryMl(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  question: Partial<TarbiyahQuestion> | null | undefined
+): string {
+  if (!question || getQuestionCadence(question) !== "daily") return "";
+  const parts: string[] = [];
+  if (question.target === "parent" || question.target === "both") {
+    const pw = resolveQuestionDailyWindow(cycle, question, "parent");
+    if (pw.startTime && pw.endTime) {
+      parts.push(`രക്ഷിതാവ്: ${format12HourTime(pw.startTime)}–${format12HourTime(pw.endTime)}`);
+    }
+  }
+  if (question.target === "teacher" || question.target === "both") {
+    const tw = resolveQuestionDailyWindow(cycle, question, "teacher");
+    if (tw.startTime && tw.endTime) {
+      parts.push(`ഉസ്താദ്: ${format12HourTime(tw.startTime)}–${format12HourTime(tw.endTime)}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+export interface ResolvedWeeklyWindow {
+  startYmd?: string;
+  endYmd?: string;
+  startDay: number;
+  endDay: number;
+  startTime?: string;
+  endTime?: string;
+  isCustom: boolean;
+}
+
+export function getRoleWeeklyDefaultWindow(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  side: "parent" | "teacher"
+): { startDay: number; endDay: number; startTime?: string; endTime?: string } {
+  const sched = cycle?.cadenceSchedules?.weekly;
+  const roleWin = side === "teacher" ? sched?.teacherWeeklyWindow : sched?.parentWeeklyWindow;
+  const rawStartDay = roleWin?.startDay ?? sched?.weeklyStartDay ?? 4;
+  const rawEndDay = roleWin?.endDay ?? sched?.weeklyEndDay ?? 5;
+  return {
+    startDay: ((Number(rawStartDay) % 7) + 7) % 7,
+    endDay: ((Number(rawEndDay) % 7) + 7) % 7,
+    ...(roleWin?.startTime ? { startTime: roleWin.startTime } : {}),
+    ...(roleWin?.endTime ? { endTime: roleWin.endTime } : {}),
+  };
+}
+
+export function resolveWeekEffectiveWindow(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  weekKey: string,
+  side: "parent" | "teacher"
+): ResolvedWeeklyWindow {
+  const def = getRoleWeeklyDefaultWindow(cycle, side);
+  const ov = cycle?.cadenceSchedules?.weekly?.weekOverrides?.[weekKey]?.[side];
+  if (!ov) {
+    return {
+      startDay: def.startDay,
+      endDay: def.endDay,
+      ...(def.startTime ? { startTime: def.startTime } : {}),
+      ...(def.endTime ? { endTime: def.endTime } : {}),
+      isCustom: false,
+    };
+  }
+  const hasAny = Boolean(
+    ov.startYmd ||
+      ov.endYmd ||
+      ov.startDay !== undefined ||
+      ov.endDay !== undefined ||
+      ov.startTime ||
+      ov.endTime
+  );
+  const sDay = ov.startDay !== undefined ? ((Number(ov.startDay) % 7) + 7) % 7 : def.startDay;
+  const eDay = ov.endDay !== undefined ? ((Number(ov.endDay) % 7) + 7) % 7 : def.endDay;
+  const startTime = ov.startTime !== undefined ? ov.startTime : def.startTime;
+  const endTime = ov.endTime !== undefined ? ov.endTime : def.endTime;
+  return {
+    ...(ov.startYmd ? { startYmd: ov.startYmd } : {}),
+    ...(ov.endYmd ? { endYmd: ov.endYmd } : {}),
+    startDay: sDay,
+    endDay: eDay,
+    ...(startTime ? { startTime } : {}),
+    ...(endTime ? { endTime } : {}),
+    isCustom: hasAny,
+  };
+}
+
+export function computeDefaultWeekDatesForSlot(
+  wk: ProgramWeekSlot,
+  startDay: number,
+  endDay: number
+): { startYmd: string; endYmd: string } {
+  const sMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(wk.startYmd);
+  if (!sMatch) {
+    return { startYmd: wk.startYmd, endYmd: wk.endYmd };
+  }
+  const sDt = new Date(Number(sMatch[1]), Number(sMatch[2]) - 1, Number(sMatch[3]));
+  const toIso = (d: number) => {
+    const safe = ((Number(d) % 7) + 7) % 7;
+    return safe === 0 ? 7 : safe;
+  };
+  const slotStartIso = toIso(sDt.getDay());
+  const mondayDt = new Date(sDt.getFullYear(), sDt.getMonth(), sDt.getDate() - (slotStartIso - 1));
+
+  const targetStartIso = toIso(startDay);
+  const targetEndIso = toIso(endDay);
+  const startOffset = targetStartIso - 1;
+  const endOffset = targetEndIso >= targetStartIso ? targetEndIso - 1 : targetEndIso + 6;
+
+  const candStartDt = new Date(mondayDt.getFullYear(), mondayDt.getMonth(), mondayDt.getDate() + startOffset);
+  const candEndDt = new Date(mondayDt.getFullYear(), mondayDt.getMonth(), mondayDt.getDate() + endOffset);
+
+  const clampYmd = (dt: Date) => {
+    const ymd = toYmd(dt);
+    if (ymd < wk.startYmd) return wk.startYmd;
+    if (ymd > wk.endYmd) return wk.endYmd;
+    return ymd;
+  };
+
+  const startYmd = clampYmd(candStartDt);
+  let endYmd = clampYmd(candEndDt);
+  if (endYmd < startYmd) endYmd = startYmd;
+  return { startYmd, endYmd };
+}
+
+export function formatWeeklyWindowSummaryMl(win: ResolvedWeeklyWindow): string {
+  const hasStartTime = Boolean(win.startTime);
+  const hasEndTime = Boolean(win.endTime);
+  const sTimeLbl = hasStartTime ? ` ${format12HourTime(win.startTime)}` : "";
+  const eTimeLbl = hasEndTime ? ` ${format12HourTime(win.endTime)}` : "";
+
+  if (win.startYmd && win.endYmd) {
+    const sDate = formatYmdShortMl(win.startYmd);
+    const eDate = formatYmdShortMl(win.endYmd);
+    if (win.startYmd === win.endYmd) {
+      return `${sDate}${hasStartTime && hasEndTime ? ` (${format12HourTime(win.startTime)} – ${format12HourTime(win.endTime)})` : ""}`;
+    }
+    return `${sDate}${sTimeLbl} – ${eDate}${eTimeLbl}`;
+  }
+
+  const sDayLbl = formatWeekdayMl(win.startDay);
+  const eDayLbl = formatWeekdayMl(win.endDay);
+  if (win.startDay === win.endDay) {
+    return `${sDayLbl}${hasStartTime && hasEndTime ? ` (${format12HourTime(win.startTime)} – ${format12HourTime(win.endTime)})` : ""}`;
+  }
+  return `${sDayLbl}${sTimeLbl} – ${eDayLbl}${eTimeLbl}`;
+}
+
+function checkWeeklyWindowOpen(
+  nowDt: Date,
+  todayYmd: string,
+  win: ResolvedWeeklyWindow
+): boolean {
+  const nowMin = nowDt.getHours() * 60 + nowDt.getMinutes();
+  const sMin = parseHHmmMinutes(win.startTime);
+  const eMin = parseHHmmMinutes(win.endTime);
+
+  if (win.startYmd && win.endYmd) {
+    const sYmd = win.startYmd <= win.endYmd ? win.startYmd : win.endYmd;
+    const eYmd = win.startYmd <= win.endYmd ? win.endYmd : win.startYmd;
+    if (todayYmd < sYmd || todayYmd > eYmd) return false;
+    if (sYmd === eYmd) {
+      if (sMin !== null && eMin !== null) {
+        return sMin <= eMin ? nowMin >= sMin && nowMin <= eMin : nowMin >= sMin || nowMin <= eMin;
+      }
+      if (sMin !== null) return nowMin >= sMin;
+      if (eMin !== null) return nowMin <= eMin;
+      return true;
+    }
+    if (todayYmd === sYmd && sMin !== null && nowMin < sMin) return false;
+    if (todayYmd === eYmd && eMin !== null && nowMin > eMin) return false;
+    return true;
+  }
+
+  const startDay = win.startDay;
+  const endDay = win.endDay;
+  const todayDay = nowDt.getDay();
+  const inDays =
+    startDay <= endDay
+      ? todayDay >= startDay && todayDay <= endDay
+      : todayDay >= startDay || todayDay <= endDay;
+  if (!inDays) return false;
+
+  if (startDay === endDay) {
+    if (sMin !== null && eMin !== null) {
+      return sMin <= eMin ? nowMin >= sMin && nowMin <= eMin : nowMin >= sMin || nowMin <= eMin;
+    }
+    if (sMin !== null) return nowMin >= sMin;
+    if (eMin !== null) return nowMin <= eMin;
+    return true;
+  }
+
+  if (todayDay === startDay && sMin !== null && nowMin < sMin) return false;
+  if (todayDay === endDay && eMin !== null && nowMin > eMin) return false;
+  return true;
+}
+
 export function evaluateTarbiyahCadenceAvailability(
   cycle: Partial<TarbiyahCycle> | null | undefined,
   cadence: TarbiyahQuestionCadence,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  side?: "parent" | "teacher",
+  question?: Partial<TarbiyahQuestion> | null
 ): TarbiyahCadenceAvailability {
   const sched = cycle?.cadenceSchedules?.[cadence];
   if (sched && sched.enabled === false) {
@@ -601,9 +1026,10 @@ export function evaluateTarbiyahCadenceAvailability(
     };
   }
 
-  const nowDt = new Date(nowMs);
+  const nowDt = getIstWallDate(nowMs);
   const todayYmd = getLocalPeriodKey("daily", nowDt);
   const currentWeekKey = getLocalPeriodKey("weekly", nowDt);
+  const effSide: "parent" | "teacher" = side || "parent";
 
   if (cadence === "daily" && Array.isArray(sched?.skippedDates) && sched.skippedDates.includes(todayYmd)) {
     return {
@@ -615,7 +1041,30 @@ export function evaluateTarbiyahCadenceAvailability(
     };
   }
 
-  if (cadence === "weekly" && Array.isArray(sched?.skippedWeeks) && sched.skippedWeeks.includes(currentWeekKey)) {
+  // Check if any non-skipped week has an exact custom date range matching todayYmd
+  let shiftedDateOverrideWin: ResolvedWeeklyWindow | null = null;
+  if (cadence === "weekly" && sched?.weekOverrides) {
+    const skippedSet = new Set(sched.skippedWeeks || []);
+    for (const [wkKey, roleMap] of Object.entries(sched.weekOverrides)) {
+      if (skippedSet.has(wkKey)) continue;
+      const ov = roleMap?.[effSide];
+      if (ov?.startYmd && ov?.endYmd) {
+        const sYmd = ov.startYmd <= ov.endYmd ? ov.startYmd : ov.endYmd;
+        const eYmd = ov.startYmd <= ov.endYmd ? ov.endYmd : ov.startYmd;
+        if (todayYmd >= sYmd && todayYmd <= eYmd) {
+          shiftedDateOverrideWin = resolveWeekEffectiveWindow(cycle, wkKey, effSide);
+          break;
+        }
+      }
+    }
+  }
+
+  if (
+    cadence === "weekly" &&
+    !shiftedDateOverrideWin &&
+    Array.isArray(sched?.skippedWeeks) &&
+    sched.skippedWeeks.includes(currentWeekKey)
+  ) {
     return {
       cadence,
       isOpen: false,
@@ -625,8 +1074,14 @@ export function evaluateTarbiyahCadenceAvailability(
     };
   }
 
-  const effectiveStart = sched?.startDate || (cadence === "term" ? cycle?.parentStartDate || cycle?.startDate : undefined);
-  const effectiveEnd = sched?.endDate || cycle?.parentDeadline || cycle?.endDate;
+  const effectiveStart =
+    sched?.startDate ||
+    (side === "teacher" ? cycle?.teacherStartDate : cycle?.parentStartDate) ||
+    cycle?.startDate;
+  const effectiveEnd =
+    sched?.endDate ||
+    (side === "teacher" ? cycle?.teacherDeadline : cycle?.parentDeadline) ||
+    cycle?.endDate;
 
   const startMs = parseBoundaryMs(effectiveStart, false);
   if (startMs !== null && nowMs < startMs) {
@@ -656,13 +1111,11 @@ export function evaluateTarbiyahCadenceAvailability(
   }
 
   if (cadence === "daily") {
-    const dailyStart = sched?.dailyStartTime || (cycle?.dailyTimeWindow?.enabled ? cycle.dailyTimeWindow.startTime : undefined);
-    const dailyEnd = sched?.dailyEndTime || (cycle?.dailyTimeWindow?.enabled ? cycle.dailyTimeWindow.endTime : undefined);
-    const useDailyWindow =
-      Boolean(sched?.dailyStartTime && sched?.dailyEndTime) ||
-      Boolean(cycle?.dailyTimeWindow?.enabled && cycle.dailyTimeWindow.startTime && cycle.dailyTimeWindow.endTime);
+    const resolvedDaily = resolveQuestionDailyWindow(cycle, question, effSide);
+    const dailyStart = resolvedDaily.startTime;
+    const dailyEnd = resolvedDaily.endTime;
 
-    if (useDailyWindow && dailyStart && dailyEnd) {
+    if (dailyStart && dailyEnd) {
       const sMin = parseHHmmMinutes(dailyStart);
       const eMin = parseHHmmMinutes(dailyEnd);
       if (sMin !== null && eMin !== null) {
@@ -679,7 +1132,7 @@ export function evaluateTarbiyahCadenceAvailability(
             status: "outside_daily_time",
             startDate: effectiveStart,
             endDate: effectiveEnd,
-            reasonMl: `ദിവസേന ${rangeLabel} സമയത്ത് മാത്രമേ Daily ചോദ്യങ്ങൾ രേഖപ്പെടുത്താൻ കഴിയൂ.`,
+            reasonMl: `ദിവസേന ${rangeLabel} സമയത്ത് മാത്രമേ ഈ ചോദ്യം രേഖപ്പെടുത്താൻ കഴിയൂ.`,
             windowLabelMl: rangeLabel,
           };
         }
@@ -697,36 +1150,44 @@ export function evaluateTarbiyahCadenceAvailability(
     }
   }
 
-  if (cadence === "weekly" && sched?.weeklyStartDay !== undefined && sched?.weeklyEndDay !== undefined) {
-    const startDay = ((Number(sched.weeklyStartDay) % 7) + 7) % 7;
-    const endDay = ((Number(sched.weeklyEndDay) % 7) + 7) % 7;
-    const todayDay = nowDt.getDay();
-    const inDays =
-      startDay <= endDay
-        ? todayDay >= startDay && todayDay <= endDay
-        : todayDay >= startDay || todayDay <= endDay; // wraps across weekend
-    const dayRangeLabel = `${formatWeekdayMl(startDay)} – ${formatWeekdayMl(endDay)}`;
-    if (!inDays) {
+  if (cadence === "weekly") {
+    const hasConfiguredWeekly = Boolean(
+      shiftedDateOverrideWin ||
+        sched?.parentWeeklyWindow ||
+        sched?.teacherWeeklyWindow ||
+        sched?.weeklyStartDay !== undefined ||
+        sched?.weeklyEndDay !== undefined ||
+        sched?.weekOverrides?.[currentWeekKey]?.[effSide]
+    );
+
+    if (hasConfiguredWeekly) {
+      const effWin = shiftedDateOverrideWin || resolveWeekEffectiveWindow(cycle, currentWeekKey, effSide);
+      const windowLabel = formatWeeklyWindowSummaryMl(effWin);
+      const isOpenNow = checkWeeklyWindowOpen(nowDt, todayYmd, effWin);
+
+      if (!isOpenNow) {
+        return {
+          cadence,
+          isOpen: false,
+          status: "outside_weekly_days",
+          startDate: effectiveStart,
+          endDate: effectiveEnd,
+          reasonMl: `${effSide === "teacher" ? "ഉസ്താദിന്" : "രക്ഷിതാവിന്"} ആഴ്ചതോറും ${windowLabel} സമയത്ത് മാത്രമേ Weekly ചോദ്യങ്ങൾ തുറക്കൂ.`,
+          windowLabelMl: windowLabel,
+        };
+      }
+
       return {
         cadence,
-        isOpen: false,
-        status: "outside_weekly_days",
+        isOpen: true,
+        status: "open",
+        targetCountdown: effectiveEnd,
         startDate: effectiveStart,
         endDate: effectiveEnd,
-        reasonMl: `ആഴ്ചതോറും ${dayRangeLabel} ദിവസങ്ങളിൽ മാത്രമേ Weekly ചോദ്യങ്ങൾ തുറക്കൂ.`,
-        windowLabelMl: dayRangeLabel,
+        reasonMl: `ആഴ്ച വിൻഡോ: ${windowLabel}`,
+        windowLabelMl: windowLabel,
       };
     }
-    return {
-      cadence,
-      isOpen: true,
-      status: "open",
-      targetCountdown: effectiveEnd,
-      startDate: effectiveStart,
-      endDate: effectiveEnd,
-      reasonMl: `ആഴ്ച വിൻഡോ: ${dayRangeLabel}`,
-      windowLabelMl: dayRangeLabel,
-    };
   }
 
   return {
@@ -741,21 +1202,47 @@ export function evaluateTarbiyahCadenceAvailability(
   };
 }
 
+export function resolveActiveWeeklyPeriodKey(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  side: "parent" | "teacher",
+  nowMs: number = Date.now()
+): string {
+  const dt = getIstWallDate(nowMs);
+  const todayYmd = getLocalPeriodKey("daily", dt);
+  const sched = cycle?.cadenceSchedules?.weekly;
+  if (sched?.weekOverrides) {
+    const skippedSet = new Set(sched.skippedWeeks || []);
+    for (const [wkKey, roleMap] of Object.entries(sched.weekOverrides)) {
+      if (skippedSet.has(wkKey)) continue;
+      const ov = roleMap?.[side];
+      if (ov?.startYmd && ov?.endYmd) {
+        const sYmd = ov.startYmd <= ov.endYmd ? ov.startYmd : ov.endYmd;
+        const eYmd = ov.startYmd <= ov.endYmd ? ov.endYmd : ov.startYmd;
+        if (todayYmd >= sYmd && todayYmd <= eYmd) {
+          return wkKey;
+        }
+      }
+    }
+  }
+  return getLocalPeriodKey("weekly", dt);
+}
+
 export function isQuestionSubmittedInActivePeriod(
   rec: Partial<StudentTarbiyahRecord> | null | undefined,
   side: "parent" | "teacher",
   q: TarbiyahQuestion,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  cycle?: Partial<TarbiyahCycle> | null
 ): boolean {
   if (!rec || !q) return false;
   const cad = getQuestionCadence(q);
-  const dt = new Date(nowMs);
+  const dt = getIstWallDate(nowMs);
   if (cad === "daily") {
     const todayKey = getLocalPeriodKey("daily", dt);
     return Boolean(rec.periodLogs?.[side]?.[todayKey]?.[q.id]);
   }
   if (cad === "weekly") {
-    const weekKey = getLocalPeriodKey("weekly", dt);
+    const weekKey = cycle ? resolveActiveWeeklyPeriodKey(cycle, side, nowMs) : getLocalPeriodKey("weekly", dt);
     return Boolean(rec.periodLogs?.[side]?.[weekKey]?.[q.id]);
   }
   const scores = side === "parent" ? rec.parentScores : rec.teacherScores;
@@ -767,6 +1254,16 @@ export interface PartitionedQuestionItem {
   cad: TarbiyahQuestionCadence;
   avail: TarbiyahCadenceAvailability;
   submittedCurrent: boolean;
+}
+
+export function evaluateTarbiyahQuestionAvailability(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  question: Partial<TarbiyahQuestion>,
+  side: "parent" | "teacher",
+  nowMs: number = Date.now()
+): TarbiyahCadenceAvailability {
+  const cad = getQuestionCadence(question);
+  return evaluateTarbiyahCadenceAvailability(cycle, cad, nowMs, side, question);
 }
 
 export function partitionQuestionsByPendingPriority(
@@ -793,8 +1290,8 @@ export function partitionQuestionsByPendingPriority(
 
   ordered.forEach((q) => {
     const cad = getQuestionCadence(q);
-    const avail = evaluateTarbiyahCadenceAvailability(cycle, cad, nowMs);
-    const submittedCurrent = isQuestionSubmittedInActivePeriod(rec, side, q, nowMs);
+    const avail = evaluateTarbiyahQuestionAvailability(cycle, q, side, nowMs);
+    const submittedCurrent = isQuestionSubmittedInActivePeriod(rec, side, q, nowMs, cycle);
     const item: PartitionedQuestionItem = { q, cad, avail, submittedCurrent };
 
     if (!avail.isOpen) {
@@ -858,7 +1355,7 @@ export function buildPeriodHistoryTimeline(
   const logs = rec?.periodLogs?.[side] || {};
   const skippedDates = new Set(cycle?.cadenceSchedules?.daily?.skippedDates || []);
   const skippedWeeks = new Set(cycle?.cadenceSchedules?.weekly?.skippedWeeks || []);
-  const nowDt = new Date(nowMs);
+  const nowDt = getIstWallDate(nowMs);
   const todayKey = getLocalPeriodKey("daily", nowDt);
   const thisWeekKey = getLocalPeriodKey("weekly", nowDt);
 

@@ -216,14 +216,29 @@ export function generateTarbiyahCycleId(canonicalMadrasaId: string, academicYear
 }
 
 export function cloneTarbiyahQuestions(questions: TarbiyahQuestion[]): TarbiyahQuestion[] {
-  return (questions || []).map((q, idx) => ({
-    ...q,
-    order: idx + 1,
-    options: q.options ? q.options.map((o) => ({ ...o })) : undefined,
-    quickPresets: q.quickPresets ? [...q.quickPresets] : undefined,
-    tierLabels: q.tierLabels ? [...q.tierLabels] : undefined,
-    bonusConfig: q.bonusConfig ? { ...q.bonusConfig } : undefined,
-  }));
+  return (questions || []).map((q, idx) => {
+    const dailyTime = q.dailyTimeBySide
+      ? {
+          ...(q.dailyTimeBySide.parent?.startTime || q.dailyTimeBySide.parent?.endTime
+            ? { parent: { ...q.dailyTimeBySide.parent } }
+            : {}),
+          ...(q.dailyTimeBySide.teacher?.startTime || q.dailyTimeBySide.teacher?.endTime
+            ? { teacher: { ...q.dailyTimeBySide.teacher } }
+            : {}),
+        }
+      : undefined;
+    const hasDailyTime = Boolean(dailyTime && (dailyTime.parent || dailyTime.teacher));
+    const cloned: TarbiyahQuestion = {
+      ...q,
+      order: idx + 1,
+    };
+    if (q.options) cloned.options = q.options.map((o) => ({ ...o }));
+    if (q.quickPresets) cloned.quickPresets = [...q.quickPresets];
+    if (q.tierLabels) cloned.tierLabels = [...q.tierLabels];
+    if (q.bonusConfig) cloned.bonusConfig = { ...q.bonusConfig };
+    if (hasDailyTime && dailyTime) cloned.dailyTimeBySide = dailyTime;
+    return cloned;
+  });
 }
 
 export function createQuestionDefaultsForType(answerType: TarbiyahAnswerType): Partial<TarbiyahQuestion> {
@@ -294,7 +309,6 @@ export function createQuestionDefaultsForType(answerType: TarbiyahAnswerType): P
   return {
     answerType: "stars",
     starCount: 5,
-    pointsPerStar: 1,
     maxPoints: 5,
   };
 }

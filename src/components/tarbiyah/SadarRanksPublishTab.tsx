@@ -29,6 +29,7 @@ import {
   getStoredTeamSpiritConfig,
 } from "../../utils/meeladTeamEngine";
 import TeamSpiritScoreboard from "../TeamSpiritScoreboard";
+import TarbiyahPrintSheetModal from "./TarbiyahPrintSheetModal";
 
 interface SadarRanksPublishTabProps {
   cycle: TarbiyahCycle;
@@ -59,6 +60,7 @@ export default function SadarRanksPublishTab({
   const [classFilter, setClassFilter] = useState<string>("ALL");
   const [checkpointLabel, setCheckpointLabel] = useState("");
   const [checkpointSavedMsg, setCheckpointSavedMsg] = useState(false);
+  const [printSheetOpen, setPrintSheetOpen] = useState(false);
 
   const classesList = useMemo(() => {
     const set = new Set<string>();
@@ -176,7 +178,7 @@ export default function SadarRanksPublishTab({
   return (
     <div className="space-y-4">
       {/* Publish Controls & Print Bar */}
-      <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 print:hidden ${surfaceCls}`}>
+      <div className={`p-4 sm:p-5 rounded-2xl border space-y-4 print:hidden ${surfaceCls}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-base sm:text-lg font-black">
@@ -207,13 +209,13 @@ export default function SadarRanksPublishTab({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => setPrintSheetOpen(true)}
               className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                 themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
               <Printer className="w-4 h-4" />
-              <span>പ്രിന്റ്</span>
+              <span>പ്രിന്റ് / PDF</span>
             </button>
           </div>
         </div>
@@ -230,7 +232,7 @@ export default function SadarRanksPublishTab({
           <button
             type="button"
             onClick={handleSaveCheckpoint}
-            className="min-h-[44px] px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>സമ്മിറ്റഡ് ചെക്ക്പോയിന്റ് സേവ് ചെയ്യുക</span>
@@ -248,13 +250,13 @@ export default function SadarRanksPublishTab({
       </div>
 
       {/* Mode Switch & Filters */}
-      <div className={`p-4 rounded-3xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden ${surfaceCls}`}>
+      <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden ${surfaceCls}`}>
         <div className={`inline-flex p-1 rounded-xl border ${inputCls}`}>
           <button
             type="button"
             onClick={() => setViewMode("cycle_ranks")}
             className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-              viewMode === "cycle_ranks" ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+              viewMode === "cycle_ranks" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
             }`}
           >
             ഈ ടേമിലെ റാങ്കുകൾ
@@ -263,7 +265,7 @@ export default function SadarRanksPublishTab({
             type="button"
             onClick={() => setViewMode("master_summary")}
             className={`min-h-[38px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-              viewMode === "master_summary" ? "bg-teal-600 text-white" : "text-slate-600 dark:text-slate-300"
+              viewMode === "master_summary" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
             }`}
           >
             മാസ്റ്റർ സമ്മറി ({allCycles.filter((c) => !c.isArchived).length} ടേമുകൾ)
@@ -277,7 +279,7 @@ export default function SadarRanksPublishTab({
               onChange={(e) => setClassFilter(e.target.value)}
               className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
             >
-              <option value="ALL">എല്ലാ ക്ലാസുകളും (Global)</option>
+              <option value="ALL">എല്ലാ ക്ലാസുകളും</option>
               {classesList.map((cls) => (
                 <option key={cls} value={cls}>{cls}</option>
               ))}
@@ -294,7 +296,7 @@ export default function SadarRanksPublishTab({
               }
               className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold cursor-pointer transition ${
                 cycle.includeExamMarksInBestStudent
-                  ? "bg-teal-600 text-white border-teal-500"
+                  ? "bg-emerald-600 text-white border-emerald-500"
                   : themeDark
                     ? "border-slate-700 text-slate-300"
                     : "border-slate-200 text-slate-700"
@@ -327,29 +329,21 @@ export default function SadarRanksPublishTab({
         )}
       </div>
 
-      {/* Print Header */}
-      <div className="hidden print:block text-center pb-4 border-b border-slate-300">
-        <h2 className="text-xl font-black">{madrasaName}</h2>
-        <p className="text-xs text-slate-600">
-          {madrasaPlace ? `${madrasaPlace} · ` : ""}
-          {madrasaRegNo ? `Reg: ${madrasaRegNo} · ` : ""}
-          {cycle.title}
-        </p>
-      </div>
-
       {/* Team Spirit Standings (Opt-in) */}
       {viewMode === "cycle_ranks" && teamStandings.length > 0 && (
-        <TeamSpiritScoreboard mode="tarbiyah" standings={teamStandings} isDark={themeDark} />
+        <div className={printSheetOpen ? "print:hidden" : ""}>
+          <TeamSpiritScoreboard mode="tarbiyah" standings={teamStandings} isDark={themeDark} />
+        </div>
       )}
 
       {/* Cycle Ranks OR Master Cross-Term Summary */}
       {viewMode === "cycle_ranks" ? (
-        <div className="space-y-4">
-          <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+        <div className={`space-y-4 ${printSheetOpen ? "print:hidden" : ""}`}>
+          <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
             <div className="flex items-center justify-between">
               <h4 className="text-base font-black flex items-center gap-2">
                 <Trophy className="w-4 h-4 text-amber-500" />
-                <span>മികച്ച വിദ്യാർത്ഥികളുടെ പട്ടിക (Best Student Standings)</span>
+                <span>മികച്ച വിദ്യാർത്ഥികളുടെ പട്ടിക</span>
               </h4>
               <span className="text-xs font-mono text-slate-500 tabular-nums">{standings.length} കുട്ടികൾ</span>
             </div>
@@ -386,7 +380,7 @@ export default function SadarRanksPublishTab({
                         : null;
                       return (
                         <tr key={row.studentId}>
-                          <td className="py-2.5 pr-3 font-mono font-black text-teal-600 dark:text-teal-400">
+                          <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400">
                             #{row.rank}
                           </td>
                           <td className="py-2.5 pr-3">
@@ -400,7 +394,7 @@ export default function SadarRanksPublishTab({
                             {row.teacherPoints}/{row.maxTeacherPoints}
                           </td>
                           {(cycle.publishHistory?.length || 0) > 0 && (
-                            <td className="py-2.5 pr-3 text-right font-mono text-teal-700 dark:text-teal-400">
+                            <td className="py-2.5 pr-3 text-right font-mono text-emerald-700 dark:text-emerald-400">
                               {pubBk
                                 ? pubBk.unPublishedDeltaScore > 0 || pubBk.unPublishedDeltaMaxScore > 0
                                   ? `${pubBk.unPublishedDeltaScore}/${pubBk.unPublishedDeltaMaxScore}`
@@ -429,9 +423,9 @@ export default function SadarRanksPublishTab({
           </div>
 
           {champions.length > 0 && (
-            <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 print:hidden ${surfaceCls}`}>
+            <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 print:hidden ${surfaceCls}`}>
               <h4 className="text-base font-black flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-teal-600" />
+                <Sparkles className="w-4 h-4 text-emerald-600" />
                 <span>ചോദ്യവിഭാഗം ചാമ്പ്യൻമാർ</span>
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -443,7 +437,7 @@ export default function SadarRanksPublishTab({
                     }`}
                   >
                     <div className="text-xs font-extrabold">{ch.questionTitleMl}</div>
-                    <div className="text-[11px] text-teal-600 dark:text-teal-400 font-mono font-bold mt-0.5 tabular-nums">
+                    <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-mono font-bold mt-0.5 tabular-nums">
                       ഉയർന്ന പോയിന്റ്: {ch.highestScore} pt
                     </div>
                     <div className="mt-2 space-y-1 text-xs">
@@ -460,11 +454,11 @@ export default function SadarRanksPublishTab({
           )}
         </div>
       ) : (
-        <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${surfaceCls}`}>
+        <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${surfaceCls} ${printSheetOpen ? "print:hidden" : ""}`}>
           <div className="flex items-center justify-between">
             <h4 className="text-base font-black flex items-center gap-2">
-              <Layers className="w-4 h-4 text-teal-600" />
-              <span>എല്ലാ ടേമുകളിലെയും ആകെ പ്രകടനം (Master Summary)</span>
+              <Layers className="w-4 h-4 text-emerald-600" />
+              <span>എല്ലാ ടേമുകളിലെയും ആകെ പ്രകടനം</span>
             </h4>
             <span className="text-xs font-mono text-slate-500 tabular-nums">{masterRows.length} കുട്ടികൾ</span>
           </div>
@@ -482,7 +476,7 @@ export default function SadarRanksPublishTab({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
                 {masterRows.map((row) => (
                   <tr key={row.studentId}>
-                    <td className="py-2.5 pr-3 font-mono font-black text-teal-600 dark:text-teal-400">
+                    <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400">
                       #{row.rank}
                     </td>
                     <td className="py-2.5 pr-3">
@@ -501,6 +495,20 @@ export default function SadarRanksPublishTab({
           </div>
         </div>
       )}
+
+      <TarbiyahPrintSheetModal
+        isOpen={printSheetOpen}
+        onClose={() => setPrintSheetOpen(false)}
+        mode={viewMode}
+        madrasaName={madrasaName}
+        madrasaPlace={madrasaPlace}
+        madrasaRegNo={madrasaRegNo}
+        cycle={cycle}
+        classFilter={classFilter}
+        standings={standings}
+        masterRows={masterRows}
+        allCyclesCount={allCycles.filter((c) => !c.isArchived).length}
+      />
     </div>
   );
 }

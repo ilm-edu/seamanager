@@ -4954,18 +4954,7 @@ ${portalUrl}
                 <>
                   <button
                     type="button"
-                    onClick={() => {
-                      const printableWindow = window.open("", "_blank");
-                      if (printableWindow) {
-                        printableWindow.document.write("<html><head><title>Marklist</title>");
-                        printableWindow.document.write('<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">');
-                        printableWindow.document.write("</head><body>");
-                        printableWindow.document.write(document.getElementById("printable-marklist-all")?.innerHTML || "");
-                        printableWindow.document.write("</body></html>");
-                        printableWindow.document.close();
-                        printableWindow.print();
-                      }
-                    }}
+                    onClick={() => window.print()}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs flex items-center gap-2 cursor-pointer shadow-lg"
                   >
                     <Printer className="w-4 h-4" />

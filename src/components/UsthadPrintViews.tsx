@@ -310,7 +310,7 @@ export function UsthadTarbiyahReportSheet({
   hasCheckpoints?: boolean;
 }) {
   return (
-    <div className="bg-white text-slate-900 border border-slate-300 rounded-3xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none">
+    <div className="bg-white text-slate-900 border border-slate-300 rounded-2xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none">
       <div className="text-center border-b-2 border-slate-800 pb-4 space-y-1">
         <p className="text-[10px] font-black text-slate-600 uppercase tracking-widest">
           TARBIYAH CLASS EVALUATION & RANK REGISTER
@@ -361,7 +361,7 @@ export function UsthadTarbiyahReportSheet({
                     {item.student.fatherName || "രക്ഷിതാവ്"} · {item.parentDone ? "രക്ഷിതാവ് സമർപ്പിച്ചു" : "രക്ഷിതാവ് ബാക്കി"}
                   </div>
                 </td>
-                <td className="p-2 border border-slate-300 text-center font-mono font-bold text-teal-700 tabular-nums">
+                <td className="p-2 border border-slate-300 text-center font-mono font-bold text-emerald-700 tabular-nums">
                   {item.teacherPts} pt
                 </td>
                 <td className="p-2 border border-slate-300 text-center font-mono font-bold text-purple-700 tabular-nums">

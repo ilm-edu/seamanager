@@ -46,6 +46,7 @@ import {
   ExamResultSettings,
   StudentResultEntry,
   SubjectAssessmentComponent,
+  TarbiyahCycle,
   TarbiyahQuestion,
   StudentTarbiyahRecord,
   FeeRule,
@@ -128,6 +129,7 @@ import {
   getQuestionCadence,
   getCadenceShortMl,
   getLocalPeriodKey,
+  resolveActiveWeeklyPeriodKey,
   mergeSidePeriodSubmission,
   computeStudentPublishBreakdown,
   sortQuestionsPinnedFirst,
@@ -141,7 +143,8 @@ type UsthadPortalTab = "home" | "students" | "marks" | "tarbiyah" | "fees" | "ki
 
 function extractTeacherDraftForCycle(
   clsTarbiyah: Record<string, any> | undefined,
-  cycleQuestions: TarbiyahQuestion[] | undefined
+  cycleQuestions: TarbiyahQuestion[] | undefined,
+  cycleObj?: Partial<TarbiyahCycle>
 ): {
   scores: Record<string, Record<string, number>>;
   bonus: Record<string, Record<string, boolean>>;
@@ -149,7 +152,7 @@ function extractTeacherDraftForCycle(
   const qs = Array.isArray(cycleQuestions) && cycleQuestions.length > 0 ? cycleQuestions : DEFAULT_TARBIYAH_QUESTIONS;
   const activeTeacherQs = qs.filter((q) => q && q.enabled !== false && isTarbiyahTeacherQuestion(q));
   const dailyKey = getLocalPeriodKey("daily");
-  const weeklyKey = getLocalPeriodKey("weekly");
+  const weeklyKey = cycleObj ? resolveActiveWeeklyPeriodKey(cycleObj, "teacher") : getLocalPeriodKey("weekly");
 
   const scores: Record<string, Record<string, number>> = {};
   const bonus: Record<string, Record<string, boolean>> = {};
@@ -580,7 +583,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           setSelectedTarbiyahCycleId(preferredCycle.id);
         }
         const clsTarbiyah = preferredCycle?.records?.[targetCls] || {};
-        const extracted = extractTeacherDraftForCycle(clsTarbiyah, preferredCycle?.questions);
+        const extracted = extractTeacherDraftForCycle(clsTarbiyah, preferredCycle?.questions, preferredCycle);
         setTarbiyahDraftMap(extracted.scores);
         setTarbiyahBonusDraftMap(extracted.bonus);
       }
@@ -1777,7 +1780,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       if (!cycle?.id || cycle.id === activeTarbiyahCycle?.id) return;
       setSelectedTarbiyahCycleId(cycle.id);
       const clsRecs = cycle?.records?.[assignedClass] || {};
-      const extracted = extractTeacherDraftForCycle(clsRecs, cycle?.questions);
+      const extracted = extractTeacherDraftForCycle(clsRecs, cycle?.questions, cycle);
       setTarbiyahDraftMap(extracted.scores);
       setTarbiyahBonusDraftMap(extracted.bonus);
       setHasUnsavedTarbiyah(false);
@@ -1832,6 +1835,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               division: st.division,
             },
             evaluatorName: portalState?.usthadName || "ഉസ്താദ്",
+            cycle: activeTarbiyahCycle,
             skippedDates,
             skippedWeeks,
           })
@@ -2543,6 +2547,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         },
         evaluatorName: loggedInUsthad?.name || portalState?.usthadName || "ഉസ്താദ്",
         nowIso,
+        cycle: activeTarbiyahCycle,
         skippedDates: activeTarbiyahCycle?.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: activeTarbiyahCycle?.cadenceSchedules?.weekly?.skippedWeeks,
       });
@@ -3741,10 +3746,10 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
           const renderTarbiyahCard = () =>
             canManageTarbiyah && activeTarbiyahCycle ? (
-              <div className="bg-white border border-slate-200 rounded-3xl p-5 flex flex-col justify-between gap-3.5 shadow-2xs">
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-3.5 shadow-2xs">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span className="font-bold text-sky-700">
+                    <span className="font-bold text-emerald-700">
                       തർബിയ്യത്ത് ടേം {tarbiyahCyclesList.length > 1 ? `· ${activeTarbiyahCycle.title || "ടേം"}` : ""}
                     </span>
                     <span className="tabular-nums font-semibold">
@@ -3765,7 +3770,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       target={tarbiyahDeadlineForCountdown}
                       label={!isTarbiyahTeacherLocked && activeTarbiyahCycle?.teacherDeadline === tarbiyahDeadlineForCountdown ? "ഉസ്താദ് അവസാന സമയം:" : "പാരന്റ് അവസാന സമയം:"}
                       variant="compact"
-                      tone="teal"
+                      tone="emerald"
                       expiredLabel="സമയം കഴിഞ്ഞു"
                     />
                   )}
@@ -3780,7 +3785,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 <button
                   type="button"
                   onClick={() => setActiveTab("tarbiyah")}
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition whitespace-nowrap"
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition whitespace-nowrap"
                 >
                   <HeartHandshake className="w-4 h-4 shrink-0" />
                   <span>തർബിയ്യത്തിലേക്ക്</span>
@@ -5609,8 +5614,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
         {/* ==================== TAB 3: TARBIYAH COMPLETE SUITE ==================== */}
         {activeTab === "tarbiyah" && canManageTarbiyah && !activeTarbiyahCycle && (
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-2 shadow-2xs">
-            <HeartHandshake className="w-10 h-10 text-teal-600 mx-auto" />
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-2 shadow-2xs">
+            <HeartHandshake className="w-10 h-10 text-emerald-600 mx-auto" />
             <h3 className="text-sm font-extrabold text-slate-900">
               {assignedClass} ക്ലാസ്സിന് സജീവ തർബിയ്യത്ത് ടേമുകൾ ഇല്ല
             </h3>
@@ -5643,7 +5648,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           type="button"
                           onClick={() => handleSelectTarbiyahCycle(cy)}
                           className={`min-h-[44px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition ${
-                            isCur ? "bg-teal-600 text-white" : "text-slate-600 hover:text-slate-900"
+                            isCur ? "bg-emerald-600 text-white" : "text-slate-600 hover:text-slate-900"
                           }`}
                         >
                           {cy.title || "തർബിയ്യത്ത് ടേം"}
@@ -5657,7 +5662,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               {isClassSubmittedLocked ? (
                 <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center gap-2 text-xs font-bold text-indigo-950">
                   <Lock className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span>ഈ ക്ലാസ് സബ്മിറ്റ് & ലോക്ക് ചെയ്തതിനാൽ അധ്യാപക തർബിയ്യത്ത് സ്കോറുകൾ ഇപ്പോൾ Read-Only ആണ്.</span>
+                  <span>ഈ ക്ലാസ് സബ്മിറ്റ് ചെയ്ത് ലോക്ക് ചെയ്തതിനാൽ അധ്യാപക തർബിയ്യത്ത് സ്കോറുകൾ നിലവിൽ മാറ്റാനാവില്ല.</span>
                 </div>
               ) : isTarbiyahTeacherNotStarted ? (
                 <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-950">
@@ -5681,7 +5686,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               ) : isTarbiyahTeacherLocked ? (
                 <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs font-bold text-amber-950">
                   <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>സദർ ഉസ്താദ് ഈ ടേമിലെ അധ്യാപക തർബിയ്യത്ത് എൻട്രി വിൻഡോ ക്ലോസ് ചെയ്തിരിക്കുന്നു (Read-Only).</span>
+                  <span>സദർ ഉസ്താദ് ഈ ടേമിലെ അധ്യാപക തർബിയ്യത്ത് എൻട്രി വിൻഡോ ക്ലോസ് ചെയ്തിരിക്കുന്നു.</span>
                 </div>
               ) : null}
 
@@ -5707,7 +5712,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       {parentLockEval.isLocked ? (
                         <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       ) : (
-                        <Clock className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                        <Clock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0 space-y-1">
                         <span className="font-extrabold block">
@@ -5724,7 +5729,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               target={parentLockEval.effectiveDeadline}
                               label="പാരന്റ്:"
                               variant="compact"
-                              tone="teal"
+                              tone="emerald"
                               expiredLabel="സമയം കഴിഞ്ഞു"
                             />
                           )}
@@ -5762,7 +5767,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                             type="button"
                             disabled={isSavingPatch}
                             onClick={() => setIsUnlockParentClassModalOpen(true)}
-                            className="min-h-[44px] px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                           >
                             <Unlock className="w-3.5 h-3.5" />
                             <span>മുഴുവൻ ക്ലാസ്സിനും അൺലോക്ക്</span>
@@ -5777,7 +5782,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               {/* Compact 1-Line Tarbiyah Summary Bar + Collapsible Details */}
               <div className="bg-white border border-slate-200 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-700 min-w-0">
-                  <span className="text-teal-700 font-extrabold tabular-nums">
+                  <span className="text-emerald-700 font-extrabold tabular-nums">
                     ഉസ്താദ്: {tarbiyahAnalytics.usthadDoneCount}/{scopedStudents.length}
                   </span>
                   <span className="text-slate-300">·</span>
@@ -5799,7 +5804,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 animate-fadeIn">
                   <div className="bg-white border border-slate-200 rounded-2xl p-3">
                     <span className="text-[11px] font-semibold text-slate-500 block">ഉസ്താദ് പൂർത്തിയായത്</span>
-                    <span className="text-lg font-extrabold font-mono text-teal-700 tabular-nums">
+                    <span className="text-lg font-extrabold font-mono text-emerald-700 tabular-nums">
                       {tarbiyahAnalytics.usthadDoneCount} / {scopedStudents.length}
                     </span>
                   </div>
@@ -5842,7 +5847,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     type="button"
                     onClick={() => setTarbiyahSubTab("entry")}
                     className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap ${
-                      tarbiyahSubTab === "entry" ? "bg-teal-600 text-white" : "text-slate-600 hover:text-slate-900"
+                      tarbiyahSubTab === "entry" ? "bg-emerald-600 text-white" : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
                     മൂല്യനിർണ്ണയം
@@ -5873,7 +5878,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       type="button"
                       onClick={() => setTarbiyahEntryFilter("all")}
                       className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
-                        tarbiyahEntryFilter === "all" ? "bg-teal-600 text-white" : "text-slate-600"
+                        tarbiyahEntryFilter === "all" ? "bg-emerald-600 text-white" : "text-slate-600"
                       }`}
                     >
                       എല്ലാവരും
@@ -5894,7 +5899,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
             {/* TARBIYAH SUB-TAB 1: EVALUATION ENTRY */}
             {tarbiyahSubTab === "entry" && (
-              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden divide-y divide-slate-100">
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
                 {tarbiyahAnalytics.entrySortedRows
                   .filter((r) => (tarbiyahEntryFilter === "pending_usthad" ? !r.teacherDone : true))
                   .map((row, idx) => {
@@ -5935,7 +5940,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               {q.pinned ? "📌 " : ""}
                               {q.titleMl || q.title}
                             </p>
-                            <span className="text-[11px] font-semibold text-teal-700 shrink-0 tabular-nums">
+                            <span className="text-[11px] font-semibold text-emerald-700 shrink-0 tabular-nums">
                               · {getCadenceShortMl(cad)}
                               {submittedCurrent ? " · പൂർത്തി" : avail.isOpen ? " · ബാക്കി" : ` · ${avail.windowLabelMl}`}
                             </span>
@@ -5999,7 +6004,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               {st.name}
                             </p>
                             <p className="text-xs text-slate-500 tabular-nums">
-                              ഉസ്താദ്: <strong className="text-teal-700">{row.teacherPts}/{tarbiyahAnalytics.maxTeacherPts}</strong>
+                              ഉസ്താദ്: <strong className="text-emerald-700">{row.teacherPts}/{tarbiyahAnalytics.maxTeacherPts}</strong>
                               {" · "}
                               <strong className={row.usthadPendingCount > 0 ? "text-amber-700" : "text-emerald-700"}>
                                 {row.usthadPendingCount > 0 ? `${row.usthadPendingCount} ചോദ്യം ബാക്കി` : "ഈ പിരീഡ് പൂർത്തി ✓"}
@@ -6010,7 +6015,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               </strong>
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-teal-700 shrink-0">
+                          <span className="text-xs font-bold text-emerald-700 shrink-0">
                             {isExpanded ? "ചുരുക്കുക" : "മാർക്ക് നൽകുക"}
                           </span>
                         </button>
@@ -6020,7 +6025,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                             {partitioned.pendingPriority.length > 0 && (
                               <div className="space-y-2">
                                 <p className="text-[11px] font-extrabold text-amber-800">
-                                  ചെയ്യാൻ ബാക്കിയുള്ളവ (Pending Priority · {partitioned.pendingPriority.length})
+                                  ചെയ്യാൻ ബാക്കിയുള്ളവ ({partitioned.pendingPriority.length})
                                 </p>
                                 {partitioned.pendingPriority.map((item) => renderTeacherQ(item, true))}
                               </div>
@@ -6174,7 +6179,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   )}
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden divide-y divide-slate-100">
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
                   {(tarbiyahPendingFilter === "parent_pending"
                     ? tarbiyahAnalytics.pendingParents
                     : tarbiyahPendingFilter === "usthad_pending"
@@ -6231,7 +6236,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                   }`}
                                 >
                                   <Unlock className="w-3.5 h-3.5" />
-                                  <span>{isUnlocked ? "അൺലോക്ക് പിൻവലിക്കുക" : "അൺലോക്ക് (+7d)"}</span>
+                                  <span>{isUnlocked ? "അൺലോക്ക് പിൻവലിക്കുക" : "അൺലോക്ക് (7 ദിവസം)"}</span>
                                 </button>
                               );
                             })()}
@@ -6274,7 +6279,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                 setExpandedTarbiyahStudentId(row.student.id);
                                 setTarbiyahSubTab("entry");
                               }}
-                              className="min-h-[44px] px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold cursor-pointer"
+                              className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                             >
                               മാർക്ക് നൽകുക
                             </button>
@@ -6331,7 +6336,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           <span>{idx === 0 ? "1st · ബെസ്റ്റ് സ്റ്റുഡന്റ്" : idx === 1 ? "2nd സ്ഥാനം" : "3rd സ്ഥാനം"}</span>
                         </div>
                         <p className="text-sm font-extrabold text-slate-900 truncate">{item.student.name}</p>
-                        <p className="text-xs font-mono font-bold text-teal-700 tabular-nums">
+                        <p className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
                           {item.totalScore} / {item.maxTotalScore} ({item.percentage}%)
                         </p>
                       </div>
@@ -6676,7 +6681,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     extendedUntil: parentExtendDateDraft,
                   })
                 }
-                className="min-h-[44px] rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Unlock className="w-3.5 h-3.5" />
                 <span>അൺലോക്ക് ചെയ്യുക</span>
@@ -6689,7 +6694,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       {/* 1-CLICK TERM MARK TRANSFER MODAL (MOVE / COPY) */}
       {isTermTransferModalOpen && (
         <div className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+          <div className="bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">

@@ -74,6 +74,7 @@ import {
   getQuestionCadence,
   getCadenceShortMl,
   getLocalPeriodKey,
+  resolveActiveWeeklyPeriodKey,
   getLoggedPeriodCountForQuestion,
   computeQuestionBaseMaxPoints,
   computeQuestionBonusMaxPoints,
@@ -1631,7 +1632,10 @@ export default function ParentPortal({
     qs.forEach((q) => {
       const cad = getQuestionCadence(q);
       if (cad === "daily" || cad === "weekly") {
-        const pk = getLocalPeriodKey(cad);
+        const pk =
+          cad === "weekly" && activeTarbiyahCycle
+            ? resolveActiveWeeklyPeriodKey(activeTarbiyahCycle as Partial<TarbiyahCycle>, "parent")
+            : getLocalPeriodKey(cad);
         const periodEntry = rec?.periodLogs?.parent?.[pk]?.[q.id];
         if (periodEntry) {
           nextScores[q.id] = periodEntry.score ?? 0;
@@ -1650,7 +1654,7 @@ export default function ParentPortal({
     setTarBonusChecked(nextBonus);
     setTarDeclaration(false);
     setTarParentName(rec?.parentEvaluatorName || activeChild.student.fatherName || "");
-  }, [activeChild, activeTarbiyahCycle?.id, activeTarbiyahCycle?.record, activeTarbiyahCycle?.questions]);
+  }, [activeChild, activeTarbiyahCycle?.id, activeTarbiyahCycle?.record, activeTarbiyahCycle?.questions, activeTarbiyahCycle?.cadenceSchedules]);
 
   const isActiveChildResultPassed = useMemo(() => {
     const entry = activeResultSnapshot?.entry;
@@ -2347,6 +2351,7 @@ export default function ParentPortal({
         },
         evaluatorName: pName,
         nowIso: submittedAtIso,
+        cycle: activeTarbiyahCycle as Partial<TarbiyahCycle>,
         skippedDates: activeTarbiyahCycle.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: activeTarbiyahCycle.cadenceSchedules?.weekly?.skippedWeeks,
       });
@@ -2490,6 +2495,7 @@ export default function ParentPortal({
           },
           evaluatorName: pName,
           nowIso: submittedAtIso,
+          cycle: cycleObj,
           skippedDates: cycleObj.cadenceSchedules?.daily?.skippedDates,
           skippedWeeks: cycleObj.cadenceSchedules?.weekly?.skippedWeeks,
         });
@@ -3256,21 +3262,21 @@ export default function ParentPortal({
                             openTarCycle as Partial<TarbiyahCycle>
                           );
                           return (
-                            <div className="bg-teal-50/85 border border-teal-200 rounded-3xl p-5 space-y-3 shadow-2xs">
+                            <div className="bg-emerald-50/85 border border-emerald-200 rounded-2xl p-5 space-y-3 shadow-2xs">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                                  <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                                     <HeartHandshake className="w-5 h-5" />
                                   </div>
                                   <div className="min-w-0">
-                                    <h4 className="font-extrabold text-xs sm:text-sm text-teal-950 truncate">
+                                    <h4 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
                                       {openTarCycle.hasPostSubmitUnlock
                                         ? "തർബിയ്യത്ത് തിരുത്താൻ തുറന്നിരിക്കുന്നു"
                                         : openPendInfo.pendingCount > 0
                                         ? `ചെയ്യാൻ ബാക്കിയുള്ളവ: ${openPendInfo.pendingCount} ചോദ്യങ്ങൾ`
                                         : "തർബിയ്യത്ത് രേഖപ്പെടുത്താൻ ബാക്കിയുണ്ട്"}
                                     </h4>
-                                    <p className="text-[11px] font-bold text-teal-700 truncate">
+                                    <p className="text-[11px] font-bold text-emerald-700 truncate">
                                       {openTarCycle.title || `${openTarCycle.cycleNumber || 1}-ാം ഘട്ടം`}
                                       {openDeadline ? ` · അവസാന സമയം: ${formatDeadlineDisplayMl(openDeadline)}` : ""}
                                     </p>
@@ -3283,12 +3289,12 @@ export default function ParentPortal({
                                   target={openDeadline}
                                   label="അവസാനിക്കാൻ ബാക്കി സമയം"
                                   variant="cards"
-                                  tone="teal"
+                                  tone="emerald"
                                   expiredLabel="സമയം അവസാനിച്ചു"
                                 />
                               )}
 
-                              <p className="text-xs text-teal-900/90 leading-relaxed">
+                              <p className="text-xs text-emerald-900/90 leading-relaxed">
                                 {activeChild.student.name}-ന്റെ വീട്ടിലെ ദൈനംദിന സ്വഭാവവും ഇബാദത്തുകളും രേഖപ്പെടുത്തി സമർപ്പിക്കുക.
                               </p>
                               <button
@@ -3297,7 +3303,7 @@ export default function ParentPortal({
                                   if (openTarCycle.id) setSelectedTarbiyahCycleId(openTarCycle.id);
                                   setActiveTab("tarbiyah");
                                 }}
-                                className="w-full min-h-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-600 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                                className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                               >
                                 <HeartHandshake className="w-4 h-4" />
                                 <span>ഇപ്പോൾ രേഖപ്പെടുത്തുക</span>
@@ -3428,16 +3434,16 @@ export default function ParentPortal({
 
                         {/* Priority Card D: Published Tarbiyah Report */}
                         {publishedTarCycle && (
-                          <div className="bg-sky-50/80 border border-sky-200 rounded-3xl p-5 space-y-3 shadow-2xs">
+                          <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-5 space-y-3 shadow-2xs">
                             <div className="flex items-center gap-2 min-w-0">
-                              <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
+                              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                                 <Award className="w-5 h-5" />
                               </div>
                               <div className="min-w-0">
-                                <h4 className="font-extrabold text-xs sm:text-sm text-sky-950 truncate">
+                                <h4 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
                                   തർബിയ്യത്ത് ഫലം പ്രസിദ്ധീകരിച്ചു
                                 </h4>
-                                <p className="text-[11px] font-bold text-sky-700 truncate">
+                                <p className="text-[11px] font-bold text-emerald-700 truncate">
                                   {publishedTarCycle.title || `${publishedTarCycle.cycleNumber || 1}-ാം ഘട്ടം`}
                                   {publishedTarCycle.record ? ` · ആകെ ${publishedTarCycle.record.percentage ?? 0}%` : ""}
                                 </p>
@@ -3452,7 +3458,7 @@ export default function ParentPortal({
                                 if (publishedTarCycle.id) setSelectedTarbiyahCycleId(publishedTarCycle.id);
                                 setActiveTab("tarbiyah");
                               }}
-                              className="w-full min-h-[44px] px-4 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                              className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                             >
                               <HeartHandshake className="w-4 h-4" />
                               <span>തർബിയ്യത്ത് റിപ്പോർട്ട് കാണുക</span>
@@ -3554,9 +3560,9 @@ export default function ParentPortal({
                           <button
                             type="button"
                             onClick={() => setActiveTab("tarbiyah")}
-                            className="p-2 sm:p-4 rounded-xl sm:rounded-3xl bg-white border border-slate-200 hover:border-sky-400 flex flex-col items-center sm:items-start text-center sm:text-left gap-1 sm:gap-2 shadow-2xs group transition cursor-pointer active:scale-95"
+                            className="p-2 sm:p-4 rounded-xl sm:rounded-2xl bg-white border border-slate-200 hover:border-emerald-400 flex flex-col items-center sm:items-start text-center sm:text-left gap-1 sm:gap-2 shadow-2xs group transition cursor-pointer active:scale-95"
                           >
-                            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center group-hover:scale-105 transition">
+                            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-105 transition">
                               <HeartHandshake className="w-4 h-4 sm:w-5 sm:h-5" />
                             </div>
                             <div className="min-w-0 w-full">
@@ -4003,8 +4009,8 @@ export default function ParentPortal({
               const tc = activeTarbiyahCycle;
               if (!tc || visibleTarbiyahCyclesList.length === 0) {
                 return (
-                  <div className="bg-white rounded-3xl p-8 border border-slate-200 text-center space-y-3">
-                    <HeartHandshake className="w-10 h-10 text-teal-600 mx-auto" />
+                  <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-3">
+                    <HeartHandshake className="w-10 h-10 text-emerald-600 mx-auto" />
                     <h3 className="text-sm font-extrabold text-slate-900">
                       തർബിയ്യത്ത് വിവരങ്ങൾ സജ്ജമായിട്ടില്ല
                     </h3>
@@ -4034,7 +4040,7 @@ export default function ParentPortal({
                   {/* Active Assessment Header & Intentional Past/Compare Actions */}
                   <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
                         <HeartHandshake className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
@@ -4093,7 +4099,7 @@ export default function ParentPortal({
                             onClick={() => cy.id && setSelectedTarbiyahCycleId(cy.id)}
                             className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer border transition ${
                               isSel
-                                ? "bg-teal-600 text-white border-teal-600"
+                                ? "bg-emerald-600 text-white border-emerald-600"
                                 : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                             }`}
                           >
@@ -4129,12 +4135,12 @@ export default function ParentPortal({
                   )}
 
                   {visStatus === "upcoming" && (
-                    <div className="bg-teal-50/80 border border-teal-200 rounded-3xl p-6 text-center space-y-3 shadow-2xs">
-                      <Clock className="w-9 h-9 text-teal-700 mx-auto" />
-                      <h4 className="text-sm sm:text-base font-extrabold text-teal-950">
+                    <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-6 text-center space-y-3 shadow-2xs">
+                      <Clock className="w-9 h-9 text-emerald-700 mx-auto" />
+                      <h4 className="text-sm sm:text-base font-extrabold text-emerald-950">
                         {tc.title || "തർബിയ്യത്ത് വിലയിരുത്തൽ"} ഉടൻ ആരംഭിക്കുന്നു
                       </h4>
-                      <p className="text-xs text-teal-800 max-w-md mx-auto leading-relaxed">
+                      <p className="text-xs text-emerald-800 max-w-md mx-auto leading-relaxed">
                         {tc.portalVisibility?.visibleFrom
                           ? `രക്ഷിതാക്കൾക്കുള്ള പോർട്ടൽ ${formatDeadlineDisplayMl(tc.portalVisibility.visibleFrom)} മുതൽ തുറക്കുന്നതാണ്.`
                           : "നിശ്ചിത സമയത്ത് ഈ തർബിയ്യത്ത് ടേം തുറക്കുന്നതാണ്."}
@@ -4145,7 +4151,7 @@ export default function ParentPortal({
                             target={tc.portalVisibility.visibleFrom}
                             label="തുറക്കാൻ ബാക്കി സമയം:"
                             variant="cards"
-                            tone="teal"
+                            tone="emerald"
                             expiredLabel="ഇപ്പോൾ തുറന്നു — റീഫ്രഷ് ചെയ്യുക"
                           />
                         </div>
@@ -4156,10 +4162,10 @@ export default function ParentPortal({
                   {visStatus !== "upcoming" && (
                     <>
                       {/* Combined Tarbiyah Summary Strip (Teacher marks strictly hidden until Sadar publishes) */}
-                      <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <div>
                           <span className="text-[11px] font-bold text-slate-500 block">രക്ഷിതാവിന്റെ മാർക്ക്</span>
-                          <span className="text-lg font-extrabold text-teal-700 font-mono tabular-nums">
+                          <span className="text-lg font-extrabold text-emerald-700 font-mono tabular-nums">
                             {rec?.totalParentPoints ?? earnedParentTarbiyah} / {rec?.maxParentPoints || maxParentTarbiyah}
                           </span>
                         </div>
@@ -4219,7 +4225,7 @@ export default function ParentPortal({
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 tabular-nums">
                               <div className="bg-white/80 rounded-xl px-3 py-2 border border-emerald-200/80">
                                 <span className="text-[10px] font-bold text-emerald-800 block">ഈ പിരീഡ്</span>
-                                <span className="font-mono text-sm font-black text-teal-700">
+                                <span className="font-mono text-sm font-black text-emerald-700">
                                   {pubBreakdown.latestDeltaScore} / {pubBreakdown.latestDeltaMaxScore}
                                 </span>
                               </div>
@@ -4265,7 +4271,7 @@ export default function ParentPortal({
                       )}
 
                       {/* Parent Questionnaire Form OR Read-Only Submitted View */}
-                      <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-4">
+                      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
@@ -4275,7 +4281,7 @@ export default function ParentPortal({
                               കുട്ടിയുടെ വീട്ടിലെ ദൈനംദിന സ്വഭാവവും ഇബാദത്തുകളും സത്യസന്ധമായി രേഖപ്പെടുത്തുക.
                             </p>
                           </div>
-                          <span className="text-xs font-mono font-extrabold text-teal-700 tabular-nums">
+                          <span className="text-xs font-mono font-extrabold text-emerald-700 tabular-nums">
                             {rec?.parentVerified && isPostSubmitLocked
                               ? `${rec.totalParentPoints ?? 0} / ${rec.maxParentPoints || maxParentTarbiyah} pt`
                               : `${earnedParentTarbiyah} / ${maxParentTarbiyah} pt`}
@@ -4342,7 +4348,7 @@ export default function ParentPortal({
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
-                                    <span className="text-[11px] font-bold text-teal-700 font-mono tabular-nums block">
+                                    <span className="text-[11px] font-bold text-emerald-700 font-mono tabular-nums block">
                                       {q.pinned ? "📌 പ്രധാനം · " : ""}
                                       ചോദ്യം {String(idx + 1).padStart(2, "0")} · {getCadenceShortMl(cad)}
                                       {submittedCurrent ? " · ഈ പിരീഡ് രേഖപ്പെടുത്തി" : ""}
@@ -4354,7 +4360,7 @@ export default function ParentPortal({
                                       <p className="text-[11px] text-slate-500 mt-0.5">{q.descriptionMl}</p>
                                     )}
                                   </div>
-                                  <span className="text-xs font-mono font-bold text-teal-700 shrink-0 tabular-nums">
+                                  <span className="text-xs font-mono font-bold text-emerald-700 shrink-0 tabular-nums">
                                     {curBaseVal + bonusEarnedNow}/{computeQuestionBaseMaxPoints(q) + bonusMax}
                                   </span>
                                 </div>
@@ -4435,7 +4441,7 @@ export default function ParentPortal({
                                           <span className="font-bold text-slate-800">
                                             {idx + 1}. {q.titleMl}
                                           </span>
-                                          <span className="font-mono font-extrabold text-teal-700 tabular-nums shrink-0">
+                                          <span className="font-mono font-extrabold text-emerald-700 tabular-nums shrink-0">
                                             {submittedScore} / {computeTarbiyahQuestionMaxPoints(q)}
                                           </span>
                                         </div>
@@ -4468,8 +4474,8 @@ export default function ParentPortal({
                           return (
                             <>
                               {deadlineText && !isDeadlineExpired(deadlineText) && (
-                                <div className="p-3.5 rounded-2xl bg-teal-50/80 border border-teal-200 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-teal-950">
+                                <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-emerald-950">
                                     <span>
                                       അവസാന സമയം: <span className="font-mono">{formatDeadlineDisplayMl(deadlineText)}</span>
                                     </span>
@@ -4478,7 +4484,7 @@ export default function ParentPortal({
                                     target={deadlineText}
                                     label="അവസാനിക്കാൻ ബാക്കി:"
                                     variant="compact"
-                                    tone="teal"
+                                    tone="emerald"
                                     expiredLabel="സമയം അവസാനിച്ചു"
                                   />
                                 </div>
@@ -4510,7 +4516,7 @@ export default function ParentPortal({
                                       value={tarParentName}
                                       onChange={(e) => setTarParentName(e.target.value)}
                                       placeholder="ഉദാ: അബ്ദുല്ല (പിതാവ് / മാതാവ്)"
-                                      className="w-full min-h-[44px] px-3.5 rounded-2xl border border-slate-200 bg-slate-50 text-sm outline-none focus:border-teal-600"
+                                      className="w-full min-h-[44px] px-3.5 rounded-2xl border border-slate-200 bg-slate-50 text-sm outline-none focus:border-emerald-600"
                                     />
                                   </div>
 
@@ -4518,7 +4524,7 @@ export default function ParentPortal({
                                     <div className="space-y-2.5">
                                       <div className="flex items-center justify-between gap-2 px-1">
                                         <h4 className="text-xs font-extrabold text-amber-900">
-                                          ചെയ്യാൻ ബാക്കിയുള്ളവ (Pending Priority · {pendingPriority.length})
+                                          ചെയ്യാൻ ബാക്കിയുള്ളവ ({pendingPriority.length})
                                         </h4>
                                         <span className="text-[11px] font-bold text-amber-700">
                                           നിലവിലെ പിരീഡ്
@@ -4557,7 +4563,7 @@ export default function ParentPortal({
                                           നിലവിൽ തുറക്കാത്തത് / അവധി ({lockedOrClosed.length})
                                         </h4>
                                         <span className="text-[11px] font-semibold text-slate-500">
-                                          Read-Only
+                                          വായിക്കാൻ മാത്രം
                                         </span>
                                       </div>
                                       <div className="space-y-2.5">
@@ -4587,7 +4593,7 @@ export default function ParentPortal({
                                         {pastPeriodHistory.map((entry) => (
                                           <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
                                             <span className="font-bold text-slate-700">
-                                              {entry.labelMl} · {entry.cadence === "daily" ? "Daily" : "Weekly"}
+                                              {entry.labelMl} · {entry.cadence === "daily" ? "പ്രതിദിനം" : "ആഴ്ചതോറും"}
                                             </span>
                                             <span
                                               className={`font-mono font-bold ${
@@ -4618,7 +4624,7 @@ export default function ParentPortal({
                                       setTarDeclaration(false);
                                       setConfirmTarSubmitOpen(true);
                                     }}
-                                    className="w-full min-h-[48px] bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-extrabold rounded-2xl text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-2xs"
+                                    className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold rounded-2xl text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-2xs"
                                   >
                                     <Eye className="w-4 h-4" />
                                     <span>
@@ -4626,7 +4632,7 @@ export default function ParentPortal({
                                         ? "എൻട്രി സമയം തുറന്നിട്ടില്ല"
                                         : tarSubmitting
                                         ? "സമർപ്പിക്കുന്നു..."
-                                        : "പരിശോധിച്ച് സമർപ്പിക്കുക (Preview & Verify)"}
+                                        : "പരിശോധിച്ച് സമർപ്പിക്കുക"}
                                     </span>
                                   </button>
                                 </div>
@@ -4642,7 +4648,7 @@ export default function ParentPortal({
                         ((showQuestionBreakdown && teacherTarbiyahQuestions.length > 0) ||
                           (showRank && rec?.rank) ||
                           (showRemarks && rec?.remarks)) && (
-                        <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-3">
+                        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <h3 className="text-sm font-extrabold text-slate-900">
                               ഉസ്താദിന്റെ തർബിയ്യത്ത് റിപ്പോർട്ട്
@@ -5229,16 +5235,16 @@ export default function ParentPortal({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-extrabold text-sm text-slate-900 truncate">
-                    തർബിയ്യത്ത് വിവരങ്ങൾ പരിശോധിക്കുക (Preview & Verify)
+                    തർബിയ്യത്ത് വിവരങ്ങൾ പരിശോധിക്കുക
                   </h3>
                   <p className="text-[11px] text-slate-500 truncate">
                     {activeChild.student.name} · വിലയിരുത്തുന്നത്: {tarParentName.trim() || activeChild.student.fatherName || "രക്ഷിതാവ്"}
@@ -5255,9 +5261,9 @@ export default function ParentPortal({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3.5 text-xs">
-              <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-between gap-2">
-                <span className="font-bold text-teal-900">രക്ഷിതാവിന്റെ ആകെ പോയിന്റ്:</span>
-                <strong className="font-mono text-base font-black text-teal-800 tabular-nums">
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900">രക്ഷിതാവിന്റെ ആകെ പോയിന്റ്:</span>
+                <strong className="font-mono text-base font-black text-emerald-800 tabular-nums">
                   {earnedParentTarbiyah} / {maxParentTarbiyah}
                 </strong>
               </div>
@@ -5279,7 +5285,7 @@ export default function ParentPortal({
                           </span>
                         )}
                       </div>
-                      <span className="font-mono font-extrabold text-teal-700 tabular-nums shrink-0">
+                      <span className="font-mono font-extrabold text-emerald-700 tabular-nums shrink-0">
                         {baseVal + bonusVal} / {computeQuestionBaseMaxPoints(q) + bonusMax}
                       </span>
                     </div>
@@ -5294,14 +5300,14 @@ export default function ParentPortal({
                 </span>
               </div>
 
-              <label className="min-h-[44px] p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200 flex items-start gap-3 cursor-pointer">
+              <label className="min-h-[44px] p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex items-start gap-3 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={tarDeclaration}
                   onChange={(e) => setTarDeclaration(e.target.checked)}
-                  className="w-5 h-5 mt-0.5 accent-teal-600 shrink-0 cursor-pointer"
+                  className="w-5 h-5 mt-0.5 accent-emerald-600 shrink-0 cursor-pointer"
                 />
-                <span className="text-xs font-bold text-teal-950 leading-relaxed">
+                <span className="text-xs font-bold text-emerald-950 leading-relaxed">
                   "ഞാൻ കുട്ടിയുടെ രക്ഷിതാവാണ്. മുകളിൽ നൽകിയ എല്ലാ വിവരങ്ങളും എന്റെ സത്യസന്ധമായ വിലയിരുത്തലാണെന്നും സമർപ്പിച്ച ശേഷം ലോക്ക് ആകുമെന്നും ഉറപ്പ് നൽകുന്നു."
                 </span>
               </label>
@@ -5319,7 +5325,7 @@ export default function ParentPortal({
                 type="button"
                 disabled={!tarDeclaration || tarSubmitting}
                 onClick={handleConfirmSubmitTarbiyah}
-                className="min-h-[44px] px-5 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
                 <span>ഉറപ്പാണ്, സമർപ്പിക്കുക</span>
@@ -5519,7 +5525,7 @@ export default function ParentPortal({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-sm w-full border border-slate-200 shadow-2xl overflow-hidden animate-tarbiyah-pop"
+            className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl overflow-hidden animate-tarbiyah-pop"
           >
             <div className="px-5 pt-6 pb-4 text-center bg-gradient-to-b from-emerald-50/90 to-white border-b border-slate-100">
               <div className="w-20 h-20 mx-auto mb-3 rounded-full bg-emerald-100/80 flex items-center justify-center">
@@ -5624,12 +5630,12 @@ export default function ParentPortal({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
+            className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
-                  <History className="w-4 h-4 text-teal-700 shrink-0" />
+                  <History className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span>തർബിയ്യത്ത് വിലയിരുത്തലുകൾ തിരഞ്ഞെടുക്കുക</span>
                 </h3>
                 <p className="text-[11px] text-slate-500">
@@ -5661,7 +5667,7 @@ export default function ParentPortal({
                     }}
                     className={`w-full p-3.5 rounded-2xl border text-left transition flex items-center justify-between gap-3 cursor-pointer ${
                       isSelected
-                        ? "bg-teal-50 border-teal-400"
+                        ? "bg-emerald-50 border-emerald-400"
                         : "bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50"
                     }`}
                   >
@@ -5689,12 +5695,12 @@ export default function ParentPortal({
                           {rec.percentage ?? 0}%
                         </span>
                       ) : rec?.parentVerified ? (
-                        <span className="font-mono font-bold text-teal-700 tabular-nums block">
+                        <span className="font-mono font-bold text-emerald-700 tabular-nums block">
                           {rec.totalParentPoints ?? 0}/{rec.maxParentPoints ?? 0}
                         </span>
                       ) : null}
                       {isSelected && (
-                        <span className="text-[10px] font-extrabold text-teal-700">തിരഞ്ഞെടുത്തത്</span>
+                        <span className="text-[10px] font-extrabold text-emerald-700">തിരഞ്ഞെടുത്തത്</span>
                       )}
                     </div>
                   </button>
@@ -5808,7 +5814,7 @@ export default function ParentPortal({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+              className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
             >
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
                 <div className="min-w-0">

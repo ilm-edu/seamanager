@@ -11,19 +11,39 @@ export const renderQuestionInputWidget = (
   const hasVal = typeof currentVal === "number" && !Number.isNaN(currentVal);
   const numVal = hasVal ? currentVal : 0;
 
-  // 1. STARS (1..10 stars x pointsPerStar, 44px touch target)
+  // 1. STARS (1..10 stars mapped proportionally to maxPoints, 44px touch target)
   if (q.answerType === "stars") {
-    const pps = Math.max(1, Number(q.pointsPerStar) || 1);
+    const legacyPps = q.pointsPerStar != null ? Math.max(1, Number(q.pointsPerStar) || 1) : null;
     const starCount = Math.min(
       10,
-      Math.max(1, Number(q.starCount) || Math.min(Math.max(1, Math.round((Number(q.maxPoints) || 5) / pps)), 10))
+      Math.max(
+        1,
+        Number(q.starCount) ||
+          (legacyPps ? Math.min(Math.max(1, Math.round((Number(q.maxPoints) || 5) / legacyPps)), 10) : 5)
+      )
     );
+    const effMax =
+      legacyPps !== null && !(Number(q.maxPoints) > 0)
+        ? starCount * legacyPps
+        : Math.max(1, Number(q.maxPoints) || (legacyPps ? starCount * legacyPps : starCount));
+
+    const pointsForStar = (starNum: number): number => {
+      if (starNum === starCount) return effMax;
+      if (legacyPps !== null && effMax === starCount * legacyPps) {
+        return starNum * legacyPps;
+      }
+      if (effMax < starCount) {
+        return Number(((starNum / starCount) * effMax).toFixed(1));
+      }
+      return Math.round((starNum / starCount) * effMax);
+    };
+
     return (
       <div className="space-y-1.5 pt-1">
         <div className="flex flex-wrap items-center gap-1">
           {Array.from({ length: starCount }, (_, i) => i + 1).map((starNum) => {
-            const starPts = starNum * pps;
-            const active = numVal >= starPts;
+            const starPts = pointsForStar(starNum);
+            const active = hasVal && numVal >= starPts;
             return (
               <button
                 key={starNum}
@@ -45,9 +65,9 @@ export const renderQuestionInputWidget = (
             );
           })}
         </div>
-        {pps > 1 && (
+        {effMax !== starCount && (
           <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            1 ⭐ = {pps} pt · ആകെ {starCount} ⭐ ({starCount * pps} pt)
+            ആകെ {starCount} ⭐ · പരമാവധി {effMax} pt
           </div>
         )}
       </div>
@@ -73,10 +93,10 @@ export const renderQuestionInputWidget = (
       },
       {
         icon: "⏰",
-        activeCls: "bg-teal-600 text-white border-teal-500",
+        activeCls: "bg-emerald-600 text-white border-emerald-500",
         idleCls: themeDark
-          ? "bg-slate-900 text-teal-300 border-slate-800 hover:border-teal-700"
-          : "bg-white text-teal-800 border-slate-200 hover:border-teal-300",
+          ? "bg-slate-900 text-emerald-300 border-slate-800 hover:border-emerald-700"
+          : "bg-white text-emerald-800 border-slate-200 hover:border-emerald-300",
       },
       {
         icon: "⏳",
@@ -134,14 +154,14 @@ export const renderQuestionInputWidget = (
               onClick={() => onChange(opt.points)}
               className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold text-left transition border cursor-pointer flex items-center justify-between gap-2 ${
                 isSelected
-                  ? "bg-teal-600 text-white border-teal-500"
+                  ? "bg-emerald-600 text-white border-emerald-500"
                   : themeDark
                     ? "bg-slate-900 text-slate-200 border-slate-800 hover:border-slate-700"
                     : "bg-white text-slate-700 border-slate-200 hover:border-slate-300"
               }`}
             >
               <span className="truncate">{opt.labelMl || opt.label}</span>
-              <span className={`text-[11px] font-mono font-bold shrink-0 tabular-nums ${isSelected ? "text-teal-50" : "text-teal-700 dark:text-teal-400"}`}>
+              <span className={`text-[11px] font-mono font-bold shrink-0 tabular-nums ${isSelected ? "text-emerald-50" : "text-emerald-700 dark:text-emerald-400"}`}>
                 {opt.points} pt
               </span>
             </button>
@@ -174,7 +194,7 @@ export const renderQuestionInputWidget = (
             <span className="text-base">{emoji}</span>
             <span className={themeDark ? "text-slate-200" : "text-slate-700"}>{labelText}</span>
           </span>
-          <span className="font-mono font-bold text-teal-600 dark:text-teal-400 tabular-nums">
+          <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
             {numVal} / {max} pt
           </span>
         </div>
@@ -185,16 +205,16 @@ export const renderQuestionInputWidget = (
           step={step}
           value={numVal}
           onChange={(e) => onChange(Number(e.target.value))}
-          className="w-full accent-teal-600 cursor-pointer h-3 bg-slate-200 dark:bg-slate-800 rounded-lg"
+          className="w-full accent-emerald-600 cursor-pointer h-3 bg-slate-200 dark:bg-slate-800 rounded-lg"
         />
         <div className="flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
-          <button type="button" onClick={() => onChange(0)} className="min-h-[40px] px-2 hover:text-teal-600 cursor-pointer">
+          <button type="button" onClick={() => onChange(0)} className="min-h-[40px] px-2 hover:text-emerald-600 cursor-pointer">
             0 pt
           </button>
-          <button type="button" onClick={() => onChange(midSnap)} className="min-h-[40px] px-2 hover:text-teal-600 cursor-pointer">
+          <button type="button" onClick={() => onChange(midSnap)} className="min-h-[40px] px-2 hover:text-emerald-600 cursor-pointer">
             50% ({midSnap})
           </button>
-          <button type="button" onClick={() => onChange(max)} className="min-h-[40px] px-2 hover:text-teal-600 cursor-pointer">
+          <button type="button" onClick={() => onChange(max)} className="min-h-[40px] px-2 hover:text-emerald-600 cursor-pointer">
             100% ({max})
           </button>
         </div>
@@ -265,7 +285,7 @@ export const renderQuestionInputWidget = (
               onClick={() => onChange(g.points)}
               className={`flex-1 min-w-[52px] min-h-[44px] px-2 py-1 rounded-xl text-xs font-bold transition border cursor-pointer text-center flex flex-col items-center justify-center ${
                 isSelected
-                  ? "bg-teal-600 text-white border-teal-500"
+                  ? "bg-emerald-600 text-white border-emerald-500"
                   : themeDark
                     ? "bg-slate-900 text-slate-200 border-slate-800"
                     : "bg-white text-slate-700 border-slate-200"
@@ -330,7 +350,7 @@ export const renderQuestionInputWidget = (
                 onClick={() => onChange(clamped)}
                 className={`min-h-[40px] px-3 rounded-xl text-xs font-mono font-bold border transition cursor-pointer tabular-nums ${
                   hasVal && currentVal === clamped
-                    ? "bg-teal-600 text-white border-teal-500"
+                    ? "bg-emerald-600 text-white border-emerald-500"
                     : themeDark
                       ? "bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700"
                       : "bg-white text-slate-700 border-slate-200 hover:border-slate-300"
