@@ -91,6 +91,7 @@ interface TarbiyahManagerProps {
     section?: "profile" | "divisions" | "security" | "teams" | "meelad";
   }) => void;
   studentPinSource?: StudentPinSourceType;
+  onSyncStudentPinSource?: (nextPinSource: StudentPinSourceType) => void | Promise<void>;
 }
 
 type WorkspaceTab = "entry" | "reminders" | "ranks" | "questions" | "settings";
@@ -110,6 +111,7 @@ export default function TarbiyahManager({
   onUpsertStudents,
   onUpdateClassDivisions,
   studentPinSource = "dob",
+  onSyncStudentPinSource,
 }: TarbiyahManagerProps) {
   const canonicalId = useMemo(
     () => normalizeTarbiyahMadrasaId(madrasaRegNo, madrasaName, "default"),
@@ -405,6 +407,9 @@ export default function TarbiyahManager({
     setTarbiyahPendingSyncFlag(false);
     setHasUnsaved(false);
     baselineCycleRef.current = newCycle ? JSON.parse(JSON.stringify(newCycle)) : null;
+    if (newCycle.parentPinSource && newCycle.parentPinSource !== studentPinSource) {
+      void onSyncStudentPinSource?.(newCycle.parentPinSource);
+    }
     setViewMode("hub");
     setHighlightedCycleId(newCycle.id);
 
@@ -484,6 +489,9 @@ export default function TarbiyahManager({
         (stampedActiveCycle && res.saved.cycles.find((c) => c.id === stampedActiveCycle.id)) ||
         stampedActiveCycle;
       baselineCycleRef.current = savedTarget ? JSON.parse(JSON.stringify(savedTarget)) : null;
+      if (savedTarget?.parentPinSource && savedTarget.parentPinSource !== studentPinSource) {
+        void onSyncStudentPinSource?.(savedTarget.parentPinSource);
+      }
       setTarbiyahPendingSyncFlag(false);
       setHasUnsaved(false);
       setWorkspaceConfirmOpen(false);

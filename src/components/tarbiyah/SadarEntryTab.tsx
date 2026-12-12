@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -14,6 +15,7 @@ import {
   UserPlus,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   Student,
@@ -51,7 +53,10 @@ import {
 import {
   buildPeriodHistoryTimeline,
   evaluateSideActivePeriodCompletion,
+  formatPeriodKeyMl,
   getCadenceShortMl,
+  getIstWallDate,
+  getLocalPeriodKey,
   getLoggedPeriodCountForQuestion,
   getQuestionCadenceBucket,
   isPeriodicBucket,
@@ -106,6 +111,10 @@ export default function SadarEntryTab({
   const [evaluatorName, setEvaluatorName] = useState<string>(defaultEvaluatorName || "സദർ ഉസ്താദ്");
   const [pinEditStudent, setPinEditStudent] = useState<Student | null>(null);
   const [pinDraftValue, setPinDraftValue] = useState("");
+  const [unlockModalStudent, setUnlockModalStudent] = useState<Student | null>(null);
+  const [unlockDayChoice, setUnlockDayChoice] = useState<"latest" | "yesterday" | "custom">("latest");
+  const [unlockCustomDate, setUnlockCustomDate] = useState<string>("");
+  const [unlockDurationHours, setUnlockDurationHours] = useState<24 | 48 | 168>(24);
   const isGamifiedTerm = cycle?.uiStyle === "gamified";
   const [sfxMuted, setSfxMuted] = useState<boolean>(() => isTarbiyahSfxMuted());
   const [particles, setParticles] = useState<TarbiyahFloatingParticle[]>([]);
@@ -327,17 +336,26 @@ export default function SadarEntryTab({
     });
   };
 
-  const handleToggleStudentUnlock = (studentId: string, grantUnlock?: boolean) => {
+  const handleToggleStudentUnlock = (
+    studentId: string,
+    grantUnlock?: boolean,
+    targetPeriodKey?: string,
+    durationHours: number = 24
+  ) => {
     onUpdateCycle((prev) => {
       const nextMap = { ...(prev.unlockedParentStudentIds || {}) };
       const shouldGrant = grantUnlock !== undefined ? grantUnlock : !nextMap[studentId];
       if (!shouldGrant) {
         delete nextMap[studentId];
       } else {
+        const now = new Date();
+        const untilIso = new Date(now.getTime() + Math.max(1, durationHours) * 3600000).toISOString();
         nextMap[studentId] = {
-          unlockedAt: new Date().toISOString(),
+          unlockedAt: now.toISOString(),
+          unlockedUntil: untilIso,
           unlockedById: "sadar",
-          unlockedByName: "സദർ ഉസ്താദ്",
+          unlockedByName: evaluatorName.trim() || "സദർ ഉസ്താദ്",
+          ...(targetPeriodKey ? { targetPeriodKey } : {}),
         };
       }
       return {
@@ -501,11 +519,27 @@ export default function SadarEntryTab({
                 ? tEval.isDone
                 : hasTarbiyahTeacherCompleted(rec, cycle.questions) || hasTarbiyahTeacherProgress(rec, cycle.questions);
             const stOv = cycle.unlockedParentStudentIds?.[st.id] as
-              | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string }
+              | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string; targetPeriodKey?: string }
               | undefined;
             const stOvUntil = stOv?.unlockedUntil || stOv?.extendedUntil;
             const stOvExpired = Boolean(stOvUntil && isDeadlineExpired(stOvUntil));
-            const stLastSub = rec?.parentEvaluatedAt || rec?.termEvaluatedAt;
+            const stTargetPk = typeof stOv?.targetPeriodKey === "string" ? stOv.targetPeriodKey.trim() : "";
+            let stLastSub: string | undefined = rec?.parentEvaluatedAt || rec?.termEvaluatedAt;
+            if (stTargetPk) {
+              if (stTargetPk === "term") {
+                stLastSub = rec?.termEvaluatedAt;
+              } else {
+                const pMap = rec?.periodLogs?.parent?.[stTargetPk] || {};
+                let latestTargetTs = NaN;
+                Object.values(pMap).forEach((entry) => {
+                  const ts = entry?.updatedAt ? Date.parse(entry.updatedAt) : NaN;
+                  if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
+                    latestTargetTs = ts;
+                  }
+                });
+                stLastSub = !Number.isNaN(latestTargetTs) ? new Date(latestTargetTs).toISOString() : undefined;
+              }
+            }
             const hasStudentUnlock = Boolean(
               stOv?.unlockedAt &&
                 !stOvExpired &&
@@ -616,7 +650,24 @@ export default function SadarEntryTab({
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => handleToggleStudentUnlock(st.id, !hasStudentUnlock)}
+                          onClick={() => {
+                            const yestDt = getIstWallDate(Date.now() - 86400000);
+                            const yestYmd = getLocalPeriodKey("daily", yestDt);
+                            const curTarget = stTargetPk;
+                            if (curTarget) {
+                              if (curTarget === yestYmd) {
+                                setUnlockDayChoice("yesterday");
+                              } else {
+                                setUnlockDayChoice("custom");
+                                setUnlockCustomDate(curTarget);
+                              }
+                            } else {
+                              setUnlockDayChoice("latest");
+                              setUnlockCustomDate(yestYmd);
+                            }
+                            setUnlockDurationHours(24);
+                            setUnlockModalStudent(st);
+                          }}
                           className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                             hasStudentUnlock
                               ? "bg-emerald-600 text-white border-emerald-500"
@@ -626,7 +677,11 @@ export default function SadarEntryTab({
                           }`}
                         >
                           {hasStudentUnlock ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                          <span>{hasStudentUnlock ? "പാരന്റ് അൺലോക്ക് സജീവം" : "പാരന്റ് അൺലോക്ക്"}</span>
+                          <span>
+                            {hasStudentUnlock
+                              ? `അൺലോക്ക് സജീവം${stTargetPk ? ` (${formatPeriodKeyMl(stTargetPk, cycle)})` : ""}`
+                              : "പാരന്റ് അൺലോക്ക് / തിരുത്തൽ"}
+                          </span>
                         </button>
                         {onUpsertStudentPin && (
                           <button
@@ -900,6 +955,155 @@ export default function SadarEntryTab({
           </div>
         </div>
       )}
+      {/* Student Past-Day Resubmit Unlock Modal */}
+      {unlockModalStudent && (() => {
+        const todayYmd = getLocalPeriodKey("daily", getIstWallDate());
+        const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+        const curOv = cycle.unlockedParentStudentIds?.[unlockModalStudent.id];
+        const minDateYmd = cycle.startDate || "";
+        const computedTargetPk =
+          unlockDayChoice === "yesterday"
+            ? yestYmd
+            : unlockDayChoice === "custom"
+            ? unlockCustomDate.trim() || yestYmd
+            : undefined;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setUnlockModalStudent(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md rounded-t-3xl sm:rounded-2xl border p-5 space-y-4 shadow-2xl ${surfaceCls}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-extrabold text-sm sm:text-base flex items-center gap-1.5">
+                    <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>രക്ഷിതാവിന് റീ-സബ്മിറ്റ് അൺലോക്ക് നൽകുക</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {unlockModalStudent.name} · {normalizeTarbiyahClassName(unlockModalStudent.classLevel)}{" "}
+                    {unlockModalStudent.division || "A"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnlockModalStudent(null)}
+                  className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-xs font-extrabold block">തുറന്നു നൽകേണ്ട ദിവസം / പിരീഡ്:</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  {[
+                    { id: "latest" as const, label: "ഇന്ന് / ഇപ്പോൾ" },
+                    { id: "yesterday" as const, label: "ഇന്നലെ" },
+                    { id: "custom" as const, label: "മറ്റു തീയതി" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setUnlockDayChoice(opt.id)}
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        unlockDayChoice === opt.id
+                          ? "bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs font-extrabold"
+                          : "text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {unlockDayChoice === "custom" && (
+                  <div className="pt-1 space-y-1">
+                    <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                      <CalendarDays className="w-3.5 h-3.5" />
+                      <span>കഴിഞ്ഞ തീയതി തിരഞ്ഞെടുക്കുക</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={unlockCustomDate}
+                      min={minDateYmd || undefined}
+                      max={todayYmd}
+                      onChange={(e) => setUnlockCustomDate(e.target.value)}
+                      className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-xs font-extrabold block">അൺലോക്ക് കാലാവധി:</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  {[
+                    { hrs: 24 as const, label: "24 മണിക്കൂർ" },
+                    { hrs: 48 as const, label: "48 മണിക്കൂർ" },
+                    { hrs: 168 as const, label: "7 ദിവസം" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.hrs}
+                      type="button"
+                      onClick={() => setUnlockDurationHours(opt.hrs)}
+                      className={`min-h-[40px] px-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        unlockDurationHours === opt.hrs
+                          ? "bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs font-extrabold"
+                          : "text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                {curOv?.unlockedAt ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleStudentUnlock(unlockModalStudent.id, false);
+                      setUnlockModalStudent(null);
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-extrabold cursor-pointer"
+                  >
+                    അൺലോക്ക് പിൻവലിക്കുക
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUnlockModalStudent(null)}
+                    className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    റദ്ദാക്കുക
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleStudentUnlock(
+                        unlockModalStudent.id,
+                        true,
+                        computedTargetPk,
+                        unlockDurationHours
+                      );
+                      setUnlockModalStudent(null);
+                    }}
+                    className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    അൺലോക്ക് നൽകുക
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -315,6 +315,7 @@ import {
   PublicAccessSecurity,
   SiblingSecurityMode,
   ExamTermType,
+  StudentPinSourceType,
   isSchoolInstitutionName,
   getDefaultSignatureLabels,
 } from "./types";
@@ -353,8 +354,10 @@ import {
   collectStoredMeeladSnapshot,
 } from "./utils/centralHubSync";
 import {
+  TarbiyahV2Store,
   loadTarbiyahV2Store,
   saveTarbiyahV2StoreLocally,
+  persistTarbiyahV2Store,
   purgeLegacyTarbiyahStorageAndCloud,
   syncTarbiyahCycleToFirestore,
 } from "./utils/tarbiyahStore";
@@ -1235,7 +1238,7 @@ export default function App() {
     });
   }, []);
   const offlineSyncQueuedRef = useRef(false);
-  const syncToCloudRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
+  const syncToCloudRef = useRef<(isManual?: boolean, options?: { silent?: boolean }) => Promise<void>>(async () => {});
   useEffect(() => { isSyncPendingRef.current = isSyncPending; }, [isSyncPending]);
   useEffect(() => { offlineSyncQueuedRef.current = offlineSyncQueued; }, [offlineSyncQueued]);
   useEffect(() => { sadarPortalSyncPendingRef.current = sadarPortalSyncPending; }, [sadarPortalSyncPending]);
@@ -1828,6 +1831,40 @@ export default function App() {
           setClassDivisionsMap(cloudData.classDivisionsMap);
           try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(cloudData.classDivisionsMap)); } catch {}
         }
+        if (cloudData.siblingSecurityMode) {
+          setSiblingSecurityMode(cloudData.siblingSecurityMode);
+          try { localStorage.setItem("madrasa_sibling_security_mode", cloudData.siblingSecurityMode); } catch {}
+        }
+        if (typeof cloudData.seatingPublished === "boolean") {
+          setSeatingPublished(cloudData.seatingPublished);
+          try { localStorage.setItem("madrasa_seating_published", String(cloudData.seatingPublished)); } catch {}
+        }
+        if (typeof cloudData.timetablePublished === "boolean") {
+          setTimetablePublished(cloudData.timetablePublished);
+          try { localStorage.setItem("madrasa_timetable_published", String(cloudData.timetablePublished)); } catch {}
+        }
+        {
+          const incomingPinSrc = (cloudData.studentPinSource || cloudData.examSettings?.studentPinSource) as StudentPinSourceType | undefined;
+          if (incomingPinSrc) {
+            try { localStorage.setItem("madrasa_student_pin_source", incomingPinSrc); } catch {}
+            setResultsData((prev) => {
+              const nextSettings: ExamResultSettings = {
+                ...(prev.settings || DEFAULT_EXAM_SETTINGS),
+                ...(cloudData.examSettings || {}),
+                studentPinSource: incomingPinSrc,
+                publicAccessMode: (incomingPinSrc === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+                securityMode: (incomingPinSrc === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+              };
+              const updated = { ...prev, settings: nextSettings };
+              try {
+                const rmKeyHyd = (cloudData.madrasaRegNo || madrasaRegNo || "").trim() || (cloudData.madrasaName || madrasaName || "").toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+                const baseResHyd = getLocalMadrasaResults(rmKeyHyd, cloudData.activeTimetableId || activeTimetableId);
+                saveLocalMadrasaResults({ ...baseResHyd, settings: { ...(baseResHyd.settings || DEFAULT_EXAM_SETTINGS), ...nextSettings } });
+              } catch {}
+              return updated;
+            });
+          }
+        }
       } catch (e) {
         console.warn("Realtime snapshot apply notice:", e);
       } finally {
@@ -1845,6 +1882,15 @@ export default function App() {
 
   const buildWorkspaceSnapshotPayload = () => {
     const currentMasterDir = getMasterSubjectsDirectory();
+    const rmKeySnap = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+    const localSnapRes = getLocalMadrasaResults(rmKeySnap, activeTimetableId);
+    let storedPinSrc: StudentPinSourceType | null = null;
+    try { storedPinSrc = localStorage.getItem("madrasa_student_pin_source") as StudentPinSourceType | null; } catch {}
+    const authPinSource: StudentPinSourceType =
+      effectiveResultsData.settings?.studentPinSource ||
+      localSnapRes?.settings?.studentPinSource ||
+      storedPinSrc ||
+      "dob";
     return stripUndefinedDeep({
       students,
       usthads,
@@ -1874,6 +1920,15 @@ export default function App() {
       hallTicketInstructions,
       customSubjectsDirectory: currentMasterDir,
       shiftAllocations: JSON.stringify(shiftAllocations),
+      studentPinSource: authPinSource,
+      siblingSecurityMode,
+      seatingPublished,
+      timetablePublished,
+      examSettings: {
+        ...(effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS),
+        studentPinSource: authPinSource,
+        siblingSecurityMode,
+      },
       isSeatingLocked: Boolean(localStorage.getItem("madrasa_seating_locked") === "true"),
       lastDevice: typeof navigator !== "undefined" && navigator.userAgent.includes("Mobile") ? "Mobile" : "Desktop"
     });
@@ -2030,6 +2085,40 @@ export default function App() {
       if (cloudData.isSeatingLocked) {
         try { localStorage.setItem("madrasa_seating_locked", "true"); } catch {}
       }
+      if (cloudData.siblingSecurityMode) {
+        setSiblingSecurityMode(cloudData.siblingSecurityMode);
+        try { localStorage.setItem("madrasa_sibling_security_mode", cloudData.siblingSecurityMode); } catch {}
+      }
+      if (typeof cloudData.seatingPublished === "boolean") {
+        setSeatingPublished(cloudData.seatingPublished);
+        try { localStorage.setItem("madrasa_seating_published", String(cloudData.seatingPublished)); } catch {}
+      }
+      if (typeof cloudData.timetablePublished === "boolean") {
+        setTimetablePublished(cloudData.timetablePublished);
+        try { localStorage.setItem("madrasa_timetable_published", String(cloudData.timetablePublished)); } catch {}
+      }
+      {
+        const incomingPinSrc = (cloudData.studentPinSource || cloudData.examSettings?.studentPinSource) as StudentPinSourceType | undefined;
+        if (incomingPinSrc) {
+          try { localStorage.setItem("madrasa_student_pin_source", incomingPinSrc); } catch {}
+          setResultsData((prev) => {
+            const nextSettings: ExamResultSettings = {
+              ...(prev.settings || DEFAULT_EXAM_SETTINGS),
+              ...(cloudData.examSettings || {}),
+              studentPinSource: incomingPinSrc,
+              publicAccessMode: (incomingPinSrc === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+              securityMode: (incomingPinSrc === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+            };
+            const updated = { ...prev, settings: nextSettings };
+            try {
+              const rmKeyHyd = (cloudData.madrasaRegNo || madrasaRegNo || "").trim() || (cloudData.madrasaName || madrasaName || "").toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+              const baseResHyd = getLocalMadrasaResults(rmKeyHyd, cloudData.activeTimetableId || activeTimetableId);
+              saveLocalMadrasaResults({ ...baseResHyd, settings: { ...(baseResHyd.settings || DEFAULT_EXAM_SETTINGS), ...nextSettings } });
+            } catch {}
+            return updated;
+          });
+        }
+      }
     } catch (e) {
       console.warn("Apply workspace payload notice:", e);
     } finally {
@@ -2043,7 +2132,8 @@ export default function App() {
   applyCloudWorkspacePayloadRef.current = applyCloudWorkspacePayload;
 
   // Save to Cloud Firestore + Workspace Sync Bridge on explicit sync when logged in (supports both Google & QR-linked devices)
-  const syncToCloud = async (isManual = false) => {
+  const syncToCloud = async (isManual = false, options?: { silent?: boolean }) => {
+    const showUiToast = isManual && !options?.silent;
     if (!currentUser || !isCloudInitialLoaded) return;
     const fpKey = `examMaster_fp_${currentUser.uid}`;
     const instFpKey = `inst_profile_fp_${currentUser.uid}`;
@@ -2068,7 +2158,7 @@ export default function App() {
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setIsOnline(false);
       setOfflineSyncQueued(true);
-      if (isManual) {
+      if (showUiToast) {
         showToast(
           lang === "ml"
             ? "ഓഫ്‌ലൈൻ ആണ് — ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ്. നെറ്റ് വരുമ്പോൾ തനിയെ ക്ലൗഡിലേക്ക് സിങ്ക് ആകും."
@@ -2145,7 +2235,7 @@ export default function App() {
       setLastCloudSyncTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       setIsSyncPending(false);
       setOfflineSyncQueued(false);
-      if (isManual) {
+      if (isManual && !options?.silent) {
         showToast(
           lang === "ml"
             ? `${students.length} കുട്ടികളുടെ വിവരങ്ങളും മദ്റസ ഡാറ്റയും ക്ലൗഡിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.`
@@ -2161,7 +2251,7 @@ export default function App() {
         if (bridgeRes.success) {
           setOfflineSyncQueued(false);
           setIsSyncPending(false);
-          if (isManual) {
+          if (isManual && !options?.silent) {
             showToast(
               lang === "ml"
                 ? "വിവരങ്ങൾ ഫോണിലും പോർട്ടൽ സെർവറിലും സുരക്ഷിതമായി സേവ് ചെയ്തു."
@@ -2171,7 +2261,7 @@ export default function App() {
           }
         } else {
           setOfflineSyncQueued(true);
-          if (isManual) {
+          if (isManual && !options?.silent) {
             showToast(
               lang === "ml"
                 ? "ക്ലൗഡ് സിങ്ക് തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ സിങ്ക് ആകും."
@@ -2185,7 +2275,7 @@ export default function App() {
       console.warn("Cloud sync deferred (will retry when online):", e);
       if (e?.message !== "DEVICE_REVOKED") {
         setOfflineSyncQueued(true);
-        if (isManual) {
+        if (isManual && !options?.silent) {
           showToast(
             lang === "ml"
               ? "ക്ലൗഡ് സിങ്ക് താൽക്കാലികമായി തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ തനിയെ സിങ്ക് ആകും."
@@ -4211,7 +4301,14 @@ export default function App() {
   }, []);
 
   // Two-Way Real-Time Bridge: Push Sadar Snapshot & Merge External Usthad / Parent Patches Automatically
-  const pushSadarUsthadPortalSnapshot = useCallback(async (): Promise<boolean> => {
+  const pushSadarUsthadPortalSnapshot = useCallback(async (overrides?: {
+    studentPinSource?: StudentPinSourceType;
+    siblingSecurityMode?: SiblingSecurityMode;
+    seatingPublished?: boolean;
+    timetablePublished?: boolean;
+    forceFirestore?: boolean;
+    tarbiyahStore?: TarbiyahV2Store;
+  }): Promise<boolean> => {
     if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return true;
     if (
       typeof window !== "undefined" &&
@@ -4247,8 +4344,8 @@ export default function App() {
       publishedAt: existingTermSnap.publishedAt || localRes?.publishedAt,
       updatedAt: localRes?.updatedAt || new Date().toISOString(),
     };
-    const tarMadrasaKey = madrasaRegNo || madrasaName || "default";
-    let tarStore = loadTarbiyahV2Store(tarMadrasaKey);
+    const tarMadrasaKey = normalizeTarbiyahMadrasaId(madrasaRegNo, madrasaName, "default");
+    let tarStore = overrides?.tarbiyahStore || loadTarbiyahV2Store(tarMadrasaKey);
     if (tarStore.cycles.length === 0 && db && auth?.currentUser?.uid) {
       const hydrateFlag = `tarbiyah_fs_hydrated_${currentUser.uid}`;
       let alreadyTried = false;
@@ -4285,9 +4382,39 @@ export default function App() {
         } catch {}
       }
     }
-    const tarbiyahCyclesList = tarStore.cycles;
+
+    let storedPinSrc: StudentPinSourceType | null = null;
+    try { storedPinSrc = localStorage.getItem("madrasa_student_pin_source") as StudentPinSourceType | null; } catch {}
+    const activeNonArchivedCycle =
+      tarStore.cycles.find((c) => c.id === tarStore.activeCycleId && !c.isArchived) ||
+      tarStore.cycles.find((c) => !c.isArchived && c.status !== "archived") ||
+      tarStore.cycles[0] ||
+      null;
+
+    const resolvedPinSource: StudentPinSourceType =
+      overrides?.studentPinSource ||
+      (resultsData?.settings?.studentPinSource && resultsData.settings.studentPinSource !== "dob"
+        ? resultsData.settings.studentPinSource
+        : localRes?.settings?.studentPinSource && localRes.settings.studentPinSource !== "dob"
+        ? localRes.settings.studentPinSource
+        : storedPinSrc ||
+          resultsData?.settings?.studentPinSource ||
+          localRes?.settings?.studentPinSource ||
+          activeNonArchivedCycle?.parentPinSource ||
+          "dob");
+
+    const tarbiyahCyclesList = tarStore.cycles.map((c) =>
+      !c.isArchived && c.status !== "archived"
+        ? {
+            ...c,
+            parentPinSource: resolvedPinSource,
+            parentSecurityEnabled: resolvedPinSource !== "open_access",
+          }
+        : c
+    );
     const localTarbiyah =
       tarbiyahCyclesList.find((c) => c.id === tarStore.activeCycleId) ||
+      tarbiyahCyclesList.find((c) => !c.isArchived && c.status !== "archived") ||
       tarbiyahCyclesList[0] ||
       null;
 
@@ -4301,7 +4428,15 @@ export default function App() {
     const dailySeatingSummary = buildDailySeatingSummaryMap(batchResults);
     const meeladData = collectStoredMeeladSnapshot();
     const resolvedSiblingMode =
-      siblingSecurityMode || localRes?.settings?.siblingSecurityMode || "strict_family_phone";
+      overrides?.siblingSecurityMode ||
+      siblingSecurityMode ||
+      localRes?.settings?.siblingSecurityMode ||
+      "strict_family_phone";
+    const resolvedSeatingPub =
+      typeof overrides?.seatingPublished === "boolean" ? overrides.seatingPublished : seatingPublished;
+    const resolvedTimetablePub =
+      typeof overrides?.timetablePublished === "boolean" ? overrides.timetablePublished : timetablePublished;
+
     const feeKeySuffix = madrasaRegNo?.trim() || "default";
     let localFeeRules: any[] = [];
     let localFeePayments: any[] = [];
@@ -4315,46 +4450,57 @@ export default function App() {
       if (rRefs) localFeeRefunds = JSON.parse(rRefs);
     } catch {}
 
-    const snapRes = await pushSadarSnapshotToServer(currentUser.uid, {
-      madrasaProfile: {
-        madrasaName,
-        madrasaRegNo,
-        madrasaPlace,
-        madrasaWhatsapp,
-        academicYear,
-        autoCalculateMeeladCategory,
-        siblingSecurityMode: resolvedSiblingMode,
-        studentPinSource: localRes?.settings?.studentPinSource || "dob",
-        activeExamTerm,
-        seatingPublished,
-        timetablePublished,
-        seatingMode,
-        classSignatureLabel,
-        headSignatureLabel,
-        signatureLabelsCustomized,
+    const baseExamSettings = localRes?.settings || resultsData?.settings || DEFAULT_EXAM_SETTINGS;
+    const unifiedExamSettings: ExamResultSettings = {
+      ...baseExamSettings,
+      studentPinSource: resolvedPinSource,
+      publicAccessMode: (resolvedPinSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+      securityMode: (resolvedPinSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+      siblingSecurityMode: resolvedSiblingMode,
+    };
+
+    const snapRes = await pushSadarSnapshotToServer(
+      currentUser.uid,
+      {
+        madrasaProfile: {
+          madrasaName,
+          madrasaRegNo,
+          madrasaPlace,
+          madrasaWhatsapp,
+          academicYear,
+          autoCalculateMeeladCategory,
+          siblingSecurityMode: resolvedSiblingMode,
+          studentPinSource: resolvedPinSource,
+          activeExamTerm,
+          seatingPublished: resolvedSeatingPub,
+          timetablePublished: resolvedTimetablePub,
+          seatingMode,
+          classSignatureLabel,
+          headSignatureLabel,
+          signatureLabelsCustomized,
+        },
+        usthads: latestUsthadsRef.current,
+        students,
+        deletedStudentIds,
+        classDivisionsMap,
+        classTimetables: classTimetableMap,
+        examTitle: activeTermRes?.examTitle || localRes?.examTitle,
+        examTerm: activeExamTerm,
+        examSettings: unifiedExamSettings,
+        resultsClasses: activeTermRes?.classes || {},
+        classSubmissions: activeTermRes?.classSubmissions || {},
+        resultsByTerm: snapshotResultsByTerm,
+        tarbiyahCycle: localTarbiyah,
+        tarbiyahCyclesList,
+        seatingSummary,
+        dailySeatingSummary,
+        meeladData,
+        feeRules: localFeeRules,
+        feePayments: localFeePayments,
+        feeRefunds: localFeeRefunds,
       },
-      usthads: latestUsthadsRef.current,
-      students,
-      deletedStudentIds,
-      classDivisionsMap,
-      classTimetables: classTimetableMap,
-      examTitle: activeTermRes?.examTitle || localRes?.examTitle,
-      examTerm: activeExamTerm,
-      examSettings: localRes?.settings
-        ? { ...localRes.settings, siblingSecurityMode: resolvedSiblingMode }
-        : { ...DEFAULT_EXAM_SETTINGS, siblingSecurityMode: resolvedSiblingMode },
-      resultsClasses: activeTermRes?.classes || {},
-      classSubmissions: activeTermRes?.classSubmissions || {},
-      resultsByTerm: snapshotResultsByTerm,
-      tarbiyahCycle: localTarbiyah,
-      tarbiyahCyclesList,
-      seatingSummary,
-      dailySeatingSummary,
-      meeladData,
-      feeRules: localFeeRules,
-      feePayments: localFeePayments,
-      feeRefunds: localFeeRefunds,
-    });
+      { forceFirestore: Boolean(overrides?.forceFirestore) }
+    );
     const ok = Boolean(snapRes?.success);
     setSadarPortalSyncPending(!ok);
     return ok;
@@ -4368,6 +4514,7 @@ export default function App() {
     activeExamTerm,
     autoCalculateMeeladCategory,
     siblingSecurityMode,
+    resultsData?.settings?.studentPinSource,
     usthads,
     students,
     deletedStudentIds,
@@ -4381,6 +4528,83 @@ export default function App() {
     timetablePublished,
     seatingMode,
   ]);
+
+  const handleUnifiedStudentPinSourceChange = useCallback(async (newSource: StudentPinSourceType) => {
+    try { localStorage.setItem("madrasa_student_pin_source", newSource); } catch {}
+    const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+    const applySettings = (prevSettings?: ExamResultSettings): ExamResultSettings => ({
+      ...(prevSettings || DEFAULT_EXAM_SETTINGS),
+      studentPinSource: newSource,
+      publicAccessMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+      securityMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
+    });
+
+    setResultsData((prev) => ({
+      ...prev,
+      settings: applySettings(prev.settings),
+      updatedAt: new Date().toISOString(),
+    }));
+
+    try {
+      const baseRes = getLocalMadrasaResults(rmKey, activeTimetableId);
+      saveLocalMadrasaResults({
+        ...baseRes,
+        settings: applySettings(baseRes.settings),
+        updatedAt: new Date().toISOString(),
+      });
+      const termRes = getLocalMadrasaResults(rmKey, activeTimetableId, activeExamTerm);
+      if (termRes) {
+        saveLocalMadrasaResults({
+          ...termRes,
+          settings: applySettings(termRes.settings),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    } catch {}
+
+    const tarMadrasaKey = normalizeTarbiyahMadrasaId(madrasaRegNo, madrasaName, "default");
+    const curTarStore = loadTarbiyahV2Store(tarMadrasaKey);
+    const nowIso = new Date().toISOString();
+    const updatedCycles = curTarStore.cycles.map((c) =>
+      !c.isArchived && c.status !== "archived"
+        ? {
+            ...c,
+            parentPinSource: newSource,
+            parentSecurityEnabled: newSource !== "open_access",
+            updatedAt: nowIso,
+          }
+        : c
+    );
+    const nextTarStore: TarbiyahV2Store = {
+      ...curTarStore,
+      cycles: updatedCycles,
+      updatedAt: nowIso,
+    };
+
+    let finalTarStore = saveTarbiyahV2StoreLocally(tarMadrasaKey, nextTarStore);
+    if (updatedCycles.length > 0) {
+      const activeTargetCycle =
+        updatedCycles.find((c) => c.id === nextTarStore.activeCycleId) ||
+        updatedCycles.find((c) => !c.isArchived && c.status !== "archived") ||
+        updatedCycles[0];
+      const tarPersistRes = await persistTarbiyahV2Store({
+        madrasaId: tarMadrasaKey,
+        store: nextTarStore,
+        cycleToCloud: activeTargetCycle,
+        ownerUid: currentUser?.uid || null,
+      });
+      finalTarStore = tarPersistRes.saved;
+    }
+
+    await Promise.all([
+      syncToCloudRef.current(true, { silent: true }),
+      pushSadarUsthadPortalSnapshot({
+        studentPinSource: newSource,
+        forceFirestore: true,
+        tarbiyahStore: finalTarStore,
+      }),
+    ]);
+  }, [madrasaRegNo, madrasaName, activeTimetableId, activeExamTerm, currentUser?.uid, pushSadarUsthadPortalSnapshot]);
 
   useEffect(() => {
     if (!currentUser?.uid || !isCloudInitialLoaded) {
@@ -4399,12 +4623,23 @@ export default function App() {
   useEffect(() => {
     const onLocalMgrChange = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
-      if (detail?.source === "result_manager" || detail?.source === "tarbiyah" || detail?.source === "fee_manager") {
-        pushSadarUsthadPortalSnapshot();
+      if (detail?.source === "result_manager") {
+        const rmKeyEv = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+        const latestRes = getLocalMadrasaResults(rmKeyEv, activeTimetableId);
+        const latestPin = latestRes?.settings?.studentPinSource;
+        let prevPin: string | null = null;
+        try { prevPin = localStorage.getItem("madrasa_student_pin_source"); } catch {}
+        if (latestPin && latestPin !== prevPin) {
+          void handleUnifiedStudentPinSourceChange(latestPin);
+          return;
+        }
+        void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+      } else if (detail?.source === "tarbiyah" || detail?.source === "fee_manager") {
+        void pushSadarUsthadPortalSnapshot();
       }
     };
     const onTarbiyahHubChange = () => {
-      pushSadarUsthadPortalSnapshot();
+      void pushSadarUsthadPortalSnapshot();
     };
     window.addEventListener("madrasa_hub_sync", onLocalMgrChange);
     window.addEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
@@ -4412,7 +4647,7 @@ export default function App() {
       window.removeEventListener("madrasa_hub_sync", onLocalMgrChange);
       window.removeEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
     };
-  }, [pushSadarUsthadPortalSnapshot]);
+  }, [pushSadarUsthadPortalSnapshot, handleUnifiedStudentPinSourceChange, madrasaRegNo, madrasaName, activeTimetableId]);
 
   const pushSadarUsthadPortalSnapshotRef = useRef(pushSadarUsthadPortalSnapshot);
   useEffect(() => {
@@ -5095,6 +5330,12 @@ export default function App() {
         const ackableIds = appliedIds.filter((pid) => !failedTarbiyahPatchIds.has(pid));
         if (ackableIds.length > 0) {
           await ackSadarPatches(currentUser.uid, ackableIds);
+        }
+        if (tarChanged || resChanged || incomingStudents.length > 0 || hasPinResets) {
+          void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: true });
+          if (incomingStudents.length > 0 || hasPinResets) {
+            void syncToCloudRef.current(true, { silent: true });
+          }
         }
 
         if (lockedUsthadAlerts.length > 0) {
@@ -8929,7 +9170,19 @@ export default function App() {
           academicYear={academicYear}
           activeExamTerm={activeExamTerm}
           autoCalculateMeeladCategory={autoCalculateMeeladCategory}
-          studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
+          studentPinSource={(() => {
+            const rmKeyDisplay = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+            const localDisplayRes = getLocalMadrasaResults(rmKeyDisplay, activeTimetableId);
+            let storedPinDisplay: StudentPinSourceType | null = null;
+            try { storedPinDisplay = localStorage.getItem("madrasa_student_pin_source") as StudentPinSourceType | null; } catch {}
+            return (
+              effectiveResultsData.settings?.studentPinSource && effectiveResultsData.settings.studentPinSource !== "dob"
+                ? effectiveResultsData.settings.studentPinSource
+                : localDisplayRes?.settings?.studentPinSource && localDisplayRes.settings.studentPinSource !== "dob"
+                ? localDisplayRes.settings.studentPinSource
+                : storedPinDisplay || effectiveResultsData.settings?.studentPinSource || localDisplayRes?.settings?.studentPinSource || "dob"
+            );
+          })()}
           siblingSecurityMode={siblingSecurityMode}
           shiftsMode={shiftsMode}
           classShiftMap={classShiftMap}
@@ -8937,50 +9190,50 @@ export default function App() {
           isCloudSyncPending={Boolean(currentUser && (offlineSyncQueued || sadarPortalSyncPending || isSyncPending))}
           onRetryCloudSync={() => {
             void syncToCloud(true);
-            void pushSadarUsthadPortalSnapshot();
+            void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
           }}
           lastSyncedTime={lastCloudSyncTime || undefined}
           institutionUid={currentUser?.uid}
           isSadarAuthenticated={Boolean(currentUser && !currentUser.uid.startsWith("demo_"))}
           onRequireGoogleLogin={() => setIsAuthModalOpen(true)}
           onUpdateStudentPinSource={(newSource) => {
-            const nextSettings = {
-              ...(effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS),
-              studentPinSource: newSource,
-              publicAccessMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
-              securityMode: (newSource === "open_access" ? "direct" : "student_pin") as PublicAccessSecurity,
-            };
-            setResultsData((prev) => {
-              const updated = { ...prev, settings: nextSettings };
-              try {
-                localStorage.setItem("madrasa_exam_results_v2", JSON.stringify(updated));
-                localStorage.setItem("madrasa_exam_results_store", JSON.stringify(updated));
-              } catch {}
-              return updated;
+            void handleUnifiedStudentPinSourceChange(newSource).then(() => {
+              if (typeof navigator !== "undefined" && navigator.onLine) {
+                showToast("✓ പാരന്റ് PIN രീതി ഹബ്ബിലും തർബിയ്യത്തിലും ക്ലൗഡിലും ഏകീകരിച്ച് സേവ് ചെയ്തു!", "success");
+              } else {
+                showToast("⏳ ഓഫ്‌ലൈൻ: PIN മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി", "warning");
+              }
             });
           }}
           onUpdateSiblingSecurityMode={(newMode) => {
             setSiblingSecurityMode(newMode);
             try { localStorage.setItem("madrasa_sibling_security_mode", newMode); } catch {}
-            setResultsData((prev) => {
-              const nextSettings = {
-                ...(prev.settings || DEFAULT_EXAM_SETTINGS),
-                siblingSecurityMode: newMode,
-              };
-              const updated = { ...prev, settings: nextSettings };
-              try {
-                localStorage.setItem("madrasa_exam_results_v2", JSON.stringify(updated));
-                localStorage.setItem("madrasa_exam_results_store", JSON.stringify(updated));
-              } catch {}
-              return updated;
-            });
+            const rmKeySib = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+            try {
+              const baseSibRes = getLocalMadrasaResults(rmKeySib, activeTimetableId);
+              saveLocalMadrasaResults({
+                ...baseSibRes,
+                settings: { ...(baseSibRes.settings || DEFAULT_EXAM_SETTINGS), siblingSecurityMode: newMode },
+                updatedAt: new Date().toISOString(),
+              });
+            } catch {}
+            setResultsData((prev) => ({
+              ...prev,
+              settings: { ...(prev.settings || DEFAULT_EXAM_SETTINGS), siblingSecurityMode: newMode },
+              updatedAt: new Date().toISOString(),
+            }));
+            void syncToCloud(true, { silent: true });
+            void pushSadarUsthadPortalSnapshot({ siblingSecurityMode: newMode, forceFirestore: true });
           }}
-          onEnsureSnapshotPublished={pushSadarUsthadPortalSnapshot}
+          onEnsureSnapshotPublished={() => pushSadarUsthadPortalSnapshot({ forceFirestore: true })}
           seatingPublished={seatingPublished}
           timetablePublished={timetablePublished}
           onToggleSeatingPublished={() => {
             const next = !seatingPublished;
             setSeatingPublished(next);
+            try { localStorage.setItem("madrasa_seating_published", String(next)); } catch {}
+            void syncToCloud(true, { silent: true });
+            void pushSadarUsthadPortalSnapshot({ seatingPublished: next, forceFirestore: true });
             if (typeof navigator !== "undefined" && !navigator.onLine) {
               setSadarPortalSyncPending(true);
               showToast("⏳ ഓഫ്‌ലൈൻ: സീറ്റിംഗ് മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി", "warning");
@@ -8991,6 +9244,9 @@ export default function App() {
           onToggleTimetablePublished={() => {
             const next = !timetablePublished;
             setTimetablePublished(next);
+            try { localStorage.setItem("madrasa_timetable_published", String(next)); } catch {}
+            void syncToCloud(true, { silent: true });
+            void pushSadarUsthadPortalSnapshot({ timetablePublished: next, forceFirestore: true });
             if (typeof navigator !== "undefined" && !navigator.onLine) {
               setSadarPortalSyncPending(true);
               showToast("⏳ ഓഫ്‌ലൈൻ: ടൈംടേബിൾ മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി", "warning");
@@ -9111,6 +9367,7 @@ export default function App() {
           classDivisionsMap={classDivisionsMap}
           autoCalculateMeeladCategory={autoCalculateMeeladCategory}
           studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
+          onSyncStudentPinSource={handleUnifiedStudentPinSourceChange}
           onUpdateWorkspaceStudents={handleImportFromSamastha}
           onImportStudents={handleImportFromSamastha}
           onUpsertStudents={handleUpsertHubStudents}
@@ -9940,12 +10197,18 @@ export default function App() {
                 onToggleSeatingPublished={() => {
                   const next = !seatingPublished;
                   setSeatingPublished(next);
+                  try { localStorage.setItem("madrasa_seating_published", String(next)); } catch {}
+                  void syncToCloud(true, { silent: true });
+                  void pushSadarUsthadPortalSnapshot({ seatingPublished: next, forceFirestore: true });
                   showToast(next ? "✓ പരീക്ഷാ സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
                 }}
                 timetablePublished={timetablePublished}
                 onToggleTimetablePublished={() => {
                   const next = !timetablePublished;
                   setTimetablePublished(next);
+                  try { localStorage.setItem("madrasa_timetable_published", String(next)); } catch {}
+                  void syncToCloud(true, { silent: true });
+                  void pushSadarUsthadPortalSnapshot({ timetablePublished: next, forceFirestore: true });
                   showToast(next ? "✓ പരീക്ഷാ ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
                 }}
                 seatingMode={seatingMode}

@@ -76,6 +76,7 @@ import {
 import PortalLoadingSkeleton, { InlineLoginSpinner } from "./PortalLoadingSkeleton";
 import {
   ALL_TARBIYAH_CADENCE_BUCKETS,
+  getQuestionCadence,
   getQuestionCadenceBucket,
   isPeriodicBucket,
   isCustomIntervalBucket,
@@ -92,6 +93,10 @@ import {
   evaluateParentCategorySubmitLock,
   ParentCategoryLockEval,
   formatPeriodKeyMl,
+  getIstWallDate,
+  getLocalPeriodKey,
+  doesPeriodKeyMatchBucket,
+  resolvePeriodKeyBucket,
   sortQuestionsPinnedFirst,
   partitionQuestionsByPendingPriority,
   hasPendingQuestionsInActivePeriod,
@@ -213,10 +218,18 @@ interface TarbiyahCyclePayload {
         isSubmittedForPeriod: boolean;
         isCategoryLocked: boolean;
         hasPostSubmitUnlock: boolean;
+        unlockedTargetPeriodKey?: string;
         lastSubmittedAt?: string;
       }
     >
   >;
+  studentUnlockInfo?: {
+    unlockedAt?: string;
+    unlockedUntil?: string;
+    unlockedByName?: string;
+    reason?: string;
+    targetPeriodKey?: string;
+  };
   parentDeadline?: string;
   rawParentDeadline?: string;
   allowUsthadParentUnlock?: boolean;
@@ -474,6 +487,8 @@ interface ParentTarbiyahOutboxItem {
   cycleId: string;
   studentId: string;
   cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence;
+  targetPeriodKey?: string;
+  patchId?: string;
   parentName: string;
   parentScores: Record<string, number>;
   bonusCheckedMap?: Record<string, boolean>;
@@ -485,22 +500,78 @@ interface ParentTarbiyahOutboxItem {
 }
 
 const PARENT_TARBIYAH_OUTBOX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PARENT_SESSION_STORAGE_PREFIX = "madrasa_parent_session_v1_";
+const PARENT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface PersistedParentSession {
+  token: string;
+  activeChildId: string;
+  savedAt: string;
+}
+
+function createClientPatchId(prefix: string = "ptar"): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function savePersistedParentSession(instKey: string, token: string, activeChildId: string): void {
+  try {
+    if (!instKey || !token || !token.startsWith("pst1.")) return;
+    const payload: PersistedParentSession = {
+      token,
+      activeChildId,
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(`${PARENT_SESSION_STORAGE_PREFIX}${instKey}`, JSON.stringify(payload));
+  } catch {}
+}
+
+function readPersistedParentSession(instKey: string): PersistedParentSession | null {
+  try {
+    if (!instKey) return null;
+    const raw = localStorage.getItem(`${PARENT_SESSION_STORAGE_PREFIX}${instKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedParentSession;
+    if (!parsed?.token || !parsed.token.startsWith("pst1.")) return null;
+    const ts = parsed.savedAt ? new Date(parsed.savedAt).getTime() : 0;
+    if (ts > 0 && Date.now() - ts > PARENT_SESSION_TTL_MS) {
+      localStorage.removeItem(`${PARENT_SESSION_STORAGE_PREFIX}${instKey}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearPersistedParentSession(instKey: string): void {
+  try {
+    if (!instKey) return;
+    localStorage.removeItem(`${PARENT_SESSION_STORAGE_PREFIX}${instKey}`);
+  } catch {}
+}
 
 function getParentTarbiyahOutboxKey(
   instKey: string,
   studentId: string,
   cycleId: string,
-  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence,
+  targetPeriodKey?: string
 ): string {
   return `tarbiyah_outbox_${instKey}_${studentId}_${cycleId || "default"}${
     cadenceFilter ? `_${cadenceFilter}` : ""
-  }`;
+  }${targetPeriodKey ? `_${targetPeriodKey}` : ""}`;
 }
 
 function saveParentTarbiyahOutbox(instKey: string, item: ParentTarbiyahOutboxItem): void {
   try {
     localStorage.setItem(
-      getParentTarbiyahOutboxKey(instKey, item.studentId, item.cycleId, item.cadenceFilter),
+      getParentTarbiyahOutboxKey(
+        instKey,
+        item.studentId,
+        item.cycleId,
+        item.cadenceFilter,
+        item.targetPeriodKey
+      ),
       JSON.stringify(item)
     );
   } catch {}
@@ -510,13 +581,66 @@ function removeParentTarbiyahOutbox(
   instKey: string,
   studentId: string,
   cycleId: string,
-  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence,
+  targetPeriodKey?: string
 ): void {
   try {
     localStorage.removeItem(
-      getParentTarbiyahOutboxKey(instKey, studentId, cycleId, cadenceFilter)
+      getParentTarbiyahOutboxKey(instKey, studentId, cycleId, cadenceFilter, targetPeriodKey)
     );
   } catch {}
+}
+
+function getActiveStudentUnlockTargetPk(
+  cycle: TarbiyahCyclePayload | null | undefined,
+  studentId: string
+): string {
+  if (!cycle || !studentId) return "";
+  const fromCat = Object.values(cycle.categoryLocks || {})
+    .map((l) => l?.unlockedTargetPeriodKey)
+    .find((pk) => typeof pk === "string" && pk.trim().length > 0);
+  if (fromCat) return fromCat.trim();
+
+  const checkOv = (
+    ov:
+      | {
+          unlockedAt?: string;
+          unlockedUntil?: string;
+          extendedUntil?: string;
+          targetPeriodKey?: string;
+        }
+      | undefined
+  ): string => {
+    if (!ov?.unlockedAt || !ov?.targetPeriodKey) return "";
+    const until = ov.unlockedUntil || ov.extendedUntil;
+    if (until && isDeadlineExpired(until)) return "";
+    const pk = String(ov.targetPeriodKey).trim();
+    if (!pk) return "";
+    const rec = cycle.record;
+    let lastTargetSubMs = NaN;
+    if (pk === "term") {
+      lastTargetSubMs = rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
+    } else {
+      const pMap = rec?.periodLogs?.parent?.[pk] || {};
+      Object.values(pMap).forEach((ent) => {
+        const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+        if (!Number.isNaN(ts) && (Number.isNaN(lastTargetSubMs) || ts > lastTargetSubMs)) {
+          lastTargetSubMs = ts;
+        }
+      });
+    }
+    const unlockedAtMs = Date.parse(ov.unlockedAt);
+    if (!Number.isNaN(unlockedAtMs) && (Number.isNaN(lastTargetSubMs) || unlockedAtMs > lastTargetSubMs)) {
+      return pk;
+    }
+    return "";
+  };
+
+  return (
+    checkOv(cycle.studentUnlockInfo) ||
+    checkOv(cycle.unlockedParentStudentIds?.[studentId] as any) ||
+    ""
+  );
 }
 
 function computeCycleCategoryLocksSummary(
@@ -537,6 +661,7 @@ function computeCycleCategoryLocksSummary(
       isSubmittedForPeriod: ev.isSubmittedForPeriod,
       isCategoryLocked: ev.isCategoryLocked,
       hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+      ...(ev.unlockedTargetPeriodKey ? { unlockedTargetPeriodKey: ev.unlockedTargetPeriodKey } : {}),
       lastSubmittedAt: ev.lastSubmittedAt,
     };
   });
@@ -669,6 +794,7 @@ export default function ParentPortal({
   const [activeParentCadenceTab, setActiveParentCadenceTab] = useState<TarbiyahCadenceBucketKey>("daily");
   const [pendingSubmitCadence, setPendingSubmitCadence] = useState<TarbiyahCadenceBucketKey | null>(null);
   const [selectedTarbiyahCycleId, setSelectedTarbiyahCycleId] = useState<string>("");
+  const [activeTargetPeriodKeyOverride, setActiveTargetPeriodKeyOverride] = useState<string>("");
   const [isTarbiyahFocusMode, setIsTarbiyahFocusMode] = useState<boolean>(false);
   const [tarbiyahReceiptData, setTarbiyahReceiptData] = useState<TarbiyahReceiptInfo | null>(null);
   const [isTarbiyahHistoryOpen, setIsTarbiyahHistoryOpen] = useState<boolean>(false);
@@ -896,6 +1022,9 @@ export default function ParentPortal({
 
           const catSummary = computeCycleCategoryLocksSummary(tc, rawRec, studentObj.id, lockEval.isLocked);
           const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
+          const firstUnlockTargetPk = Object.values(catSummary.categoryLocks)
+            .map((l) => l?.unlockedTargetPeriodKey)
+            .find(Boolean);
           const hasPostSubmitUnlock =
             catSummary.anyUnlockActive ||
             Boolean(
@@ -904,6 +1033,16 @@ export default function ParentPortal({
                 (!rawRec?.parentEvaluatedAt ||
                   new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
             );
+          const activeStudentUnlockObj =
+            studentOv?.unlockedAt && (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil))
+              ? {
+                  unlockedAt: studentOv.unlockedAt,
+                  unlockedUntil: studentOv.unlockedUntil,
+                  unlockedByName: studentOv.unlockedByName,
+                  reason: studentOv.reason,
+                  targetPeriodKey: studentOv.targetPeriodKey || firstUnlockTargetPk,
+                }
+              : undefined;
 
           const cycleQs = tc.questions || [];
           const hasPeriodicQuestions = cycleQs
@@ -933,6 +1072,7 @@ export default function ParentPortal({
             publishHistory: tc.publishHistory,
             hasPeriodicQuestions,
             hasPostSubmitUnlock,
+            ...(activeStudentUnlockObj ? { studentUnlockInfo: activeStudentUnlockObj } : {}),
             categoryLocks: catSummary.categoryLocks,
             isPostSubmitLocked: catSummary.allSubmittedLocked,
             parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
@@ -1203,6 +1343,9 @@ export default function ParentPortal({
 
           const catSummary = computeCycleCategoryLocksSummary(tc, rawRec, studentObj.id, lockEval.isLocked);
           const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
+          const firstUnlockTargetPk = Object.values(catSummary.categoryLocks)
+            .map((l) => l?.unlockedTargetPeriodKey)
+            .find(Boolean);
           const hasPostSubmitUnlock =
             catSummary.anyUnlockActive ||
             Boolean(
@@ -1211,6 +1354,16 @@ export default function ParentPortal({
                 (!rawRec?.parentEvaluatedAt ||
                   new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
             );
+          const activeStudentUnlockObj =
+            studentOv?.unlockedAt && (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil))
+              ? {
+                  unlockedAt: studentOv.unlockedAt,
+                  unlockedUntil: studentOv.unlockedUntil,
+                  unlockedByName: studentOv.unlockedByName,
+                  reason: studentOv.reason,
+                  targetPeriodKey: studentOv.targetPeriodKey || firstUnlockTargetPk,
+                }
+              : undefined;
 
           const cycleQs = tc.questions || [];
           const hasPeriodicQuestions = cycleQs
@@ -1240,6 +1393,7 @@ export default function ParentPortal({
             publishHistory: tc.publishHistory,
             hasPeriodicQuestions,
             hasPostSubmitUnlock,
+            ...(activeStudentUnlockObj ? { studentUnlockInfo: activeStudentUnlockObj } : {}),
             categoryLocks: catSummary.categoryLocks,
             isPostSubmitLocked: catSummary.allSubmittedLocked,
             parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
@@ -1529,8 +1683,20 @@ export default function ParentPortal({
               if (active.length > 0) {
                 firestoreFallbackDocRef.current = { instId: resolvedInstId, data: snapData };
                 const prof = snapData.madrasaProfile || {};
+                const activeCyclesForPin: any[] = [
+                  ...(Array.isArray(snapData.tarbiyahCyclesList) ? snapData.tarbiyahCyclesList : []),
+                  ...(snapData.tarbiyahCycle ? [snapData.tarbiyahCycle] : []),
+                ].filter((c) => c && !c.isArchived && c.status !== "draft");
+                const tarPinCandidate =
+                  activeCyclesForPin.find((c) => c.parentPinSource && c.parentPinSource !== "dob")?.parentPinSource ||
+                  activeCyclesForPin[0]?.parentPinSource;
+                const basePinSrc = prof.studentPinSource || snapData.examSettings?.studentPinSource;
                 const dirPinSource: StudentPinSourceType =
-                  prof.studentPinSource || snapData.examSettings?.studentPinSource || "dob";
+                  basePinSrc && basePinSrc !== "dob"
+                    ? basePinSrc
+                    : tarPinCandidate && tarPinCandidate !== "dob"
+                    ? tarPinCandidate
+                    : basePinSrc || tarPinCandidate || "dob";
                 const isSchemaV2 =
                   Number(snapData.snapshotPinSchemaVersion ?? prof.snapshotPinSchemaVersion ?? 0) >= 2;
                 const clsMap: Record<string, DirectoryStudentItem[]> = {};
@@ -1725,6 +1891,68 @@ export default function ParentPortal({
     };
   }, [effectiveInstKey, defaultMadrasaId, isDemoSandbox, instId, urlParams.inst, urlParams.madrasa, urlParams.cls, urlParams.division, urlParams.student, directoryRefreshNonce]);
 
+  // Restore stateless pst1 Parent Session Token automatically after page reload or >1hr server restart
+  const restoredSessionKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (loadingDirectory) return;
+    if (!effectiveInstKey || effectiveInstKey === "demo_madrasa") return;
+    if (dataSourceMode === "demo" || dataSourceMode === "local") return;
+    if (activeChildId || sessionToken) return;
+    if (restoredSessionKeyRef.current === effectiveInstKey) return;
+    const persisted = readPersistedParentSession(effectiveInstKey);
+    if (!persisted) return;
+    restoredSessionKeyRef.current = effectiveInstKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionToken: persisted.token }),
+        });
+        if (cancelled) return;
+        if (res.status === 401) {
+          clearPersistedParentSession(effectiveInstKey);
+          return;
+        }
+        if (!res.ok) return;
+        const json = await res.json();
+        if (cancelled || !json?.success || !json.children || typeof json.children !== "object") return;
+        const childIds = Object.keys(json.children);
+        if (childIds.length === 0) return;
+
+        const nextTok = typeof json.sessionToken === "string" && json.sessionToken ? json.sessionToken : persisted.token;
+        const nextChildId = persisted.activeChildId && json.children[persisted.activeChildId] ? persisted.activeChildId : childIds[0];
+        if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
+        if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
+        if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
+        setDataSourceMode("server");
+        setSessionToken(nextTok);
+        savePersistedParentSession(effectiveInstKey, nextTok, nextChildId);
+        setLinkedChildren(json.children);
+        setActiveChildId(nextChildId);
+
+        if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
+          const appliedSet = new Set<string>(json.appliedPatchIds);
+          let removedAny = false;
+          childIds.forEach((cid) => {
+            readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
+              if (ob.patchId && appliedSet.has(ob.patchId)) {
+                removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
+                removedAny = true;
+              }
+            });
+          });
+          if (removedAny) setPendingOutboxNonce((n) => n + 1);
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadingDirectory, effectiveInstKey, dataSourceMode, activeChildId, sessionToken]);
+
   const sortedClassList = useMemo(() => sortClassNames(Object.keys(directoryClasses)), [directoryClasses]);
 
   const availableDivisionsForSelectedClass = useMemo(() => {
@@ -1877,6 +2105,7 @@ export default function ParentPortal({
 
   useEffect(() => {
     setSelectedTarbiyahCycleId("");
+    setActiveTargetPeriodKeyOverride("");
     setPendingSubmitCadence(null);
     setIsTarbiyahHistoryOpen(false);
     setIsTarbiyahCompareOpen(false);
@@ -1957,41 +2186,73 @@ export default function ParentPortal({
     setIsTarbiyahCompareOpen(true);
   }, [publishedRecurringCycles]);
 
+  const hydrateTarbiyahDraftForPeriod = useCallback(
+    (cycle: TarbiyahCyclePayload | null | undefined, studentId: string, fatherName?: string, targetPkOverride?: string) => {
+      if (!cycle) return;
+      const rec = cycle.record;
+      const qs = (cycle.questions || []).filter(isTarbiyahParentQuestion);
+      const nextScores: Record<string, number> = {};
+      const nextBonus: Record<string, boolean> = {};
+      const cleanPkOverride = typeof targetPkOverride === "string" ? targetPkOverride.trim() : "";
+      qs.forEach((q) => {
+        const bucket = getQuestionCadenceBucket(q);
+        if (isPeriodicBucket(bucket)) {
+          const pk =
+            cleanPkOverride && doesPeriodKeyMatchBucket(bucket, cleanPkOverride)
+              ? cleanPkOverride
+              : resolveActivePeriodKeyForQuestion(cycle as Partial<TarbiyahCycle>, q, "parent");
+          const periodEntry = rec?.periodLogs?.parent?.[pk]?.[q.id];
+          if (periodEntry) {
+            nextScores[q.id] = periodEntry.score ?? 0;
+            if ((periodEntry.bonusScore || 0) > 0) nextBonus[q.id] = true;
+          }
+        } else {
+          if (rec?.parentScores?.[q.id] !== undefined) {
+            nextScores[q.id] = rec.parentScores[q.id];
+          }
+          if ((rec?.parentBonusScores?.[q.id] || 0) > 0) {
+            nextBonus[q.id] = true;
+          }
+        }
+      });
+      lastTarSyncKeyRef.current = `${studentId}_${cycle.id || "default"}_${cleanPkOverride || "cur"}`;
+      setTarScores(nextScores);
+      setTarBonusChecked(nextBonus);
+      setTarDeclaration(false);
+      setTarParentName(rec?.parentEvaluatorName || fatherName || "");
+    },
+    []
+  );
+
+  const openPastPeriodEditForCycle = useCallback(
+    (cycle: TarbiyahCyclePayload, targetPk: string) => {
+      if (!activeChild || !targetPk) return;
+      if (cycle.id) setSelectedTarbiyahCycleId(cycle.id);
+      const matchedBucket = resolvePeriodKeyBucket(targetPk);
+      if (matchedBucket) {
+        setActiveParentCadenceTab(matchedBucket);
+      }
+      hydrateTarbiyahDraftForPeriod(cycle, activeChild.student.id, activeChild.student.fatherName, targetPk);
+      setActiveTargetPeriodKeyOverride(targetPk);
+      setActiveTab("tarbiyah");
+      setIsTarbiyahFocusMode(true);
+    },
+    [activeChild, hydrateTarbiyahDraftForPeriod]
+  );
+
   const lastTarSyncKeyRef = useRef<string>("");
-  // Sync Tarbiyah editable state whenever activeChild OR activeTarbiyahCycle changes
+  // Sync Tarbiyah editable state whenever activeChild OR activeTarbiyahCycle OR targetPeriodKeyOverride changes
   useEffect(() => {
     if (!activeChild || !activeTarbiyahCycle?.id) return;
-    const syncKey = `${activeChild.student.id}_${activeTarbiyahCycle.id}`;
+    const syncKey = `${activeChild.student.id}_${activeTarbiyahCycle.id}_${activeTargetPeriodKeyOverride || "cur"}`;
     if (lastTarSyncKeyRef.current === syncKey) return;
-    lastTarSyncKeyRef.current = syncKey;
-
-    const rec = activeTarbiyahCycle?.record;
-    const qs = (activeTarbiyahCycle?.questions || []).filter(isTarbiyahParentQuestion);
-    const nextScores: Record<string, number> = {};
-    const nextBonus: Record<string, boolean> = {};
-    qs.forEach((q) => {
-      const bucket = getQuestionCadenceBucket(q);
-      if (isPeriodicBucket(bucket)) {
-        const pk = resolveActivePeriodKeyForQuestion(activeTarbiyahCycle as Partial<TarbiyahCycle>, q, "parent");
-        const periodEntry = rec?.periodLogs?.parent?.[pk]?.[q.id];
-        if (periodEntry) {
-          nextScores[q.id] = periodEntry.score ?? 0;
-          if ((periodEntry.bonusScore || 0) > 0) nextBonus[q.id] = true;
-        }
-      } else {
-        if (rec?.parentScores?.[q.id] !== undefined) {
-          nextScores[q.id] = rec.parentScores[q.id];
-        }
-        if ((rec?.parentBonusScores?.[q.id] || 0) > 0) {
-          nextBonus[q.id] = true;
-        }
-      }
-    });
-    setTarScores(nextScores);
-    setTarBonusChecked(nextBonus);
-    setTarDeclaration(false);
-    setTarParentName(rec?.parentEvaluatorName || activeChild.student.fatherName || "");
-  }, [activeChild?.student.id, activeTarbiyahCycle?.id]);
+    hydrateTarbiyahDraftForPeriod(
+      activeTarbiyahCycle,
+      activeChild.student.id,
+      activeChild.student.fatherName,
+      activeTargetPeriodKeyOverride
+    );
+  }, [activeChild?.student.id, activeTarbiyahCycle?.id, activeTargetPeriodKeyOverride, hydrateTarbiyahDraftForPeriod]);
 
   const isActiveChildResultPassed = useMemo(() => {
     const entry = activeResultSnapshot?.entry;
@@ -2198,7 +2459,9 @@ export default function ParentPortal({
 
         const verifiedPinStr = enteredPin.trim();
         verifiedPinsRef.current[json.data.student.id] = verifiedPinStr;
-        setSessionToken(json.sessionToken || "");
+        const tok = String(json.sessionToken || "");
+        setSessionToken(tok);
+        savePersistedParentSession(effectiveInstKey, tok, json.data.student.id);
         if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
         if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
         if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
@@ -2227,7 +2490,9 @@ export default function ParentPortal({
             }
             verifiedPinsRef.current[srvJson.data.student.id] = enteredPin.trim();
             setDataSourceMode("server");
-            setSessionToken(srvJson.sessionToken || "");
+            const tok = String(srvJson.sessionToken || "");
+            setSessionToken(tok);
+            savePersistedParentSession(effectiveInstKey, tok, srvJson.data.student.id);
             if (srvJson.siblingSecurityMode) setSiblingSecurityMode(srvJson.siblingSecurityMode);
             if (srvJson.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...srvJson.madrasa }));
             if (Array.isArray(srvJson.usthads)) setMadrasaUsthads(srvJson.usthads);
@@ -2384,12 +2649,37 @@ export default function ParentPortal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionToken }),
         });
+        if (res.status === 401) {
+          clearPersistedParentSession(effectiveInstKey);
+          setSessionToken("");
+          setLinkedChildren({});
+          setActiveChildId("");
+          showToast("സെഷൻ കാലാവധി കഴിഞ്ഞു. വീണ്ടും ലോഗിൻ ചെയ്യുക.", "error");
+          return;
+        }
         if (res.ok) {
           const json = await res.json();
           if (json.success && json.children && typeof json.children === "object") {
+            if (typeof json.sessionToken === "string" && json.sessionToken) {
+              setSessionToken(json.sessionToken);
+              savePersistedParentSession(effectiveInstKey, json.sessionToken, activeChildId);
+            }
             if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
             if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
             setLinkedChildren((prev) => ({ ...prev, ...json.children }));
+            if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
+              const appliedSet = new Set<string>(json.appliedPatchIds);
+              let removedAny = false;
+              Object.keys(json.children).forEach((cid) => {
+                readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
+                  if (ob.patchId && appliedSet.has(ob.patchId)) {
+                    removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
+                    removedAny = true;
+                  }
+                });
+              });
+              if (removedAny) setPendingOutboxNonce((n) => n + 1);
+            }
             showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
             return;
           }
@@ -2430,15 +2720,25 @@ export default function ParentPortal({
     } catch {
       showToast("വിവരങ്ങൾ പുതുക്കാനായില്ല. ഇന്റർനെറ്റ് പരിശോധിക്കുക.", "error");
     }
-  }, [activeChild, buildFirestoreScopedPayload, buildLocalScopedPayload, dataSourceMode, effectiveInstKey, linkedChildren, sessionToken, showToast]);
+  }, [activeChild, activeChildId, buildFirestoreScopedPayload, buildLocalScopedPayload, dataSourceMode, effectiveInstKey, linkedChildren, sessionToken, showToast]);
 
   const handleParentLogout = () => {
     setIsTarbiyahFocusMode(false);
+    clearPersistedParentSession(effectiveInstKey);
     setSessionToken("");
     verifiedPinsRef.current = {};
     setLinkedChildren({});
     setActiveChildId("");
     setEnteredPin("");
+    setSelectedTarbiyahCycleId("");
+    setActiveTargetPeriodKeyOverride("");
+    setSelectedResultTerm("");
+    setTarScores({});
+    setTarBonusChecked({});
+    setTarDeclaration(false);
+    setTarParentName("");
+    setConfirmTarSubmitOpen(false);
+    setActiveTab("home");
     setLoginError(null);
     setDirectoryRefreshNonce((n) => n + 1);
     showToast("പോർട്ടലിൽ നിന്ന് വിജയകരമായി പുറത്തിറങ്ങി.", "info");
@@ -2500,6 +2800,7 @@ export default function ParentPortal({
             studentId: resetStudentId,
             newPin: cleanPin,
             sessionToken: sessionToken || undefined,
+            patchId: createClientPatchId("ppin"),
           }),
         });
         const json = await res.json();
@@ -2653,6 +2954,7 @@ export default function ParentPortal({
                 categoryLocks: sum.categoryLocks,
                 isPostSubmitLocked: sum.allSubmittedLocked,
                 hasPostSubmitUnlock: sum.anyUnlockActive,
+                studentUnlockInfo: sum.anyUnlockActive ? c.studentUnlockInfo : undefined,
               };
             })
           : undefined;
@@ -2672,6 +2974,7 @@ export default function ParentPortal({
                 categoryLocks: primarySum.categoryLocks,
                 isPostSubmitLocked: primarySum.allSubmittedLocked,
                 hasPostSubmitUnlock: primarySum.anyUnlockActive,
+                studentUnlockInfo: primarySum.anyUnlockActive ? cur.tarbiyah.studentUnlockInfo : undefined,
               }
             : cur.tarbiyah;
         return {
@@ -2730,8 +3033,10 @@ export default function ParentPortal({
         const srvJson = await srvRes.json();
         if (!srvJson?.success || !srvJson?.sessionToken) return null;
         setDataSourceMode("server");
-        setSessionToken(srvJson.sessionToken);
-        return String(srvJson.sessionToken);
+        const nextTok = String(srvJson.sessionToken);
+        setSessionToken(nextTok);
+        savePersistedParentSession(effectiveInstKey, nextTok, studentId);
+        return nextTok;
       } catch {
         return null;
       }
@@ -2789,12 +3094,12 @@ export default function ParentPortal({
               : 0;
 
             if (!ob.pendingRetry && serverVerified && serverTs >= obTs - 2000) {
-              removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter);
+              removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
               continue;
             }
 
             if (ob.pendingRetry) attemptedPending++;
-            const replayKey = `${child.student.id}:${ob.cycleId}:${ob.cadenceFilter || "all"}`;
+            const replayKey = `${child.student.id}:${ob.cycleId}:${ob.cadenceFilter || "all"}:${ob.targetPeriodKey || "cur"}`;
             if (outboxReplayInFlightRef.current.has(replayKey)) continue;
             outboxReplayInFlightRef.current.add(replayKey);
             try {
@@ -2819,6 +3124,8 @@ export default function ParentPortal({
                     studentId: ob.studentId,
                     cycleId: matchedCycle.id || ob.cycleId,
                     cadenceFilter: ob.cadenceFilter,
+                    ...(ob.targetPeriodKey ? { targetPeriodKey: ob.targetPeriodKey } : {}),
+                    ...(ob.patchId ? { patchId: ob.patchId } : {}),
                     parentName: ob.parentName,
                     parentScores: ob.parentScores,
                     bonusCheckedMap: ob.bonusCheckedMap,
@@ -2836,7 +3143,7 @@ export default function ParentPortal({
               }
 
               if (res.status >= 400 && res.status < 500) {
-                removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter);
+                removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
                 setPendingOutboxNonce((n) => n + 1);
                 continue;
               }
@@ -2910,6 +3217,14 @@ export default function ParentPortal({
     const submitCadence: TarbiyahCadenceBucketKey =
       typeof cadenceOverride === "string" ? cadenceOverride : pendingSubmitCadence || activeParentCadence;
     const isWindowLocked = activeTarbiyahCycle.isParentWindowOpen === false;
+    const unlockedTargetPk = getActiveStudentUnlockTargetPk(activeTarbiyahCycle, activeChild.student.id);
+    const effectiveTargetPeriodKey =
+      activeTargetPeriodKeyOverride &&
+      unlockedTargetPk === activeTargetPeriodKeyOverride &&
+      doesPeriodKeyMatchBucket(submitCadence, activeTargetPeriodKeyOverride)
+        ? activeTargetPeriodKeyOverride
+        : undefined;
+
     const catQs = (activeTarbiyahCycle.questions || []).filter(
       (q) => isTarbiyahParentQuestion(q) && getQuestionCadenceBucket(q) === submitCadence
     );
@@ -2923,7 +3238,7 @@ export default function ParentPortal({
       isWindowLocked
     );
 
-    if (catEval.isCategoryLocked) {
+    if (catEval.isCategoryLocked && !effectiveTargetPeriodKey) {
       setConfirmTarSubmitOpen(false);
       setPendingSubmitCadence(null);
       showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗം ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു.`, "error");
@@ -2945,7 +3260,9 @@ export default function ParentPortal({
     });
 
     const receiptSummary = {
-      labelMl: getCadenceShortMl(submitCadence),
+      labelMl: effectiveTargetPeriodKey
+        ? `${getCadenceShortMl(submitCadence)} (${formatPeriodKeyMl(effectiveTargetPeriodKey, activeTarbiyahCycle as Partial<TarbiyahCycle>)})`
+        : getCadenceShortMl(submitCadence),
       earned: catEarned,
       max: catMax,
     };
@@ -2957,10 +3274,13 @@ export default function ParentPortal({
     const pName = tarParentName.trim() || activeChild.student.fatherName || "രക്ഷിതാവ്";
     const submittedAtIso = new Date().toISOString();
     const outboxKeyCycleId = targetCycleId || "default";
+    const outboxPatchId = createClientPatchId("ptar");
     const outboxDraft: ParentTarbiyahOutboxItem = {
       cycleId: outboxKeyCycleId,
       studentId: activeChild.student.id,
       cadenceFilter: submitCadence,
+      ...(effectiveTargetPeriodKey ? { targetPeriodKey: effectiveTargetPeriodKey } : {}),
+      patchId: outboxPatchId,
       parentName: pName,
       parentScores: scopedScores,
       bonusCheckedMap: scopedBonus,
@@ -2979,6 +3299,7 @@ export default function ParentPortal({
         periodBaseScores: scopedScores,
         periodBonusChecked: scopedBonus,
         cadenceFilter: submitCadence,
+        ...(effectiveTargetPeriodKey ? { targetPeriodKeyOverride: effectiveTargetPeriodKey } : {}),
         studentMeta: {
           studentId: activeChild.student.id,
           studentName: activeChild.student.name,
@@ -3002,7 +3323,8 @@ export default function ParentPortal({
           scopedScores,
           targetCycleId,
           scopedBonus,
-          submitCadence
+          submitCadence,
+          effectiveTargetPeriodKey
         );
         if (!demoSave.success || !demoSave.record) {
           showToast(demoSave.error || "തർബിയ്യത്ത് സേവ് ചെയ്യാനായില്ല.", "error");
@@ -3010,8 +3332,10 @@ export default function ParentPortal({
         }
         const mergedDemoRec = buildOptimisticMergedRec();
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, mergedDemoRec);
+        setActiveTargetPeriodKeyOverride("");
+        lastTarSyncKeyRef.current = "";
         openReceiptForCycle(activeTarbiyahCycle, mergedDemoRec, receiptSummary, true);
-        showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗം വിജയകരമായി സമർപ്പിച്ച് ലോക്ക് ചെയ്തു!`, "success");
+        showToast(`${receiptSummary.labelMl} വിഭാഗം വിജയകരമായി സമർപ്പിച്ച് ലോക്ക് ചെയ്തു!`, "success");
         return;
       }
       if (dataSourceMode === "server" || dataSourceMode === "firestore") {
@@ -3029,6 +3353,8 @@ export default function ParentPortal({
         if (!tokenForSubmit || tokenForSubmit.startsWith("fs_") || tokenForSubmit.startsWith("local_")) {
           const optimisticRec = buildOptimisticMergedRec();
           applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
+          setActiveTargetPeriodKeyOverride("");
+          lastTarSyncKeyRef.current = "";
           setIsTarbiyahFocusMode(false);
           showToast(
             "ഫോണിൽ സൂക്ഷിച്ചു — ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്. സർവർ ലഭ്യമാകുമ്പോൾ പച്ച ടിക്ക് (✓) ലഭിക്കും.",
@@ -3046,6 +3372,8 @@ export default function ParentPortal({
               studentId: activeChild.student.id,
               cycleId: targetCycleId,
               cadenceFilter: submitCadence,
+              ...(effectiveTargetPeriodKey ? { targetPeriodKey: effectiveTargetPeriodKey } : {}),
+              patchId: outboxPatchId,
               parentName: pName,
               parentScores: scopedScores,
               bonusCheckedMap: scopedBonus,
@@ -3066,7 +3394,13 @@ export default function ParentPortal({
           json = await res.json();
         } catch {}
         if (res.status >= 400 && res.status < 500) {
-          removeParentTarbiyahOutbox(effectiveInstKey, activeChild.student.id, outboxKeyCycleId, submitCadence);
+          removeParentTarbiyahOutbox(
+            effectiveInstKey,
+            activeChild.student.id,
+            outboxKeyCycleId,
+            submitCadence,
+            effectiveTargetPeriodKey
+          );
           setPendingOutboxNonce((n) => n + 1);
           showToast(json.error || "തർബിയ്യത്ത് സേവ് ചെയ്യാനായില്ല.", "error");
           return;
@@ -3074,6 +3408,8 @@ export default function ParentPortal({
         if (!res.ok || !json.success || !json.record) {
           const optimisticRec = buildOptimisticMergedRec();
           applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
+          setActiveTargetPeriodKeyOverride("");
+          lastTarSyncKeyRef.current = "";
           setIsTarbiyahFocusMode(false);
           showToast(
             "ഫോണിൽ സൂക്ഷിച്ചു — സർവർ തിരക്കിലായതിനാൽ ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്.",
@@ -3089,8 +3425,10 @@ export default function ParentPortal({
         });
         setPendingOutboxNonce((n) => n + 1);
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, savedRec);
+        setActiveTargetPeriodKeyOverride("");
+        lastTarSyncKeyRef.current = "";
         openReceiptForCycle(activeTarbiyahCycle, savedRec, receiptSummary, true);
-        showToast(`സർവറിൽ സേവ് ആയി! ${getCadenceShortMl(submitCadence)} വിഭാഗം സമർപ്പിച്ചു.`, "success");
+        showToast(`സർവറിൽ സേവ് ആയി! ${receiptSummary.labelMl} വിഭാഗം സമർപ്പിച്ചു.`, "success");
       } else {
         // Local v2 store fallback
         const rawReg = localStorage.getItem(HUB_KEYS.MADRASA_REG_NO)?.trim();
@@ -3124,7 +3462,7 @@ export default function ParentPortal({
           return;
         }
         const lockEval = evaluateParentEntryLockStatus(cycleObj, cls, activeChild.student.id);
-        if (lockEval.isLocked) {
+        if (lockEval.isLocked && !effectiveTargetPeriodKey) {
           showToast("ഈ വിലയിരുത്തലിലെ രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി സമയം അവസാനിച്ചു.", "error");
           return;
         }
@@ -3138,7 +3476,7 @@ export default function ParentPortal({
           Date.now(),
           lockEval.isLocked
         );
-        if (localCatEval.isCategoryLocked) {
+        if (localCatEval.isCategoryLocked && !effectiveTargetPeriodKey) {
           showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗത്തിലെ രേഖ ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു.`, "error");
           return;
         }
@@ -3149,6 +3487,7 @@ export default function ParentPortal({
           periodBaseScores: scopedScores,
           periodBonusChecked: scopedBonus,
           cadenceFilter: submitCadence,
+          ...(effectiveTargetPeriodKey ? { targetPeriodKeyOverride: effectiveTargetPeriodKey } : {}),
           studentMeta: {
             studentId: activeChild.student.id,
             studentName: activeChild.student.name,
@@ -3181,8 +3520,10 @@ export default function ParentPortal({
         });
         dispatchHubSyncEvent("parent_portal", "tarbiyah_updated");
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, nextRec);
+        setActiveTargetPeriodKeyOverride("");
+        lastTarSyncKeyRef.current = "";
         openReceiptForCycle(activeTarbiyahCycle, nextRec, receiptSummary, true);
-        showToast(`ജസാക്കല്ലാഹു ഖൈർ! ${getCadenceShortMl(submitCadence)} വിഭാഗം സമർപ്പിച്ച് ലോക്ക് ചെയ്തു.`, "success");
+        showToast(`ജസാക്കല്ലാഹു ഖൈർ! ${receiptSummary.labelMl} വിഭാഗം സമർപ്പിച്ച് ലോക്ക് ചെയ്തു.`, "success");
       }
     } catch {
       if ((dataSourceMode === "server" || dataSourceMode === "firestore") && activeChild && activeTarbiyahCycle) {
@@ -3190,6 +3531,8 @@ export default function ParentPortal({
         setPendingOutboxNonce((n) => n + 1);
         const optimisticRec = buildOptimisticMergedRec();
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
+        setActiveTargetPeriodKeyOverride("");
+        lastTarSyncKeyRef.current = "";
         setIsTarbiyahFocusMode(false);
         showToast(
           "ഇന്റർനെറ്റ് തടസ്സം — വിവരങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്.",
@@ -3317,20 +3660,7 @@ export default function ParentPortal({
 
             <button
               type="button"
-              onClick={() => {
-                setLinkedChildren({});
-                setActiveChildId("");
-                setSessionToken("");
-                setEnteredPin("");
-                setSelectedTarbiyahCycleId("");
-                setSelectedResultTerm("");
-                setTarScores({});
-                setTarBonusChecked({});
-                setTarDeclaration(false);
-                setTarParentName("");
-                setConfirmTarSubmitOpen(false);
-                setActiveTab("home");
-              }}
+              onClick={handleParentLogout}
               className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               title="ലോഗ് ഔട്ട്"
             >
@@ -3878,8 +4208,12 @@ export default function ParentPortal({
                     cycle.isParentWindowOpen !== false &&
                     !lockEval.isLocked,
                 };
+                const unlockedTargetPk = getActiveStudentUnlockTargetPk(cycle, activeChild.student.id);
                 return {
                   cycle,
+                  lockEval,
+                  visEvalStatus,
+                  unlockedTargetPk,
                   evalInfo: computeTarbiyahHomePrioritySummary(
                     effectiveHomeCycle as Partial<TarbiyahCycle>,
                     cycle.record,
@@ -3899,6 +4233,29 @@ export default function ParentPortal({
                 (a, b) => Date.parse(a.slot.targetIso) - Date.parse(b.slot.targetIso)
               );
 
+              const openCycleIds = new Set(openTarCards.map((item) => item.cycle.id));
+              const upcomingCycleIds = new Set(upcomingTarCards.map((item) => item.cycle.id));
+              const pastUnlockCycles = evaluatedCycles.filter((item) => {
+                if (!item.unlockedTargetPk) return false;
+                if (!item.evalInfo.isOpenNow) return true;
+                const b = resolvePeriodKeyBucket(item.unlockedTargetPk);
+                if (!b) return false;
+                const activeTodayPk = resolveActivePeriodKeyForQuestion(
+                  item.cycle as Partial<TarbiyahCycle>,
+                  b,
+                  "parent",
+                  nowHomeMs
+                );
+                return activeTodayPk !== item.unlockedTargetPk;
+              });
+              const pastUnlockIds = new Set(pastUnlockCycles.map((item) => item.cycle.id));
+              const otherStatusTarCycles = evaluatedCycles.filter(
+                (item) =>
+                  !openCycleIds.has(item.cycle.id) &&
+                  !upcomingCycleIds.has(item.cycle.id) &&
+                  !pastUnlockIds.has(item.cycle.id)
+              );
+
               const publishedTarCycle = visibleTarbiyahCyclesList.find((c) => c.isPublishedBySadar === true);
               const latestResultTermSnap = activeResultSnapshot;
               const isResultWithheld = latestResultTermSnap?.entry?.status === "withheld";
@@ -3915,8 +4272,10 @@ export default function ParentPortal({
                   : undefined;
 
               const hasAnyPriorityAction =
+                visibleTarbiyahCyclesList.length > 0 ||
                 openTarCards.length > 0 ||
                 upcomingTarCards.length > 0 ||
+                pastUnlockCycles.length > 0 ||
                 publishedResultTerms.length > 0 ||
                 Boolean(scheduledPublishTarget) ||
                 Boolean(publishedTarCycle) ||
@@ -4033,6 +4392,7 @@ export default function ParentPortal({
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      setActiveTargetPeriodKeyOverride("");
                                       if (openTarCycle.id) setSelectedTarbiyahCycleId(openTarCycle.id);
                                       if (evalInfo.openCadences[0]) {
                                         setActiveParentCadenceTab(evalInfo.openCadences[0]);
@@ -4051,7 +4411,50 @@ export default function ParentPortal({
                           </div>
                         )}
 
-                        {/* SECONDARY GRID: UPCOMING TARBIYAH TIME SLOTS + RESULTS / SEATING / OTHER PRIORITY NOTICES */}
+                        {/* UNLOCKED PAST-DAY TARBIYAH RESUBMIT CARDS */}
+                        {pastUnlockCycles.length > 0 && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {pastUnlockCycles.map(({ cycle: pastCycle, unlockedTargetPk }) => {
+                              const targetLabel = formatPeriodKeyMl(unlockedTargetPk, pastCycle as Partial<TarbiyahCycle>);
+                              return (
+                                <div
+                                  key={`past-unlock-${pastCycle.id || pastCycle.cycleNumber}-${unlockedTargetPk}`}
+                                  className="bg-emerald-50/90 border-2 border-emerald-400 rounded-2xl p-5 space-y-3 shadow-sm"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                      <Unlock className="w-5 h-5" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700">
+                                        പ്രത്യേക അനുമതി · തിരുത്തൽ
+                                      </div>
+                                      <h4 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
+                                        കഴിഞ്ഞ ദിവസത്തെ തിരുത്തൽ തുറന്നിരിക്കുന്നു
+                                      </h4>
+                                      <p className="text-[11px] font-bold text-emerald-800 truncate">
+                                        {pastCycle.title || `${pastCycle.cycleNumber || 1}-ാം ഘട്ടം`} · {targetLabel}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <p className="text-xs text-emerald-900/90 leading-relaxed">
+                                    {activeChild.student.name}-ന്റെ {targetLabel} തർബിയ്യത്ത് രേഖ ഇപ്പോൾ തിരുത്തി സമർപ്പിക്കാവുന്നതാണ്.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPastPeriodEditForCycle(pastCycle, unlockedTargetPk)}
+                                    className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                                  >
+                                    <Unlock className="w-4 h-4" />
+                                    <span>ഇപ്പോൾ തിരുത്തുക</span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* SECONDARY GRID: UPCOMING TARBIYAH TIME SLOTS + ACTIVE TARBIYAH STATUS + RESULTS / SEATING */}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                           {/* Priority Card A-2: Upcoming Tarbiyah / Next Time Slot Cards with Live Countdown & Return Prompt */}
                           {upcomingTarCards.map(({ cycle: upCycle, slot }) => (
@@ -4093,6 +4496,7 @@ export default function ParentPortal({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setActiveTargetPeriodKeyOverride("");
                                   if (upCycle.id) setSelectedTarbiyahCycleId(upCycle.id);
                                   if (slot.cadence !== "cycle") {
                                     setActiveParentCadenceTab(coerceToBucketKey(slot.cadence));
@@ -4106,6 +4510,78 @@ export default function ParentPortal({
                               </button>
                             </div>
                           ))}
+
+                          {/* Priority Card A-3: Active Tarbiyah Status Cards for cycles without an open/upcoming slot card */}
+                          {otherStatusTarCycles.map(({ cycle: stCycle, lockEval, visEvalStatus }) => {
+                            const isUpcomingCycle = visEvalStatus === "upcoming";
+                            const isDoneToday = Boolean(stCycle.isPostSubmitLocked || stCycle.record?.parentVerified);
+                            const isLockedCycle = Boolean(lockEval.isLocked || stCycle.isParentWindowOpen === false);
+                            const statusHeadline = isUpcomingCycle
+                              ? "തർബിയ്യത്ത് ഉടൻ തുറക്കും"
+                              : isDoneToday
+                              ? "ഇന്നത്തെ / ഈ ഘട്ടത്തിലെ എൻട്രി പൂർത്തിയായി ✓"
+                              : isLockedCycle
+                              ? "തർബിയ്യത്ത് സമയപരിധി അവസാനിച്ചു"
+                              : "തർബിയ്യത്ത് വിവരങ്ങൾ";
+                            const statusSubtext = isUpcomingCycle && stCycle.portalVisibility?.visibleFrom
+                              ? `തുറക്കുന്ന സമയം: ${formatDeadlineDisplayMl(stCycle.portalVisibility.visibleFrom)}`
+                              : isDoneToday
+                              ? `${activeChild.student.name}-ന്റെ ഇതുവരെയുള്ള രേഖകൾ ക്ലൗഡിൽ സുരക്ഷിതമാണ്.`
+                              : isLockedCycle
+                              ? "അടുത്ത സ്ലോട്ട് തുറക്കുമ്പോൾ അല്ലെങ്കിൽ ഉസ്താദ് അൺലോക്ക് ചെയ്യുമ്പോൾ ഇവിടെ കാണാം."
+                              : "വിശദാംശങ്ങളും കലണ്ടറും കാണാൻ താഴെ തുറക്കുക.";
+                            return (
+                              <div
+                                key={`status-tar-${stCycle.id || stCycle.cycleNumber}`}
+                                className={`rounded-2xl p-5 space-y-3 shadow-2xs border ${
+                                  isDoneToday && !isUpcomingCycle
+                                    ? "bg-emerald-50/75 border-emerald-200"
+                                    : "bg-white border-slate-200"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    className={`w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                                      isDoneToday && !isUpcomingCycle
+                                        ? "bg-emerald-600"
+                                        : isUpcomingCycle
+                                        ? "bg-amber-600"
+                                        : "bg-slate-700"
+                                    }`}
+                                  >
+                                    {isDoneToday && !isUpcomingCycle ? (
+                                      <CheckCircle2 className="w-5 h-5" />
+                                    ) : isUpcomingCycle ? (
+                                      <Clock className="w-5 h-5" />
+                                    ) : (
+                                      <HeartHandshake className="w-5 h-5" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <h4 className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
+                                      {statusHeadline}
+                                    </h4>
+                                    <p className="text-[11px] font-bold text-slate-600 truncate">
+                                      {stCycle.title || `${stCycle.cycleNumber || 1}-ാം ഘട്ടം`}
+                                    </p>
+                                  </div>
+                                </div>
+                                <p className="text-xs text-slate-700 leading-relaxed">{statusSubtext}</p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTargetPeriodKeyOverride("");
+                                    if (stCycle.id) setSelectedTarbiyahCycleId(stCycle.id);
+                                    setActiveTab("tarbiyah");
+                                  }}
+                                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                                >
+                                  <HeartHandshake className="w-4 h-4" />
+                                  <span>തർബിയ്യത്ത് തുറക്കുക</span>
+                                </button>
+                              </div>
+                            );
+                          })}
 
                         {/* Priority Card F: Upcoming Scheduled Exam Result Countdown */}
                         {scheduledPublishTarget && (
@@ -4897,7 +5373,12 @@ export default function ParentPortal({
                           <button
                             key={cy.id}
                             type="button"
-                            onClick={() => cy.id && setSelectedTarbiyahCycleId(cy.id)}
+                            onClick={() => {
+                              if (cy.id) {
+                                setActiveTargetPeriodKeyOverride("");
+                                setSelectedTarbiyahCycleId(cy.id);
+                              }
+                            }}
                             className={`min-h-[44px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer border transition ${
                               isSel
                                 ? "bg-emerald-600 text-white border-emerald-600"
@@ -5207,6 +5688,38 @@ export default function ParentPortal({
                         const fixedOpen = activeCatEval?.fixedOpen || [];
                         const lockedOrClosed = activeCatEval?.lockedOrClosed || [];
 
+                        const unlockedTargetPkForCycle = getActiveStudentUnlockTargetPk(tc, activeChild.student.id);
+                        const unlockedMatchesCurCad = Boolean(
+                          unlockedTargetPkForCycle && doesPeriodKeyMatchBucket(curCad, unlockedTargetPkForCycle)
+                        );
+                        const isEditingUnlockedPastPeriod = Boolean(
+                          activeTargetPeriodKeyOverride &&
+                            unlockedTargetPkForCycle === activeTargetPeriodKeyOverride &&
+                            doesPeriodKeyMatchBucket(curCad, activeTargetPeriodKeyOverride)
+                        );
+                        const effectiveFixedOpen: PartitionedQuestionItem[] = isEditingUnlockedPastPeriod
+                          ? catQuestions.map((q) => {
+                              const cad = getQuestionCadence(q);
+                              return {
+                                q,
+                                cad,
+                                bucket: curCad,
+                                avail: {
+                                  cadence: cad,
+                                  bucket: curCad,
+                                  isOpen: true,
+                                  status: "open" as const,
+                                  reasonMl: "",
+                                  windowLabelMl: formatPeriodKeyMl(activeTargetPeriodKeyOverride, tc as Partial<TarbiyahCycle>),
+                                },
+                                submittedCurrent: Boolean(
+                                  isPeriodicBucket(curCad) &&
+                                    rec?.periodLogs?.parent?.[activeTargetPeriodKeyOverride]?.[q.id]
+                                ),
+                              };
+                            })
+                          : fixedOpen;
+
                         const pastPeriodHistory = isPeriodicBucket(curCad)
                           ? buildPeriodHistoryTimeline(
                               rec,
@@ -5220,7 +5733,9 @@ export default function ParentPortal({
                           fixedOpen[0]?.avail?.activeSlot ||
                           lockedOrClosed[0]?.avail?.activeSlot ||
                           null;
-                        const catLabelMl = activeSlotForCat
+                        const catLabelMl = isEditingUnlockedPastPeriod
+                          ? `${getCadenceShortMl(curCad)} · ${formatPeriodKeyMl(activeTargetPeriodKeyOverride, tc as Partial<TarbiyahCycle>)}`
+                          : activeSlotForCat
                           ? `${getCadenceShortMl(curCad)} · ${activeSlotForCat.labelMl}`
                           : getCadenceLabelMl(curCad);
 
@@ -5250,7 +5765,7 @@ export default function ParentPortal({
                         }, 0);
 
                         const isGamifiedTerm = tc.uiStyle === "gamified";
-                        const completedCatQuestions = fixedOpen.filter(
+                        const completedCatQuestions = effectiveFixedOpen.filter(
                           (item) => typeof tarScores[item.q.id] === "number"
                         ).length;
                         const checkCatFullMilestone = (
@@ -5433,7 +5948,10 @@ export default function ParentPortal({
                                   <button
                                     key={cad}
                                     type="button"
-                                    onClick={() => setActiveParentCadenceTab(cad)}
+                                    onClick={() => {
+                                      setActiveTargetPeriodKeyOverride("");
+                                      setActiveParentCadenceTab(cad);
+                                    }}
                                     className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition ${
                                       isSel
                                         ? isCatPendingSync
@@ -5471,6 +5989,103 @@ export default function ParentPortal({
 
                         const isActiveCatPendingSync = hasPendingSyncForCycleCat(tc.id, curCad);
 
+                        const renderUnlockedPastDayBanner = () => {
+                          if (!unlockedTargetPkForCycle) return null;
+                          const unlockBucket = resolvePeriodKeyBucket(unlockedTargetPkForCycle) || curCad;
+                          const unlockLabel = formatPeriodKeyMl(unlockedTargetPkForCycle, tc as Partial<TarbiyahCycle>);
+                          if (isEditingUnlockedPastPeriod) {
+                            return (
+                              <div className="p-3.5 rounded-2xl bg-emerald-50 border-2 border-emerald-400 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                                <div className="flex items-center gap-2 min-w-0 font-extrabold text-emerald-950">
+                                  <Unlock className="w-4 h-4 text-emerald-700 shrink-0" />
+                                  <span>തിരുത്തൽ മോഡ്: {unlockLabel}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveTargetPeriodKeyOverride("");
+                                    setIsTarbiyahFocusMode(false);
+                                  }}
+                                  className="min-h-[38px] px-3 rounded-xl bg-white border border-emerald-300 text-emerald-900 font-bold cursor-pointer shrink-0"
+                                >
+                                  മടങ്ങുക
+                                </button>
+                              </div>
+                            );
+                          }
+                          if (!unlockedMatchesCurCad && unlockBucket === curCad) return null;
+                          return (
+                            <div className="p-3.5 rounded-2xl bg-emerald-50/90 border border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <Unlock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-emerald-950">
+                                    കഴിഞ്ഞ പിരീഡ് തിരുത്താൻ തുറന്നിരിക്കുന്നു: {unlockLabel}
+                                  </p>
+                                  <p className="text-[11px] font-medium text-emerald-800/90">
+                                    ഉസ്താദ് നൽകിയ പ്രത്യേക അനുമതി ഉപയോഗിച്ച് ഈ ദിവസത്തെ തർബിയ്യത്ത് തിരുത്തി സമർപ്പിക്കാം.
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openPastPeriodEditForCycle(tc, unlockedTargetPkForCycle)}
+                                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs"
+                              >
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>ഇപ്പോൾ തിരുത്തുക</span>
+                              </button>
+                            </div>
+                          );
+                        };
+
+                        const renderPastHistoryBox = () => {
+                          if (!(pastPeriodHistory.length > 0 && !(hasMultiDayCalendar && curCad === "daily"))) {
+                            return null;
+                          }
+                          return (
+                            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                                  <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                  <span>മുൻ പിരീഡുകൾ (ലോക്കാണ്)</span>
+                                </p>
+                              </div>
+                              <div className="divide-y divide-slate-200/70 text-[11px] tabular-nums">
+                                {pastPeriodHistory.map((entry) => {
+                                  const canEditThisPastRow = Boolean(
+                                    unlockedTargetPkForCycle && unlockedTargetPkForCycle === entry.periodKey
+                                  );
+                                  return (
+                                    <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
+                                      <span className="font-bold text-slate-700">{entry.labelMl}</span>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        {canEditThisPastRow && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openPastPeriodEditForCycle(tc, entry.periodKey)}
+                                            className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <Unlock className="w-3 h-3" />
+                                            <span>തിരുത്തുക</span>
+                                          </button>
+                                        )}
+                                        <span
+                                          className={`font-mono font-bold ${
+                                            entry.status === "skipped" ? "text-amber-700" : "text-slate-800"
+                                          }`}
+                                        >
+                                          {entry.status === "skipped" ? "അവധി / ഒഴിവാക്കി" : `${entry.earnedPoints} pt`}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        };
+
                         return (
                           <div className={hasMultiDayCalendar ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" : ""}>
                             <div
@@ -5489,7 +6104,7 @@ export default function ParentPortal({
                                   </p>
                                 </div>
                                 <span className="text-xs font-mono font-extrabold text-emerald-700 tabular-nums">
-                                  {rec?.parentVerified && isPostSubmitLocked
+                                  {rec?.parentVerified && isPostSubmitLocked && !isEditingUnlockedPastPeriod
                                     ? `${rec.totalParentPoints ?? 0} / ${rec.maxParentPoints || maxParentTarbiyah} pt`
                                     : `${earnedParentTarbiyah} / ${maxParentTarbiyah} pt`}
                                 </span>
@@ -5499,9 +6114,10 @@ export default function ParentPortal({
                                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
                                   രക്ഷിതാക്കൾക്കുള്ള തർബിയ്യത്ത് ചോദ്യങ്ങൾ ലഭ്യമല്ല.
                                 </div>
-                              ) : activeCatEval?.isCategoryLocked && rec ? (
+                              ) : !isEditingUnlockedPastPeriod && activeCatEval?.isCategoryLocked && rec ? (
                                 <div className="space-y-3">
                                   {renderCategorySelector()}
+                                  {renderUnlockedPastDayBanner()}
                                   {isActiveCatPendingSync ? (
                                     <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                       <div className="space-y-1 min-w-0">
@@ -5598,34 +6214,12 @@ export default function ParentPortal({
                                       })}
                                     </div>
                                   )}
-                                  {pastPeriodHistory.length > 0 && !(hasMultiDayCalendar && curCad === "daily") && (
-                                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                                          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                          <span>മുൻ പിരീഡുകൾ (ലോക്കാണ്)</span>
-                                        </p>
-                                      </div>
-                                      <div className="divide-y divide-slate-200/70 text-[11px] tabular-nums">
-                                        {pastPeriodHistory.map((entry) => (
-                                          <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
-                                            <span className="font-bold text-slate-700">{entry.labelMl}</span>
-                                            <span
-                                              className={`font-mono font-bold ${
-                                                entry.status === "skipped" ? "text-amber-700" : "text-slate-800"
-                                              }`}
-                                            >
-                                              {entry.status === "skipped" ? "അവധി / ഒഴിവാക്കി" : `${entry.earnedPoints} pt`}
-                                            </span>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
+                                  {renderPastHistoryBox()}
                                 </div>
-                              ) : isEntryLocked ? (
+                              ) : !isEditingUnlockedPastPeriod && isEntryLocked ? (
                                 <div className="space-y-3">
                                   {renderCategorySelector()}
+                                  {renderUnlockedPastDayBanner()}
                                   <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1.5">
                                     <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
                                       <Lock className="w-4 h-4 text-amber-700 shrink-0" />
@@ -5639,11 +6233,13 @@ export default function ParentPortal({
                                       ഈ വിലയിരുത്തലിലേക്ക് ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല.
                                     </p>
                                   </div>
+                                  {renderPastHistoryBox()}
                                 </div>
                               ) : (
                                 <>
                                   {renderCategorySelector()}
-                                  {urgentCountdown.targetIso && (
+                                  {renderUnlockedPastDayBanner()}
+                                  {!isEditingUnlockedPastPeriod && urgentCountdown.targetIso && (
                                     <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2">
                                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-emerald-950">
                                         <span>
@@ -5668,7 +6264,7 @@ export default function ParentPortal({
                                       />
                                     </div>
                                   )}
-                                  {(unlockSource === "student_override" || unlockSource === "class_override" || activeCatEval?.hasPostSubmitUnlock) && (
+                                  {(unlockSource === "student_override" || unlockSource === "class_override" || activeCatEval?.hasPostSubmitUnlock) && !isEditingUnlockedPastPeriod && (
                                     <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-900">
                                       <Unlock className="w-4 h-4 text-emerald-700 shrink-0" />
                                       <span>
@@ -5681,16 +6277,16 @@ export default function ParentPortal({
                                     </div>
                                   )}
                                   <div className="space-y-4">
-                                    {fixedOpen.length > 0 ? (
+                                    {effectiveFixedOpen.length > 0 ? (
                                       <>
                                         <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-3">
                                           <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                                             <div className="min-w-0">
                                               <p className="text-sm font-extrabold text-emerald-950">
-                                                {fixedOpen.length} ചോദ്യങ്ങൾ രേഖപ്പെടുത്താനുണ്ട്
+                                                {effectiveFixedOpen.length} ചോദ്യങ്ങൾ രേഖപ്പെടുത്താനുണ്ട്
                                               </p>
                                               <p className="text-xs font-semibold text-emerald-800/90 mt-0.5">
-                                                {completedCatQuestions}/{fixedOpen.length} പൂർത്തിയായി · സ്കോർ {Number(catEarnedPts.toFixed(2))}/{Number(catMaxPts.toFixed(2))} pt
+                                                {completedCatQuestions}/{effectiveFixedOpen.length} പൂർത്തിയായി · സ്കോർ {Number(catEarnedPts.toFixed(2))}/{Number(catMaxPts.toFixed(2))} pt
                                               </p>
                                             </div>
                                           </div>
@@ -5704,7 +6300,9 @@ export default function ParentPortal({
                                           >
                                             <HeartHandshake className="w-4 h-4 shrink-0" />
                                             <span>
-                                              {completedCatQuestions > 0
+                                              {isEditingUnlockedPastPeriod
+                                                ? "തിരുത്തൽ ഫോക്കസ് വ്യൂ തുറക്കുക"
+                                                : completedCatQuestions > 0
                                                 ? "തുടർന്ന് രേഖപ്പെടുത്തുക (ഫോക്കസ് വ്യൂ)"
                                                 : "ഇപ്പോൾ രേഖപ്പെടുത്തുക (ഫോക്കസ് വ്യൂ)"}
                                             </span>
@@ -5715,14 +6313,14 @@ export default function ParentPortal({
                                         {isTarbiyahFocusMode && (
                                           <ParentTarbiyahSwipeDeck
                                             variant="focus"
-                                            resetKey={`${activeChild.student.id}::${tc.id || "c"}::${curCad}`}
+                                            resetKey={`${activeChild.student.id}::${tc.id || "c"}::${curCad}::${activeTargetPeriodKeyOverride || "cur"}`}
                                             studentId={activeChild.student.id}
                                             studentName={activeChild.student.name}
                                             cycle={tc as Partial<TarbiyahCycle>}
                                             record={rec}
                                             curCad={curCad}
                                             catLabelMl={catLabelMl}
-                                            fixedOpen={fixedOpen}
+                                            fixedOpen={effectiveFixedOpen}
                                             tarScores={tarScores}
                                             tarBonusChecked={tarBonusChecked}
                                             tarParentName={tarParentName}
@@ -5734,13 +6332,17 @@ export default function ParentPortal({
                                             catEarnedPts={Number(catEarnedPts.toFixed(2))}
                                             catMaxPts={Number(catMaxPts.toFixed(2))}
                                             tarSubmitting={tarSubmitting}
-                                            activeSlotLabelMl={activeSlotForCat?.labelMl}
+                                            activeSlotLabelMl={
+                                              isEditingUnlockedPastPeriod
+                                                ? formatPeriodKeyMl(activeTargetPeriodKeyOverride, tc as Partial<TarbiyahCycle>)
+                                                : activeSlotForCat?.labelMl
+                                            }
                                             sfxMuted={gamifiedSfxMuted}
                                             onToggleMute={toggleGamifiedMute}
                                             hudBumpKey={gamifiedHudBumpKey}
                                             onCloseFocus={() => setIsTarbiyahFocusMode(false)}
                                             focusCountdownNode={
-                                              urgentCountdown.targetIso ? (
+                                              !isEditingUnlockedPastPeriod && urgentCountdown.targetIso ? (
                                                 <LiveCountdownTimer
                                                   refreshNonce={timerRefreshTick}
                                                   target={urgentCountdown.targetIso}
@@ -5781,7 +6383,7 @@ export default function ParentPortal({
                                       </div>
                                     )}
 
-                                    {lockedOrClosed.length > 0 && (
+                                    {!isEditingUnlockedPastPeriod && lockedOrClosed.length > 0 && (
                                       <div className="space-y-2.5">
                                         <div className="flex items-center justify-between gap-2 px-1">
                                           <h4 className="text-xs font-extrabold text-slate-600">
@@ -5795,7 +6397,7 @@ export default function ParentPortal({
                                           {lockedOrClosed.map((item, idx) =>
                                             renderParentQuestionCard(
                                               item,
-                                              fixedOpen.length + idx,
+                                              effectiveFixedOpen.length + idx,
                                               false
                                             )
                                           )}
@@ -5803,35 +6405,7 @@ export default function ParentPortal({
                                       </div>
                                     )}
 
-                                    {pastPeriodHistory.length > 0 && !(hasMultiDayCalendar && curCad === "daily") && (
-                                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                                            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                            <span>മുൻ പിരീഡുകൾ (ലോക്കാണ്)</span>
-                                          </p>
-                                          <span className="text-[11px] font-semibold text-slate-500">
-                                            പഴയ പിരീഡ് തിരുത്താനാവില്ല
-                                          </span>
-                                        </div>
-                                        <div className="divide-y divide-slate-200/70 text-[11px] tabular-nums">
-                                          {pastPeriodHistory.map((entry) => (
-                                            <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
-                                              <span className="font-bold text-slate-700">
-                                                {entry.labelMl}
-                                              </span>
-                                              <span
-                                                className={`font-mono font-bold ${
-                                                  entry.status === "skipped" ? "text-amber-700" : "text-slate-800"
-                                                }`}
-                                              >
-                                                {entry.status === "skipped" ? "അവധി / ഒഴിവാക്കി" : `${entry.earnedPoints} pt`}
-                                              </span>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </div>
-                                    )}
+                                    {renderPastHistoryBox()}
                                   </div>
                                 </>
                               )}
@@ -5856,7 +6430,10 @@ export default function ParentPortal({
                                     Boolean(categoryEvalsByCad.get("daily")?.fixedOpen.length) &&
                                     !categoryEvalsByCad.get("daily")?.isCategoryLocked
                                   }
+                                  unlockedTargetPeriodKey={unlockedTargetPkForCycle || undefined}
+                                  onEditUnlockedDay={(ymd) => openPastPeriodEditForCycle(tc, ymd)}
                                   onJumpToTodayEntry={() => {
+                                    setActiveTargetPeriodKeyOverride("");
                                     setActiveParentCadenceTab("daily");
                                     if (typeof document !== "undefined") {
                                       document

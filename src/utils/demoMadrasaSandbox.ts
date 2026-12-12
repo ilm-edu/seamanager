@@ -2435,7 +2435,8 @@ export function saveDemoParentTarbiyahSubmission(
   parentScores: Record<string, number>,
   cycleId?: string,
   bonusCheckedMap: Record<string, boolean> = {},
-  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence,
+  targetPeriodKey?: string
 ): { success: boolean; error?: string; record?: StudentTarbiyahRecord } {
   const students = readLiveDemoStudents();
   const studentObj = students.find((s) => s.id === studentId);
@@ -2460,6 +2461,15 @@ export function saveDemoParentTarbiyahSubmission(
 
   const prevRec = tarCycle.records?.[cls]?.[studentObj.id];
   const parentQs = (tarCycle.questions || []).filter(isTarbiyahParentQuestion);
+  const cleanTargetPk = typeof targetPeriodKey === "string" ? targetPeriodKey.trim() : "";
+  const studentOv = tarCycle.unlockedParentStudentIds?.[studentObj.id];
+  const hasExplicitPastUnlock = Boolean(
+    cleanTargetPk &&
+      studentOv?.unlockedAt &&
+      studentOv.targetPeriodKey === cleanTargetPk &&
+      (!studentOv.unlockedUntil || Date.now() <= Date.parse(studentOv.unlockedUntil))
+  );
+
   if (cadenceFilter) {
     const catEval = evaluateParentCategorySubmitLock(
       tarCycle,
@@ -2470,16 +2480,16 @@ export function saveDemoParentTarbiyahSubmission(
       Date.now(),
       lockEval.isLocked
     );
-    if (catEval.fixedOpen.length === 0) {
+    if (!hasExplicitPastUnlock && catEval.fixedOpen.length === 0) {
       return { success: false, error: "ഈ വിഭാഗത്തിൽ നിലവിൽ തുറന്ന ചോദ്യങ്ങളില്ല." };
     }
-    if (catEval.isCategoryLocked) {
+    if (!hasExplicitPastUnlock && catEval.isCategoryLocked) {
       return {
         success: false,
         error: "സമർപ്പിച്ച തർബിയ്യത്ത് വിഭാഗം ഇതിനകം ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾക്ക് അൺലോക്ക് ആവശ്യമാണ്.",
       };
     }
-  } else {
+  } else if (!hasExplicitPastUnlock) {
     const presentCads = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) =>
       parentQs.some((q) => getQuestionCadenceBucket(q) === b)
     );
@@ -2517,6 +2527,7 @@ export function saveDemoParentTarbiyahSubmission(
     periodBaseScores: parentScores,
     periodBonusChecked: bonusCheckedMap,
     cadenceFilter,
+    targetPeriodKeyOverride: cleanTargetPk || undefined,
     studentMeta: {
       studentId: studentObj.id,
       studentName: studentObj.name,

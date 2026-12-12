@@ -826,6 +826,7 @@ export function mergeSidePeriodSubmission(params: {
   skippedWeeks?: string[];
   cycle?: Partial<TarbiyahCycle> | null;
   cadenceFilter?: TarbiyahQuestionCadence | TarbiyahCadenceBucketKey;
+  targetPeriodKeyOverride?: string;
 }): StudentTarbiyahRecord {
   const {
     questions,
@@ -836,6 +837,7 @@ export function mergeSidePeriodSubmission(params: {
     studentMeta,
     evaluatorName,
     cadenceFilter,
+    targetPeriodKeyOverride,
   } = params;
 
   const safeNowMs = typeof params.nowMs === "number" && !Number.isNaN(params.nowMs)
@@ -878,7 +880,11 @@ export function mergeSidePeriodSubmission(params: {
       q.bonusConfig?.enabled && periodBonusChecked[q.id] ? Number(q.bonusConfig.points) || 0 : 0;
 
     if (isPeriodicBucket(bucket)) {
-      const pk = resolveActivePeriodKeyForQuestion(params.cycle, q, side, safeNowMs);
+      const cleanOverridePk = typeof targetPeriodKeyOverride === "string" ? targetPeriodKeyOverride.trim() : "";
+      const pk =
+        cleanOverridePk && doesPeriodKeyMatchBucket(bucket, cleanOverridePk)
+          ? cleanOverridePk
+          : resolveActivePeriodKeyForQuestion(params.cycle, q, side, safeNowMs);
       if (hasIncomingScore || periodBonusChecked[q.id] !== undefined) {
         nextSidePeriodLogs[pk] = {
           ...(nextSidePeriodLogs[pk] || {}),
@@ -1973,6 +1979,7 @@ export interface ParentCategoryLockEval {
   isSubmittedForPeriod: boolean;
   isCategoryLocked: boolean;
   hasPostSubmitUnlock: boolean;
+  unlockedTargetPeriodKey?: string;
   allowPreDeadlineEdit: boolean;
   lastSubmittedAt?: string;
 }
@@ -2040,16 +2047,40 @@ export function evaluateParentCategorySubmitLock(
       : fixedOpen.length > 0 && pendingPriority.length === 0;
 
   const studentOv = cycle?.unlockedParentStudentIds?.[studentId] as
-    | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string }
+    | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string; targetPeriodKey?: string }
     | undefined;
   const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
   const ovUntilMs = ovUntil ? parseBoundaryMs(ovUntil, true) : null;
   const isOvActive = Boolean(studentOv?.unlockedAt && (ovUntilMs === null || nowMs <= ovUntilMs));
   const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
+  const rawTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
+  const matchesBucketTargetPk =
+    !rawTargetPk ||
+    (bucket === "term" ? rawTargetPk === "term" : doesPeriodKeyMatchBucket(bucket, rawTargetPk));
+
+  let targetSubMs = maxSubMs;
+  if (rawTargetPk && matchesBucketTargetPk) {
+    if (rawTargetPk === "term") {
+      targetSubMs = rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
+    } else {
+      let latestTargetTs = NaN;
+      const targetPeriodMap = rec?.periodLogs?.parent?.[rawTargetPk] || {};
+      catQuestions.forEach((q) => {
+        const ent = targetPeriodMap[q.id];
+        const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+        if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
+          latestTargetTs = ts;
+        }
+      });
+      targetSubMs = latestTargetTs;
+    }
+  }
+
   const hasPostSubmitUnlock = Boolean(
     isOvActive &&
+      matchesBucketTargetPk &&
       !Number.isNaN(unlockedAtMs) &&
-      (Number.isNaN(maxSubMs) || unlockedAtMs > maxSubMs)
+      (Number.isNaN(targetSubMs) || unlockedAtMs > targetSubMs)
   );
 
   const allowPreDeadlineEdit = Boolean(cycle?.allowParentEditBeforeDeadline) && !isWindowLocked;
@@ -2068,6 +2099,7 @@ export function evaluateParentCategorySubmitLock(
     isSubmittedForPeriod,
     isCategoryLocked,
     hasPostSubmitUnlock,
+    unlockedTargetPeriodKey: hasPostSubmitUnlock && rawTargetPk && matchesBucketTargetPk ? rawTargetPk : undefined,
     allowPreDeadlineEdit,
     lastSubmittedAt,
   };

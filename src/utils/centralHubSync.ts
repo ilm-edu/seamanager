@@ -1729,12 +1729,54 @@ export async function buildSanitizedPortalSnapshot(
     };
   });
 
-  const safePrimaryCycle = snapshot.tarbiyahCycle ? scrubTarbiyahCycleForSnapshot(snapshot.tarbiyahCycle) : undefined;
-  const safeCyclesList = Array.isArray(snapshot.tarbiyahCyclesList) && snapshot.tarbiyahCyclesList.length > 0
-    ? snapshot.tarbiyahCyclesList.slice(-15).map(scrubTarbiyahCycleForSnapshot).filter(Boolean)
-    : safePrimaryCycle
-    ? [safePrimaryCycle]
+  const unifiedSnapPinSource: StudentPinSourceType =
+    snapshot.madrasaProfile?.studentPinSource ||
+    snapshot.examSettings?.studentPinSource ||
+    snapshot.tarbiyahCycle?.parentPinSource ||
+    "dob";
+
+  const normalizedExamSettings = snapshot.examSettings
+    ? { ...snapshot.examSettings, studentPinSource: unifiedSnapPinSource }
     : undefined;
+
+  const normalizeCyclePin = (c: any) =>
+    c && typeof c === "object"
+      ? {
+          ...c,
+          parentPinSource: unifiedSnapPinSource,
+          parentSecurityEnabled: unifiedSnapPinSource !== "open_access",
+        }
+      : c;
+
+  const safePrimaryRaw = snapshot.tarbiyahCycle
+    ? scrubTarbiyahCycleForSnapshot(normalizeCyclePin(snapshot.tarbiyahCycle))
+    : undefined;
+
+  const prioritizedRawCycles = Array.isArray(snapshot.tarbiyahCyclesList) && snapshot.tarbiyahCyclesList.length > 0
+    ? [...snapshot.tarbiyahCyclesList]
+        .sort((a: any, b: any) => {
+          const rank = (c: any) => {
+            let score = 0;
+            if (safePrimaryRaw && c?.id === safePrimaryRaw.id) score += 1000;
+            if (!c?.isArchived && c?.status !== "archived") score += 100;
+            if (c?.status === "active") score += 40;
+            else if (c?.status === "scheduled") score += 20;
+            if (c?.portalVisibility?.parentPortal !== false) score += 10;
+            return score;
+          };
+          const diff = rank(b) - rank(a);
+          if (diff !== 0) return diff;
+          return String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""));
+        })
+        .slice(0, 15)
+        .map((c: any) => scrubTarbiyahCycleForSnapshot(normalizeCyclePin(c)))
+        .filter(Boolean)
+    : safePrimaryRaw
+    ? [safePrimaryRaw]
+    : undefined;
+
+  const safePrimaryCycle = safePrimaryRaw || prioritizedRawCycles?.[0];
+  const safeCyclesList = prioritizedRawCycles;
 
   const safeMeelad = snapshot.meeladData
     ? {
@@ -1765,7 +1807,8 @@ export async function buildSanitizedPortalSnapshot(
     isAlias: false,
     madrasaProfile: {
       ...(snapshot.madrasaProfile || {}),
-      snapshotPinSchemaVersion: 2,
+      studentPinSource: unifiedSnapPinSource,
+      snapshotPinSchemaVersion: 3,
     },
     students: sanitizedStudents,
     usthads: sanitizedUsthads,
@@ -1773,7 +1816,7 @@ export async function buildSanitizedPortalSnapshot(
     classTimetables: snapshot.classTimetables || {},
     examTitle: snapshot.examTitle ? String(snapshot.examTitle).slice(0, 240) : undefined,
     examTerm: snapshot.examTerm ? String(snapshot.examTerm).slice(0, 40) : undefined,
-    examSettings: snapshot.examSettings || undefined,
+    examSettings: normalizedExamSettings,
     resultsClasses: scrubClassesMap(snapshot.resultsClasses),
     classSubmissions: snapshot.classSubmissions || {},
     resultsByTerm: sanitizedResultsByTerm,
@@ -1789,7 +1832,7 @@ export async function buildSanitizedPortalSnapshot(
     updatedAt: new Date().toISOString(),
   });
 
-  // Stay safely under Firestore 1 MiB document size ceiling
+  // Stay safely under Firestore 1 MiB document size ceiling (prioritized active cycles first)
   let serializedLen = JSON.stringify(docObj).length;
   if (serializedLen > 880_000) {
     delete docObj.dailySeatingSummary;
@@ -1800,7 +1843,7 @@ export async function buildSanitizedPortalSnapshot(
     serializedLen = JSON.stringify(docObj).length;
   }
   if (serializedLen > 880_000 && Array.isArray(docObj.tarbiyahCyclesList) && docObj.tarbiyahCyclesList.length > 3) {
-    docObj.tarbiyahCyclesList = docObj.tarbiyahCyclesList.slice(-3);
+    docObj.tarbiyahCyclesList = docObj.tarbiyahCyclesList.slice(0, 3);
   }
 
   return docObj;
@@ -1827,13 +1870,14 @@ export async function publishSanitizedPortalSnapshotToFirestore(
     dailySeatingSummary?: Record<string, Record<number, StudentSeatingSummary>>;
     meeladData?: any;
     feeRules?: FeeRule[];
-  }
-): Promise<void> {
+  },
+  forceWrite: boolean = false
+): Promise<{ ok: boolean; error?: string }> {
   if (!db || !instId || !ownerUid || instId.startsWith("demo_") || instId.startsWith("superadmin_")) {
-    return;
+    return { ok: true };
   }
   if (isFirestoreWritesPaused()) {
-    return;
+    return { ok: false, error: "Firestore write quota temporarily paused" };
   }
   try {
     const cleanPayload = await buildSanitizedPortalSnapshot(instId, ownerUid, snapshot);
@@ -1845,14 +1889,14 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       prevFp = localStorage.getItem(fpKey) || "";
     } catch {}
 
-    if (prevFp !== fpHash) {
+    if (forceWrite || prevFp !== fpHash) {
       await setDoc(doc(db, "portal_snapshots", instId), cleanPayload);
       try {
         localStorage.setItem(fpKey, fpHash);
       } catch {}
     }
 
-    if (isFirestoreWritesPaused()) return;
+    if (isFirestoreWritesPaused()) return { ok: true };
 
     // Also maintain lightweight alias pointers for madrasaRegNo & madrasaName slug
     const aliasCandidates = [
@@ -1869,7 +1913,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       const aliasDocId = `alias__${normKey}`;
       const aliasFpKey = `portal_alias_fp_${aliasDocId}`;
       try {
-        if (localStorage.getItem(aliasFpKey) === instId) continue;
+        if (!forceWrite && localStorage.getItem(aliasFpKey) === instId) continue;
       } catch {}
       const aliasPayload = {
         id: aliasDocId,
@@ -1883,12 +1927,14 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         localStorage.setItem(aliasFpKey, instId);
       } catch {}
     }
-  } catch (err) {
+    return { ok: true };
+  } catch (err: any) {
     if (isFirestoreQuotaError(err)) {
       tripFirestoreQuotaCircuitBreaker(err);
-      return;
+      return { ok: false, error: err?.message || "Firestore quota reached" };
     }
-    console.warn("Portal cold-start snapshot publish deferred:", err);
+    console.warn("Portal cold-start snapshot publish failed:", err);
+    return { ok: false, error: err?.message || "Firestore snapshot publish failed" };
   }
 }
 
@@ -1915,28 +1961,45 @@ export async function pushSadarSnapshotToServer(
     feeRules?: FeeRule[];
     feePayments?: FeePaymentRecord[];
     feeRefunds?: FeeRefundRecord[];
-  }
-): Promise<{ success: boolean; pendingPatches?: UsthadSyncPatch[] }> {
+  },
+  options?: { forceFirestore?: boolean }
+): Promise<{ success: boolean; firestoreOk?: boolean; serverOk?: boolean; firestoreError?: string; pendingPatches?: UsthadSyncPatch[] }> {
   if (!instId) return { success: false };
 
-  // Keep Zero-PII cold-start recovery snapshot in Firestore synchronized when Sadar is signed in
   const signedInUid = auth?.currentUser?.uid;
-  if (signedInUid && !instId.startsWith("demo_") && !instId.startsWith("superadmin_")) {
-    publishSanitizedPortalSnapshotToFirestore(instId, signedInUid, snapshot).catch(() => {});
-  }
+  const shouldSyncFirestore = Boolean(
+    signedInUid && !instId.startsWith("demo_") && !instId.startsWith("superadmin_")
+  );
 
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(snapshot),
-    });
-    if (!res.ok) return { success: false };
-    return await res.json();
-  } catch {
-    return { success: false };
-  }
+  const firestorePromise = shouldSyncFirestore
+    ? publishSanitizedPortalSnapshotToFirestore(instId, signedInUid!, snapshot, Boolean(options?.forceFirestore))
+    : Promise.resolve({ ok: true } as { ok: boolean; error?: string });
+
+  const serverPromise = (async () => {
+    try {
+      const headers = await getFirebaseAuthHeaders(true);
+      const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(snapshot),
+      });
+      if (!res.ok) return { ok: false, data: null as any };
+      const data = await res.json();
+      return { ok: Boolean(data?.success ?? true), data };
+    } catch {
+      return { ok: false, data: null as any };
+    }
+  })();
+
+  const [fsRes, srvRes] = await Promise.all([firestorePromise, serverPromise]);
+  const overallSuccess = srvRes.ok && (fsRes.ok || !shouldSyncFirestore);
+  return {
+    success: overallSuccess,
+    firestoreOk: fsRes.ok,
+    serverOk: srvRes.ok,
+    firestoreError: fsRes.error,
+    pendingPatches: srvRes.data?.pendingPatches,
+  };
 }
 
 export async function pullSadarPendingPatches(instId: string): Promise<UsthadSyncPatch[]> {

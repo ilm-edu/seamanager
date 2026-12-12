@@ -491,6 +491,94 @@ export async function syncTarbiyahStoreToServer(
   }
 }
 
+function sanitizeTarbiyahCycleForPortal(cycle: any): any {
+  if (!cycle || typeof cycle !== "object") return cycle;
+  const safeRecords: Record<string, Record<string, any>> = {};
+  if (cycle.records && typeof cycle.records === "object") {
+    Object.entries(cycle.records).forEach(([cls, clsMap]: [string, any]) => {
+      if (!clsMap || typeof clsMap !== "object") return;
+      const cleanClsMap: Record<string, any> = {};
+      Object.entries(clsMap).forEach(([sid, rec]: [string, any]) => {
+        if (!rec || typeof rec !== "object") return;
+        const {
+          dob: _d,
+          aadhaar: _a,
+          customPin: _cp,
+          accessPin: _ap,
+          parentPhone: _pp,
+          ...safeRec
+        } = rec;
+        cleanClsMap[sid] = safeRec;
+      });
+      if (Object.keys(cleanClsMap).length > 0) {
+        safeRecords[cls] = cleanClsMap;
+      }
+    });
+  }
+  return {
+    id: cycle.id,
+    schemaVersion: cycle.schemaVersion || 2,
+    madrasaId: cycle.madrasaId,
+    madrasaName: cycle.madrasaName,
+    academicYear: cycle.academicYear,
+    cycleNumber: cycle.cycleNumber,
+    sortOrder: cycle.sortOrder,
+    status: cycle.status,
+    title: cycle.title,
+    frequency: cycle.frequency,
+    repeatRule: cycle.repeatRule,
+    startDate: cycle.startDate,
+    endDate: cycle.endDate,
+    teacherStartDate: cycle.teacherStartDate,
+    parentStartDate: cycle.parentStartDate,
+    teacherDeadline: cycle.teacherDeadline,
+    parentDeadline: cycle.parentDeadline,
+    isParentWindowOpen: cycle.isParentWindowOpen,
+    isTeacherWindowOpen: cycle.isTeacherWindowOpen,
+    isPublishedBySadar: cycle.isPublishedBySadar,
+    isArchived: Boolean(cycle.isArchived),
+    allowParentEditBeforeDeadline: Boolean(cycle.allowParentEditBeforeDeadline),
+    portalVisibility: cycle.portalVisibility,
+    cadenceSchedules: cycle.cadenceSchedules,
+    resultPublishConfig: cycle.resultPublishConfig,
+    publishHistory: Array.isArray(cycle.publishHistory) ? cycle.publishHistory : undefined,
+    applicableClasses: cycle.applicableClasses,
+    dailyTimeWindow: cycle.dailyTimeWindow,
+    allowUsthadParentUnlock: Boolean(cycle.allowUsthadParentUnlock),
+    classParentOverrides: cycle.classParentOverrides,
+    unlockedParentStudentIds: cycle.unlockedParentStudentIds,
+    includeExamMarksInBestStudent: cycle.includeExamMarksInBestStudent,
+    teamSpiritEnabled: cycle.teamSpiritEnabled,
+    parentSecurityEnabled: cycle.parentSecurityEnabled,
+    parentPinSource: cycle.parentPinSource,
+    uiStyle: cycle.uiStyle === "gamified" ? "gamified" : "classic",
+    questions: Array.isArray(cycle.questions) ? cycle.questions.slice(0, 100) : [],
+    records: safeRecords,
+    updatedAt: cycle.updatedAt,
+  };
+}
+
+function prioritizeTarbiyahCyclesForPortal(cycles: TarbiyahCycle[], activeCycleId: string | null): any[] {
+  const rankCycle = (c: TarbiyahCycle): number => {
+    let score = 0;
+    if (c.id === activeCycleId) score += 1000;
+    if (!c.isArchived && c.status !== "archived") score += 100;
+    if (c.status === "active") score += 40;
+    else if (c.status === "scheduled") score += 20;
+    else if (c.status === "draft") score += 5;
+    if (c.portalVisibility?.mode !== "hidden") score += 10;
+    return score;
+  };
+  return [...cycles]
+    .sort((a, b) => {
+      const diff = rankCycle(b) - rankCycle(a);
+      if (diff !== 0) return diff;
+      return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    })
+    .slice(0, 15)
+    .map(sanitizeTarbiyahCycleForPortal);
+}
+
 export async function persistTarbiyahV2Store(params: {
   madrasaId: string;
   store: TarbiyahV2Store;
@@ -521,40 +609,39 @@ export async function persistTarbiyahV2Store(params: {
     if (!isFirestoreWritesPaused()) {
       try {
         const activeCycle =
-          saved.cycles.find((c) => c.id === saved.activeCycleId) || saved.cycles[0] || null;
+          saved.cycles.find((c) => c.id === saved.activeCycleId) ||
+          saved.cycles.find((c) => !c.isArchived && c.status !== "archived") ||
+          saved.cycles[0] ||
+          null;
+        const safePrimary = activeCycle ? sanitizeTarbiyahCycleForPortal(activeCycle) : null;
+        const safeList = prioritizeTarbiyahCyclesForPortal(saved.cycles, saved.activeCycleId);
         const tarSnapDigest = computeFastDigest(
-          JSON.stringify({ tarbiyahCycle: activeCycle || null, tarbiyahCyclesList: saved.cycles })
+          JSON.stringify({ tarbiyahCycle: safePrimary, tarbiyahCyclesList: safeList })
         );
         const tarSnapFpKey = `portal_tarbiyah_fp_${uid}`;
         let prevTarFp = "";
         try { prevTarFp = localStorage.getItem(tarSnapFpKey) || ""; } catch {}
-        if (prevTarFp !== tarSnapDigest) {
+        if (prevTarFp !== tarSnapDigest || params.deletedCycleId) {
           const snapRef = doc(db, "portal_snapshots", uid);
-          const snap = await getDoc(snapRef);
-          if (snap.exists()) {
-            await setDoc(
-              snapRef,
-              stripUndefinedDeep({
-                id: uid,
-                ownerUid: uid,
-                targetInstId: uid,
-                tarbiyahCycle: activeCycle || null,
-                tarbiyahCyclesList: saved.cycles,
-                updatedAt: new Date().toISOString(),
-              }),
-              { merge: true }
-            );
-            try { localStorage.setItem(tarSnapFpKey, tarSnapDigest); } catch {}
-          }
+          await setDoc(
+            snapRef,
+            stripUndefinedDeep({
+              id: uid,
+              ownerUid: uid,
+              targetInstId: uid,
+              tarbiyahCycle: safePrimary,
+              tarbiyahCyclesList: safeList,
+              updatedAt: new Date().toISOString(),
+            }),
+            { merge: true }
+          );
+          try { localStorage.setItem(tarSnapFpKey, tarSnapDigest); } catch {}
         }
       } catch (snapErr: any) {
         if (isFirestoreQuotaError(snapErr)) {
           tripFirestoreQuotaCircuitBreaker(snapErr);
         } else {
-          const msg = String(snapErr?.message || "");
-          if (msg.includes("Missing or insufficient permissions") || snapErr?.code === "permission-denied") {
-            console.warn("Portal snapshot Tarbiyah mirror notice:", msg);
-          }
+          cloudError = cloudError || formatTarbiyahPersistenceErrorMl(snapErr);
         }
       }
     }

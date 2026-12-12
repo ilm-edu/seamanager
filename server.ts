@@ -153,10 +153,12 @@ async function fetchExamMasterDocFromFirestore(docId: string): Promise<Record<st
 
 const coldRecoveryInflight = new Map<string, Promise<{ storeKey: string | null; rec: any | null }>>();
 const coldRecoveryMissUntil = new Map<string, number>();
+const lastFirestoreFreshnessCheckAt = new Map<string, number>();
+const FIRESTORE_FRESHNESS_TTL_MS = 15_000;
 
 async function hydrateUsthadStoreFromFirestoreSnapshot(
   instKey: string,
-  options?: { forceIfEmpty?: boolean }
+  options?: { forceIfEmpty?: boolean; checkFreshness?: boolean }
 ): Promise<{ storeKey: string | null; rec: any | null }> {
   const target = decodeURIComponent(String(instKey || "")).trim();
   if (!target || target === "demo_madrasa" || target.startsWith("demo_")) {
@@ -164,34 +166,52 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
   }
 
   const store = loadUsthadPortalStore();
-  if (store[target] && (!options?.forceIfEmpty || (Array.isArray(store[target].students) && store[target].students.length > 0))) {
-    return { storeKey: target, rec: store[target] };
-  }
-  const lowTarget = target.toLowerCase();
-  for (const [k, r] of Object.entries(store)) {
-    if (!r || typeof r !== "object") continue;
-    const prof = (r as any).madrasaProfile || {};
-    const reg = String(prof.madrasaRegNo || "").trim().toLowerCase();
-    const mName = String(prof.madrasaName || "").trim().toLowerCase();
-    const mSlug = mName.replace(/\s+/g, "_");
-    if ((reg && reg === lowTarget) || (mName && (mName === lowTarget || mSlug === lowTarget))) {
-      if (!options?.forceIfEmpty || (Array.isArray((r as any).students) && (r as any).students.length > 0)) {
-        return { storeKey: k, rec: r };
+  let matchedKey: string | null = store[target] ? target : null;
+  let matchedRec: any | null = store[target] || null;
+  if (!matchedRec) {
+    const lowTarget = target.toLowerCase();
+    for (const [k, r] of Object.entries(store)) {
+      if (!r || typeof r !== "object") continue;
+      const prof = (r as any).madrasaProfile || {};
+      const reg = String(prof.madrasaRegNo || "").trim().toLowerCase();
+      const mName = String(prof.madrasaName || "").trim().toLowerCase();
+      const mSlug = mName.replace(/\s+/g, "_");
+      if ((reg && reg === lowTarget) || (mName && (mName === lowTarget || mSlug === lowTarget))) {
+        matchedKey = k;
+        matchedRec = r;
+        break;
       }
     }
   }
 
+  const hasStudentsLocally = Boolean(matchedRec && Array.isArray(matchedRec.students) && matchedRec.students.length > 0);
+  if (matchedRec && (!options?.forceIfEmpty || hasStudentsLocally)) {
+    if (!options?.checkFreshness) {
+      return { storeKey: matchedKey, rec: matchedRec };
+    }
+    const checkCacheKey = matchedKey || target;
+    const lastChecked = lastFirestoreFreshnessCheckAt.get(checkCacheKey) || 0;
+    if (Date.now() - lastChecked < FIRESTORE_FRESHNESS_TTL_MS) {
+      return { storeKey: matchedKey, rec: matchedRec };
+    }
+    lastFirestoreFreshnessCheckAt.set(checkCacheKey, Date.now());
+  }
+
   const missExp = coldRecoveryMissUntil.get(target);
-  if (missExp && missExp > Date.now() && !options?.forceIfEmpty) {
+  if (!matchedRec && missExp && missExp > Date.now() && !options?.forceIfEmpty) {
     return { storeKey: null, rec: null };
   }
 
-  const inflight = coldRecoveryInflight.get(target);
+  const inflightKey = `${target}::${options?.checkFreshness ? "fresh" : "cold"}`;
+  const inflight = coldRecoveryInflight.get(inflightKey);
   if (inflight) return inflight;
 
   const workPromise = (async (): Promise<{ storeKey: string | null; rec: any | null }> => {
     try {
       let snap = await fetchPortalSnapshotDocFromFirestore(target);
+      if (!snap && matchedKey && matchedKey !== target) {
+        snap = await fetchPortalSnapshotDocFromFirestore(matchedKey);
+      }
       if (!snap) {
         const aliasSlug = sanitizeServerAliasKey(target);
         if (aliasSlug) {
@@ -204,15 +224,37 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
         snap = await fetchPortalSnapshotDocFromFirestore(snap.targetInstId);
       }
 
-      let resolvedCanonicalId = snap?.targetInstId ? String(snap.targetInstId || snap.id || target).trim() : target;
+      let resolvedCanonicalId = snap?.targetInstId
+        ? String(snap.targetInstId || snap.id || matchedKey || target).trim()
+        : (matchedKey || target);
       let examMasterDoc: Record<string, any> | null = null;
       if (!snap || !Array.isArray(snap.students) || snap.students.length === 0) {
         examMasterDoc = await fetchExamMasterDocFromFirestore(resolvedCanonicalId);
       }
 
       if (!snap && !examMasterDoc) {
+        if (matchedRec && matchedKey) {
+          return { storeKey: matchedKey, rec: matchedRec };
+        }
         coldRecoveryMissUntil.set(target, Date.now() + 20_000);
         return { storeKey: null, rec: null };
+      }
+
+      const canonicalInstId = String(snap?.targetInstId || snap?.id || resolvedCanonicalId).trim();
+      const liveStore = loadUsthadPortalStore();
+      const existing = liveStore[canonicalInstId] || matchedRec || { pendingPatches: [], pinSecurityByUsthad: {} };
+      const remoteUpdatedMs = snap?.updatedAt ? Date.parse(String(snap.updatedAt)) : 0;
+      const localUpdatedMs = existing?.updatedAt ? Date.parse(String(existing.updatedAt)) : 0;
+
+      // If local store is already populated and Firestore is not strictly newer, keep local record
+      if (
+        liveStore[canonicalInstId] &&
+        Array.isArray(existing.students) &&
+        existing.students.length > 0 &&
+        (!Number.isFinite(remoteUpdatedMs) || remoteUpdatedMs <= localUpdatedMs)
+      ) {
+        lastFirestoreFreshnessCheckAt.set(canonicalInstId, Date.now());
+        return { storeKey: canonicalInstId, rec: existing };
       }
 
       const mergedSource: Record<string, any> = {
@@ -248,9 +290,6 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
         classTimetables: snap?.classTimetables || examMasterDoc?.examTimetable || examMasterDoc?.classTimetables || {},
       };
 
-      const canonicalInstId = String(mergedSource.targetInstId || mergedSource.id || resolvedCanonicalId).trim();
-      const liveStore = loadUsthadPortalStore();
-      const existing = liveStore[canonicalInstId] || { pendingPatches: [], pinSecurityByUsthad: {} };
       const existingStudents: any[] = Array.isArray(existing.students) ? existing.students : [];
       const sourceStudents: any[] = Array.isArray(mergedSource.students) ? mergedSource.students : [];
       const mergedStudentMap = new Map<string, any>();
@@ -258,13 +297,71 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
         if (s?.id) mergedStudentMap.set(s.id, s);
       });
       existingStudents.forEach((s: any) => {
-        if (s?.id) mergedStudentMap.set(s.id, { ...(mergedStudentMap.get(s.id) || {}), ...s });
+        if (!s?.id) return;
+        const srcStu = mergedStudentMap.get(s.id);
+        if (!srcStu) {
+          if (remoteUpdatedMs <= localUpdatedMs) mergedStudentMap.set(s.id, s);
+          return;
+        }
+        // Keep newer pinResetRequest / customPin overrides from local container if unapplied
+        const exReqTs = s.pinResetRequest
+          ? Math.max(Date.parse(s.pinResetRequest.reviewedAt || 0) || 0, Date.parse(s.pinResetRequest.requestedAt || 0) || 0)
+          : 0;
+        const srcReqTs = srcStu.pinResetRequest
+          ? Math.max(Date.parse(srcStu.pinResetRequest.reviewedAt || 0) || 0, Date.parse(srcStu.pinResetRequest.requestedAt || 0) || 0)
+          : 0;
+        mergedStudentMap.set(s.id, {
+          ...s,
+          ...srcStu,
+          ...(exReqTs > srcReqTs
+            ? {
+                pinResetRequest: s.pinResetRequest,
+                ...(s.pinResetRequest?.status === "approved" && s.customPin
+                  ? { customPin: s.customPin, accessPin: s.accessPin || s.customPin, hasCustomPin: true }
+                  : {}),
+              }
+            : {}),
+        });
       });
+
+      const deletedSet = new Set<string>(
+        (Array.isArray(mergedSource.deletedStudentIds) ? mergedSource.deletedStudentIds : (existing.deletedStudentIds || []))
+          .map((d: any) => (typeof d === "string" ? d : d?.studentId))
+          .filter(Boolean)
+      );
+      const mergedCyclesMap = new Map<string, any>();
+      const existingCycleArr = Array.isArray(existing.tarbiyahCyclesList) && existing.tarbiyahCyclesList.length > 0
+        ? existing.tarbiyahCyclesList
+        : existing.tarbiyahCycle
+        ? [existing.tarbiyahCycle]
+        : [];
+      const remoteCycleArr = Array.isArray(mergedSource.tarbiyahCyclesList) && mergedSource.tarbiyahCyclesList.length > 0
+        ? mergedSource.tarbiyahCyclesList
+        : mergedSource.tarbiyahCycle
+        ? [mergedSource.tarbiyahCycle]
+        : [];
+      const existingById = new Map<string, any>();
+      existingCycleArr.forEach((c: any) => { if (c?.id) existingById.set(c.id, c); });
+      remoteCycleArr.forEach((rc: any) => {
+        if (!rc?.id) return;
+        mergedCyclesMap.set(rc.id, mergeTarbiyahCyclesSafely(existingById.get(rc.id) || null, rc, deletedSet));
+      });
+      const mergedTarbiyahCycle = mergedSource.tarbiyahCycle
+        ? mergeTarbiyahCyclesSafely(
+            (mergedSource.tarbiyahCycle.id && existingById.get(mergedSource.tarbiyahCycle.id)) || existing.tarbiyahCycle,
+            mergedSource.tarbiyahCycle,
+            deletedSet
+          )
+        : (existing.tarbiyahCycle || null);
 
       const nextRec = {
         ...existing,
         instId: canonicalInstId,
         hydratedFromColdSnapshot: true,
+        snapshotPinSchemaVersion:
+          mergedSource.snapshotPinSchemaVersion ??
+          mergedSource.madrasaProfile?.snapshotPinSchemaVersion ??
+          existing.snapshotPinSchemaVersion,
         madrasaProfile: mergedSource.madrasaProfile || existing.madrasaProfile || {},
         usthads: Array.isArray(mergedSource.usthads) && mergedSource.usthads.length > 0 ? mergedSource.usthads : (existing.usthads || []),
         students: Array.from(mergedStudentMap.values()),
@@ -276,9 +373,9 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
         resultsClasses: mergedSource.resultsClasses || existing.resultsClasses || {},
         classSubmissions: mergedSource.classSubmissions || existing.classSubmissions || {},
         resultsByTerm: mergedSource.resultsByTerm || existing.resultsByTerm || {},
-        tarbiyahCycle: mergedSource.tarbiyahCycle || existing.tarbiyahCycle || null,
-        tarbiyahCyclesList: Array.isArray(mergedSource.tarbiyahCyclesList) && mergedSource.tarbiyahCyclesList.length > 0
-          ? mergedSource.tarbiyahCyclesList
+        tarbiyahCycle: mergedTarbiyahCycle,
+        tarbiyahCyclesList: mergedCyclesMap.size > 0
+          ? Array.from(mergedCyclesMap.values())
           : (existing.tarbiyahCyclesList || []),
         seatingSummary: mergedSource.seatingSummary || existing.seatingSummary || {},
         dailySeatingSummary: mergedSource.dailySeatingSummary || existing.dailySeatingSummary || {},
@@ -288,16 +385,20 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
       };
       liveStore[canonicalInstId] = nextRec;
       saveUsthadPortalStore(liveStore);
+      lastFirestoreFreshnessCheckAt.set(canonicalInstId, Date.now());
       coldRecoveryMissUntil.delete(target);
       return { storeKey: canonicalInstId, rec: nextRec };
     } catch {
+      if (matchedRec && matchedKey) {
+        return { storeKey: matchedKey, rec: matchedRec };
+      }
       return { storeKey: null, rec: null };
     } finally {
-      coldRecoveryInflight.delete(target);
+      coldRecoveryInflight.delete(inflightKey);
     }
   })();
 
-  coldRecoveryInflight.set(target, workPromise);
+  coldRecoveryInflight.set(inflightKey, workPromise);
   return workPromise;
 }
 
@@ -1957,9 +2058,22 @@ function mergeTarbiyahCyclesSafely(
       ? incomingCycle.publishHistory
       : (existingCycle.publishHistory || incomingCycle.publishHistory);
 
+  const mergedUnlockedStudents: Record<string, any> = {
+    ...(existingCycle.unlockedParentStudentIds || {}),
+  };
+  Object.entries(incomingCycle.unlockedParentStudentIds || {}).forEach(([sid, ov]: [string, any]) => {
+    const prevOv = mergedUnlockedStudents[sid];
+    const inTs = ov?.unlockedAt ? Date.parse(String(ov.unlockedAt)) : 0;
+    const prevTs = prevOv?.unlockedAt ? Date.parse(String(prevOv.unlockedAt)) : 0;
+    if (!prevOv || inTs >= prevTs) {
+      mergedUnlockedStudents[sid] = ov;
+    }
+  });
+
   return {
     ...incomingCycle,
     ...(Array.isArray(mergedHistory) ? { publishHistory: mergedHistory } : {}),
+    ...(Object.keys(mergedUnlockedStudents).length > 0 ? { unlockedParentStudentIds: mergedUnlockedStudents } : {}),
     records: mergedRecords,
   };
 }
@@ -3671,15 +3785,9 @@ app.post("/api/usthad-portal/:instId/publish-snapshot", async (req, res) => {
 app.get("/api/usthad-portal/:instId/public-meta", async (req, res) => {
   try {
     const { instId } = req.params;
+    const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId, { checkFreshness: true });
     let store = loadUsthadPortalStore();
-    let rec = store[instId];
-    if (!rec) {
-      const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId);
-      if (hydrated.rec) {
-        rec = hydrated.rec;
-        store = loadUsthadPortalStore();
-      }
-    }
+    let rec = hydrated.rec || store[instId];
     if (!rec) {
       res.json({ success: true, exists: false, usthadList: [] });
       return;
@@ -3722,15 +3830,9 @@ app.post("/api/usthad-portal/:instId/login", async (req, res) => {
   try {
     const { instId } = req.params;
     const { usthadId, pin } = req.body || {};
+    const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId, { checkFreshness: true });
     let store = loadUsthadPortalStore();
-    let rec = store[instId];
-    if (!rec) {
-      const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId);
-      if (hydrated.rec) {
-        rec = hydrated.rec;
-        store = loadUsthadPortalStore();
-      }
-    }
+    let rec = hydrated.rec || store[instId];
     if (!rec) {
       res.status(404).json({ success: false, error: "ഈ മദ്റസയുടെ ഡാറ്റ ക്ലൗഡിൽ ലഭ്യമല്ല. സദർ ഉസ്താദിനോട് ഹബ് സിങ്ക് ചെയ്യാൻ പറയുക." });
       return;
@@ -3916,15 +4018,9 @@ app.get("/api/usthad-portal/:instId/state", async (req, res) => {
     const { instId } = req.params;
     const usthadId = (req.headers["x-usthad-id"] as string) || (req.query.usthadId as string);
     const pin = (req.headers["x-usthad-pin"] as string) || (req.query.pin as string);
+    const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId, { checkFreshness: true });
     let store = loadUsthadPortalStore();
-    let rec = store[instId];
-    if (!rec) {
-      const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId);
-      if (hydrated.rec) {
-        rec = hydrated.rec;
-        store = loadUsthadPortalStore();
-      }
-    }
+    let rec = hydrated.rec || store[instId];
     if (!rec) {
       res.status(404).json({ success: false, error: "Institution not synced" });
       return;
@@ -3949,15 +4045,9 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
   try {
     const { instId } = req.params;
     const { usthadId, pin, kind, classKey, payload } = req.body || {};
+    const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId, { checkFreshness: true });
     let store = loadUsthadPortalStore();
-    let rec = store[instId];
-    if (!rec) {
-      const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instId);
-      if (hydrated.rec) {
-        rec = hydrated.rec;
-        store = loadUsthadPortalStore();
-      }
-    }
+    let rec = hydrated.rec || store[instId];
     if (!rec) {
       res.status(404).json({ success: false, error: "ഈ മദ്റസയുടെ ഡാറ്റ ക്ലൗഡിൽ ലഭ്യമല്ല. സദർ ഉസ്താദിനോട് ഹബ് സിങ്ക് ചെയ്യാൻ പറയുക." });
       return;
@@ -4858,6 +4948,10 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
           return;
         }
         targetCycleObj.unlockedParentStudentIds = targetCycleObj.unlockedParentStudentIds || {};
+        const cleanTargetPeriodKey =
+          typeof payload?.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
+            ? payload.targetPeriodKey.trim().slice(0, 32)
+            : undefined;
         if (isRevoke) {
           delete targetCycleObj.unlockedParentStudentIds[sid];
         } else {
@@ -4867,6 +4961,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
             unlockedById: matched.id,
             unlockedByName: matched.name,
             reason: payload?.reason ? String(payload.reason).trim() : undefined,
+            ...(cleanTargetPeriodKey ? { targetPeriodKey: cleanTargetPeriodKey } : {}),
           };
         }
       } else {
@@ -4897,6 +4992,10 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         targetCycleObj.id === rec.tarbiyahCycle?.id
       );
 
+      const cleanPayloadTargetPk =
+        typeof payload?.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
+          ? payload.targetPeriodKey.trim().slice(0, 32)
+          : undefined;
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
@@ -4917,6 +5016,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
           unlockedById: matched.id,
           unlockedByName: matched.name,
           reason: payload?.reason,
+          ...(cleanPayloadTargetPk ? { targetPeriodKey: cleanPayloadTargetPk } : {}),
         },
         createdAt: nowIso,
         appliedBySadar: false,
@@ -5014,6 +5114,102 @@ const parentPortalSessions = new Map<
   string,
   { instKey: string; verifiedStudentIds: string[]; expiresAt: number }
 >();
+
+function getServerParentTokenSecret(): string {
+  const explicit = String(process.env.PARENT_SESSION_SECRET || "").trim();
+  if (explicit) return explicit;
+  const cfg = getFirebaseAppletConfig();
+  return serverSha256Hex(`madrasa_parent_sess_v3:${cfg.projectId || "default"}:${cfg.apiKey || "local"}`);
+}
+
+function createParentSessionToken(
+  instKey: string,
+  verifiedStudentIds: string[],
+  ttlMs: number = 7 * 24 * 60 * 60 * 1000
+): string {
+  const payload = {
+    ik: decodeURIComponent(String(instKey || "")).trim(),
+    sids: Array.from(new Set(verifiedStudentIds.map((s) => String(s || "").trim()).filter(Boolean))),
+    exp: Date.now() + ttlMs,
+  };
+  const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getServerParentTokenSecret())
+    .update(b64)
+    .digest("base64url");
+  return `pst1.${b64}.${sig}`;
+}
+
+function verifyParentSessionToken(
+  token: string | undefined | null,
+  instKey?: string
+): { instKey: string; verifiedStudentIds: string[]; expiresAt: number } | null {
+  const raw = String(token || "").trim();
+  if (!raw) return null;
+  if (raw.startsWith("pst1.")) {
+    const parts = raw.split(".");
+    if (parts.length !== 3) return null;
+    const [, b64, sig] = parts;
+    const expectedSig = crypto
+      .createHmac("sha256", getServerParentTokenSecret())
+      .update(b64)
+      .digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sids)) return null;
+      if (Number(parsed.exp) < Date.now()) return null;
+      if (
+        instKey &&
+        decodeURIComponent(String(parsed.ik || "")).trim().toLowerCase() !==
+          decodeURIComponent(String(instKey)).trim().toLowerCase()
+      ) {
+        return null;
+      }
+      return {
+        instKey: String(parsed.ik || instKey || ""),
+        verifiedStudentIds: parsed.sids.map((s: any) => String(s)).filter(Boolean),
+        expiresAt: Number(parsed.exp),
+      };
+    } catch {
+      return null;
+    }
+  }
+  const mem = parentPortalSessions.get(raw);
+  if (!mem || mem.expiresAt < Date.now()) return null;
+  if (
+    instKey &&
+    decodeURIComponent(mem.instKey).trim().toLowerCase() !==
+      decodeURIComponent(String(instKey)).trim().toLowerCase()
+  ) {
+    return null;
+  }
+  return mem;
+}
+
+function resolveServerEffectivePinSource(rec: any): string {
+  if (!rec || typeof rec !== "object") return "dob";
+  const ver = Number(rec.snapshotPinSchemaVersion ?? rec.madrasaProfile?.snapshotPinSchemaVersion ?? 0);
+  const profPin = rec.madrasaProfile?.studentPinSource;
+  const examPin = rec.examSettings?.studentPinSource;
+  const cyclePin = rec.tarbiyahCycle?.parentPinSource;
+  const activeListPin = Array.isArray(rec.tarbiyahCyclesList)
+    ? rec.tarbiyahCyclesList.find((c: any) => c && !c.isArchived && c.parentPinSource)?.parentPinSource
+    : undefined;
+
+  if (ver >= 3 && (profPin || examPin)) {
+    return String(profPin || examPin);
+  }
+  if (profPin && profPin !== "dob") return String(profPin);
+  if (examPin && examPin !== "dob") return String(examPin);
+  if (cyclePin && cyclePin !== "dob") return String(cyclePin);
+  if (activeListPin && activeListPin !== "dob") return String(activeListPin);
+  return String(profPin || examPin || cyclePin || activeListPin || "dob");
+}
 
 function getClientAttemptKey(req: express.Request, instKey: string, studentId?: string): string {
   const ip =
@@ -5348,6 +5544,10 @@ function resolveParentInstRecord(instKey: string): { storeKey: string | null; re
 }
 
 async function resolveParentInstRecordAsync(instKey: string): Promise<{ storeKey: string | null; rec: any | null }> {
+  const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instKey, { forceIfEmpty: true, checkFreshness: true });
+  if (hydrated.rec && Array.isArray(hydrated.rec.students) && hydrated.rec.students.length > 0) {
+    return hydrated;
+  }
   const localMatch = resolveParentInstRecord(instKey);
   if (
     localMatch.rec &&
@@ -5357,11 +5557,6 @@ async function resolveParentInstRecordAsync(instKey: string): Promise<{ storeKey
   ) {
     return localMatch;
   }
-  const hydrated = await hydrateUsthadStoreFromFirestoreSnapshot(instKey, { forceIfEmpty: true });
-  if (hydrated.rec && Array.isArray(hydrated.rec.students) && hydrated.rec.students.length > 0) {
-    return hydrated;
-  }
-  if (localMatch.rec) return localMatch;
   if (hydrated.rec) return hydrated;
   return localMatch;
 }
@@ -5992,10 +6187,30 @@ function evaluateServerParentCategoryLock(
     studentOv?.unlockedAt && (!ovUntil || !isServerDeadlineExpired(ovUntil, nowMsServer))
   );
   const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
+  const rawTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
+  const unlockedTargetMatchesCadence = rawTargetPk
+    ? (cadence === "term" ? rawTargetPk === "term" : doesServerPeriodKeyMatchBucket(cadence, rawTargetPk))
+    : true;
+
+  let targetSubMs = maxSubMs;
+  if (rawTargetPk && unlockedTargetMatchesCadence && cadence !== "term") {
+    let tMax = NaN;
+    catQs.forEach((q) => {
+      const entry = rec?.periodLogs?.parent?.[rawTargetPk]?.[q.id];
+      const tsStr = entry?.updatedAt;
+      const ts = tsStr ? Date.parse(tsStr) : NaN;
+      if (!Number.isNaN(ts) && (Number.isNaN(tMax) || ts > tMax)) {
+        tMax = ts;
+      }
+    });
+    targetSubMs = tMax;
+  }
+
   const hasPostSubmitUnlock = Boolean(
     isOvActive &&
+      unlockedTargetMatchesCadence &&
       !Number.isNaN(unlockedAtMs) &&
-      (Number.isNaN(maxSubMs) || unlockedAtMs > maxSubMs)
+      (Number.isNaN(targetSubMs) || unlockedAtMs > targetSubMs)
   );
   const allowPreDeadlineEdit = Boolean(tc?.allowParentEditBeforeDeadline) && !isWindowLocked;
   const isCategoryLocked = Boolean(isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit);
@@ -6007,6 +6222,7 @@ function evaluateServerParentCategoryLock(
     isSubmittedForPeriod,
     isCategoryLocked,
     hasPostSubmitUnlock,
+    unlockedTargetPeriodKey: hasPostSubmitUnlock && rawTargetPk ? rawTargetPk : undefined,
     allowPreDeadlineEdit,
     lastSubmittedAt,
   };
@@ -6204,10 +6420,14 @@ function buildScopedStudentPayload(rec: any, student: any) {
           isSubmittedForPeriod: ev.isSubmittedForPeriod,
           isCategoryLocked: ev.isCategoryLocked,
           hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+          ...(ev.unlockedTargetPeriodKey ? { unlockedTargetPeriodKey: ev.unlockedTargetPeriodKey } : {}),
           lastSubmittedAt: ev.lastSubmittedAt,
         };
       });
       const anyCatUnlock = cadencesPresent.some((cad) => categoryLocks[cad].hasPostSubmitUnlock);
+      const firstCatUnlockTargetPk = cadencesPresent
+        .map((cad) => categoryLocks[cad].unlockedTargetPeriodKey)
+        .find(Boolean);
       const allCatsLocked =
         cadencesPresent.length > 0
           ? cadencesPresent.every((cad) => categoryLocks[cad].isCategoryLocked)
@@ -6229,6 +6449,17 @@ function buildScopedStudentPayload(rec: any, student: any) {
               ...(cp.periodTotals?.[sid] ? { periodTotals: { [sid]: cp.periodTotals[sid] } } : {}),
             }))
         : [];
+
+      const activeStudentUnlockObj =
+        studentOv?.unlockedAt && (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil))
+          ? {
+              unlockedAt: studentOv.unlockedAt,
+              unlockedUntil: studentOv.unlockedUntil,
+              unlockedByName: studentOv.unlockedByName,
+              reason: studentOv.reason,
+              targetPeriodKey: studentOv.targetPeriodKey || firstCatUnlockTargetPk,
+            }
+          : undefined;
 
       return {
         id: tc.id,
@@ -6254,6 +6485,7 @@ function buildScopedStudentPayload(rec: any, student: any) {
         publishHistory: scopedHistory,
         hasPeriodicQuestions: hasPeriodicParentQs,
         hasPostSubmitUnlock: anyCatUnlock || hasPostSubmitUnlock,
+        ...(activeStudentUnlockObj ? { studentUnlockInfo: activeStudentUnlockObj } : {}),
         categoryLocks,
         isPostSubmitLocked: allCatsLocked,
         parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
@@ -6435,10 +6667,7 @@ app.get("/api/parent-portal/:instKey/directory", async (req, res) => {
       return;
     }
 
-    const pinSource =
-      rec.examSettings?.studentPinSource ||
-      rec.tarbiyahCycle?.parentPinSource ||
-      "dob";
+    const pinSource = resolveServerEffectivePinSource(rec);
     const siblingSecurityMode =
       rec.madrasaProfile?.siblingSecurityMode ||
       rec.examSettings?.siblingSecurityMode ||
@@ -6571,10 +6800,7 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
       return;
     }
 
-    const pinSource =
-      rec.examSettings?.studentPinSource ||
-      rec.tarbiyahCycle?.parentPinSource ||
-      "dob";
+    const pinSource = resolveServerEffectivePinSource(rec);
     const isOk = serverVerifyStrictPin(student, enteredPin, pinSource, rec.instId, {
       isLegacySnapshot:
         Number(rec.snapshotPinSchemaVersion ?? rec.madrasaProfile?.snapshotPinSchemaVersion ?? 0) < 2,
@@ -6592,12 +6818,12 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
     }
 
     clearParentAuthFailure(attemptKey);
-    const token = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
     const sid = student.id || student.studentId;
+    const token = createParentSessionToken(instKey, [sid]);
     parentPortalSessions.set(token, {
       instKey,
       verifiedStudentIds: [sid],
-      expiresAt: Date.now() + 12 * 60 * 60 * 1000,
+      expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
     });
 
     const siblingSecurityMode =
@@ -6635,8 +6861,8 @@ app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
   try {
     const { instKey } = req.params;
     const { sessionToken } = req.body || {};
-    const sess = sessionToken ? parentPortalSessions.get(sessionToken) : null;
-    if (!sess || sess.expiresAt < Date.now() || sess.instKey !== instKey) {
+    const sess = verifyParentSessionToken(sessionToken, instKey);
+    if (!sess) {
       res.status(401).json({ success: false, error: "സെഷൻ കാലാവധി കഴിഞ്ഞു. വീണ്ടും ലോഗിൻ ചെയ്യുക." });
       return;
     }
@@ -6659,9 +6885,12 @@ app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
       rec.madrasaProfile?.siblingSecurityMode ||
       rec.examSettings?.siblingSecurityMode ||
       "strict_family_phone";
+    const renewedToken = createParentSessionToken(instKey, sess.verifiedStudentIds);
 
     res.json({
       success: true,
+      sessionToken: renewedToken,
+      appliedPatchIds: Array.isArray(rec.appliedClientPatchIds) ? rec.appliedClientPatchIds.slice(-150) : [],
       siblingSecurityMode,
       madrasa: {
         madrasaName: rec.madrasaProfile?.madrasaName || "മദ്റസ",
@@ -6700,8 +6929,8 @@ app.post("/api/parent-portal/:instKey/link-sibling", async (req, res) => {
       extraPhoneLast4,
     } = req.body || {};
 
-    const session = parentPortalSessions.get(String(sessionToken || ""));
-    if (!session || session.expiresAt < Date.now() || !session.verifiedStudentIds.includes(primaryStudentId)) {
+    const session = verifyParentSessionToken(sessionToken, instKey);
+    if (!session || !session.verifiedStudentIds.includes(primaryStudentId)) {
       res.status(401).json({ success: false, error: "സെഷൻ കാലഹരണപ്പെട്ടു. ദയവായി വീണ്ടും ലോഗിൻ ചെയ്യുക." });
       return;
     }
@@ -6733,10 +6962,7 @@ app.post("/api/parent-portal/:instKey/link-sibling", async (req, res) => {
       rec.madrasaProfile?.siblingSecurityMode ||
       rec.examSettings?.siblingSecurityMode ||
       "strict_family_phone";
-    const pinSource =
-      rec.examSettings?.studentPinSource ||
-      rec.tarbiyahCycle?.parentPinSource ||
-      "dob";
+    const pinSource = resolveServerEffectivePinSource(rec);
 
     const sameFamilyId = Boolean(
       primary.familyId && target.familyId && String(primary.familyId).trim() === String(target.familyId).trim()
@@ -6806,12 +7032,21 @@ app.post("/api/parent-portal/:instKey/link-sibling", async (req, res) => {
 
     clearParentAuthFailure(attemptKey);
     const tId = target.id || target.studentId;
-    if (!session.verifiedStudentIds.includes(tId)) {
-      session.verifiedStudentIds.push(tId);
+    const nextVerifiedIds = Array.from(new Set([...session.verifiedStudentIds, tId]));
+    const refreshedToken = createParentSessionToken(instKey, nextVerifiedIds);
+    const memSess = sessionToken ? parentPortalSessions.get(String(sessionToken)) : null;
+    if (memSess) {
+      memSess.verifiedStudentIds = nextVerifiedIds;
     }
+    parentPortalSessions.set(refreshedToken, {
+      instKey,
+      verifiedStudentIds: nextVerifiedIds,
+      expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
 
     res.json({
       success: true,
+      sessionToken: refreshedToken,
       data: buildScopedStudentPayload(rec, target),
     });
   } catch (err: any) {
@@ -6823,7 +7058,8 @@ app.post("/api/parent-portal/:instKey/link-sibling", async (req, res) => {
 app.post("/api/parent-portal/:instKey/reset-pin", async (req, res) => {
   try {
     const { instKey } = req.params;
-    const { studentId, verifyDob, verifySecondary, newPin, sessionToken } = req.body || {};
+    const { studentId, verifyDob, verifySecondary, newPin, sessionToken, patchId: rawPatchId } = req.body || {};
+    const clientPatchId = typeof rawPatchId === "string" && rawPatchId.trim() ? rawPatchId.trim().slice(0, 80) : undefined;
 
     const cleanNewPin = String(newPin || "").trim();
     if (!/^[a-zA-Z0-9]{4,8}$/.test(cleanNewPin) || cleanNewPin === "1234" || cleanNewPin === "0000") {
@@ -6847,6 +7083,11 @@ app.post("/api/parent-portal/:instKey/reset-pin", async (req, res) => {
     const { storeKey, rec } = await resolveParentInstRecordAsync(instKey);
     if (!rec) {
       res.status(404).json({ success: false, error: "Institution not synced yet." });
+      return;
+    }
+
+    if (clientPatchId && Array.isArray(rec.appliedClientPatchIds) && rec.appliedClientPatchIds.includes(clientPatchId)) {
+      res.json({ success: true, alreadyApplied: true, message: "PIN മാറ്റാനുള്ള അപേക്ഷ ഇതിനകം സമർപ്പിച്ചിട്ടുണ്ട്." });
       return;
     }
 
@@ -6883,6 +7124,10 @@ app.post("/api/parent-portal/:instKey/reset-pin", async (req, res) => {
         st.id === sid ? { ...st, pinResetRequest, updatedAt: nowIso } : st
       );
       targetRec.students = updatedStuList;
+      if (clientPatchId) {
+        const prevIds: string[] = Array.isArray(targetRec.appliedClientPatchIds) ? targetRec.appliedClientPatchIds : [];
+        targetRec.appliedClientPatchIds = [...prevIds, clientPatchId].slice(-300);
+      }
       targetRec.updatedAt = nowIso;
       store[effectiveKey] = targetRec;
       saveUsthadPortalStore(store);
@@ -6999,10 +7244,29 @@ app.post("/api/usthad-portal/:instKey/approve-pin-reset", async (req, res) => {
 app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
   try {
     const { instKey } = req.params;
-    const { sessionToken, studentId, parentName, parentScores, bonusCheckedMap, declarationAccepted, cycleId, cadenceFilter: rawCadenceFilter } = req.body || {};
+    const {
+      sessionToken,
+      studentId,
+      parentName,
+      parentScores,
+      bonusCheckedMap,
+      declarationAccepted,
+      cycleId,
+      cadenceFilter: rawCadenceFilter,
+      targetPeriodKey: rawTargetPeriodKey,
+      patchId: rawClientPatchId,
+    } = req.body || {};
     const cadenceFilter: string | undefined =
       typeof rawCadenceFilter === "string" && (SERVER_ALL_TARBIYAH_BUCKETS as readonly string[]).includes(rawCadenceFilter)
         ? rawCadenceFilter
+        : undefined;
+    const requestedTargetPeriodKey: string | undefined =
+      typeof rawTargetPeriodKey === "string" && rawTargetPeriodKey.trim()
+        ? rawTargetPeriodKey.trim().slice(0, 32)
+        : undefined;
+    const clientPatchId: string | undefined =
+      typeof rawClientPatchId === "string" && rawClientPatchId.trim()
+        ? rawClientPatchId.trim().slice(0, 80)
         : undefined;
 
     if (!declarationAccepted) {
@@ -7010,8 +7274,8 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       return;
     }
 
-    const session = parentPortalSessions.get(String(sessionToken || ""));
-    if (!session || session.expiresAt < Date.now() || !session.verifiedStudentIds.includes(studentId)) {
+    const session = verifyParentSessionToken(sessionToken, instKey);
+    if (!session || !session.verifiedStudentIds.includes(studentId)) {
       res.status(401).json({ success: false, error: "സെഷൻ കാലഹരണപ്പെട്ടു. ദയവായി വീണ്ടും ലോഗിൻ ചെയ്യുക." });
       return;
     }
@@ -7059,18 +7323,6 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       return;
     }
 
-    const lockEval = evaluateServerParentLockStatus(tc, cls, studentId);
-    if (lockEval.isLocked) {
-      res.status(403).json({
-        success: false,
-        error:
-          lockEval.lockReason === "deadline_expired"
-            ? "രക്ഷിതാക്കൾക്ക് തർബിയ്യത്ത് എൻട്രി സമയം അവസാനിച്ചിരിക്കുന്നു. ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല."
-            : "തർബിയ്യത്ത് എൻട്രി താൽക്കാലികമായി ക്ലോസ് ചെയ്തിരിക്കുകയാണ്.",
-      });
-      return;
-    }
-
     const existingClassMap = tc.records?.[cls] || {};
     const existingRec = existingClassMap[studentId] || {
       studentId,
@@ -7083,6 +7335,27 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       totalTeacherPoints: 0,
       maxTeacherPoints: 0,
     };
+
+    if (clientPatchId && Array.isArray(rec.appliedClientPatchIds) && rec.appliedClientPatchIds.includes(clientPatchId)) {
+      res.json({
+        success: true,
+        alreadyApplied: true,
+        record: existingRec,
+      });
+      return;
+    }
+
+    const lockEval = evaluateServerParentLockStatus(tc, cls, studentId);
+    if (lockEval.isLocked) {
+      res.status(403).json({
+        success: false,
+        error:
+          lockEval.lockReason === "deadline_expired"
+            ? "രക്ഷിതാക്കൾക്ക് തർബിയ്യത്ത് എൻട്രി സമയം അവസാനിച്ചിരിക്കുന്നു. ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല."
+            : "തർബിയ്യത്ത് എൻട്രി താൽക്കാലികമായി ക്ലോസ് ചെയ്തിരിക്കുകയാണ്.",
+      });
+      return;
+    }
 
     const parentQs = (Array.isArray(tc.questions) ? tc.questions : []).filter(
       (q: any) => (q.target === "parent" || q.target === "both") && q.enabled !== false
@@ -7104,48 +7377,100 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       );
     });
 
-    if (cadenceFilter) {
-      const targetEval = catEvalByCadence[cadenceFilter];
-      if (!targetEval || targetEval.openCount === 0) {
-        res.status(403).json({
-          success: false,
-          error: "ഈ വിഭാഗത്തിൽ നിലവിൽ തുറന്ന തർബിയ്യത്ത് ചോദ്യങ്ങളില്ല.",
-        });
-        return;
-      }
-      if (targetEval.isCategoryLocked) {
-        res.status(403).json({
-          success: false,
-          error: "ഈ വിഭാഗത്തിലെ തർബിയ്യത്ത് രേഖ ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾക്ക് സദർ ഉസ്താദിന്റെയോ അനുമതിയുള്ള ക്ലാസ് ഉസ്താദിന്റെയോ അൺലോക്ക് ആവശ്യമാണ്.",
-        });
-        return;
-      }
-    } else if (cadencesPresent.length > 0) {
-      const hasAnyUnlockedOpenCat = cadencesPresent.some((cad) => {
-        const ev = catEvalByCadence[cad]!;
-        return ev.openCount > 0 && !ev.isCategoryLocked;
+    // Check if this is an explicitly unlocked past-period edit/resubmit
+    const studentOv = tc.unlockedParentStudentIds?.[studentId];
+    const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
+    const isOvActive = Boolean(
+      studentOv?.unlockedAt && (!ovUntil || !isServerDeadlineExpired(ovUntil, nowMsServer))
+    );
+    const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
+    const ovTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
+
+    let isUnlockedPastPeriodSubmit = false;
+    if (requestedTargetPeriodKey) {
+      const targetMatchingQs = cadenceFilter
+        ? parentQs.filter((q: any) => resolveServerParentQBucket(q) === cadenceFilter)
+        : parentQs.filter((q: any) => {
+            const b = resolveServerParentQBucket(q);
+            return b === "term" ? requestedTargetPeriodKey === "term" : doesServerPeriodKeyMatchBucket(b, requestedTargetPeriodKey);
+          });
+      const currentOpenPeriodMatchesRequested = targetMatchingQs.some((q: any) => {
+        const cEv = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
+        return cEv.isOpen && cEv.periodKey === requestedTargetPeriodKey;
       });
-      if (!hasAnyUnlockedOpenCat) {
-        res.status(403).json({
-          success: false,
-          error: "സമർപ്പിച്ച തർബിയ്യത്ത് വിഭാഗങ്ങൾ ഇതിനകം ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
-        });
-        return;
+      if (!currentOpenPeriodMatchesRequested) {
+        if (!isOvActive || !ovTargetPk || ovTargetPk !== requestedTargetPeriodKey) {
+          res.status(403).json({
+            success: false,
+            error: "കഴിഞ്ഞ ദിവസത്തെ/പിരീഡിലെ തർബിയ്യത്ത് സമർപ്പിക്കാൻ സദർ അല്ലെങ്കിൽ ഉസ്താദ് അൺലോക്ക് ചെയ്തിരിക്കണം.",
+          });
+          return;
+        }
+        let targetLastSubMs = NaN;
+        if (requestedTargetPeriodKey === "term") {
+          targetLastSubMs = existingRec?.termEvaluatedAt ? Date.parse(existingRec.termEvaluatedAt) : NaN;
+        } else {
+          targetMatchingQs.forEach((q: any) => {
+            const ent = existingRec?.periodLogs?.parent?.[requestedTargetPeriodKey]?.[q.id];
+            const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+            if (!Number.isNaN(ts) && (Number.isNaN(targetLastSubMs) || ts > targetLastSubMs)) {
+              targetLastSubMs = ts;
+            }
+          });
+        }
+        if (Number.isNaN(unlockedAtMs) || (!Number.isNaN(targetLastSubMs) && unlockedAtMs <= targetLastSubMs)) {
+          res.status(403).json({
+            success: false,
+            error: "ഈ ദിവസത്തേക്കുള്ള റീ-സബ്മിറ്റ് അനുമതി ഇതിനകം ഉപയോഗിച്ചു അല്ലെങ്കിൽ കാലഹരണപ്പെട്ടു.",
+          });
+          return;
+        }
+        isUnlockedPastPeriodSubmit = true;
       }
-    } else {
-      const studentOv = tc.unlockedParentStudentIds?.[studentId];
-      const hasPostSubmitUnlock = Boolean(
-        studentOv?.unlockedAt &&
-          (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil, nowMsServer)) &&
-          (!existingRec.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(existingRec.parentEvaluatedAt).getTime())
-      );
-      const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
-      if (existingRec.parentVerified && !hasPostSubmitUnlock && !allowPreDeadlineEdit) {
-        res.status(403).json({
-          success: false,
-          error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+    }
+
+    if (!isUnlockedPastPeriodSubmit) {
+      if (cadenceFilter) {
+        const targetEval = catEvalByCadence[cadenceFilter];
+        if (!targetEval || targetEval.openCount === 0) {
+          res.status(403).json({
+            success: false,
+            error: "ഈ വിഭാഗത്തിൽ നിലവിൽ തുറന്ന തർബിയ്യത്ത് ചോദ്യങ്ങളില്ല.",
+          });
+          return;
+        }
+        if (targetEval.isCategoryLocked) {
+          res.status(403).json({
+            success: false,
+            error: "ഈ വിഭാഗത്തിലെ തർബിയ്യത്ത് രേഖ ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾക്ക് സദർ ഉസ്താദിന്റെയോ അനുമതിയുള്ള ക്ലാസ് ഉസ്താദിന്റെയോ അൺലോക്ക് ആവശ്യമാണ്.",
+          });
+          return;
+        }
+      } else if (cadencesPresent.length > 0) {
+        const hasAnyUnlockedOpenCat = cadencesPresent.some((cad) => {
+          const ev = catEvalByCadence[cad]!;
+          return ev.openCount > 0 && !ev.isCategoryLocked;
         });
-        return;
+        if (!hasAnyUnlockedOpenCat) {
+          res.status(403).json({
+            success: false,
+            error: "സമർപ്പിച്ച തർബിയ്യത്ത് വിഭാഗങ്ങൾ ഇതിനകം ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+          });
+          return;
+        }
+      } else {
+        const hasPostSubmitUnlock = Boolean(
+          isOvActive &&
+            (!existingRec.parentEvaluatedAt || unlockedAtMs > new Date(existingRec.parentEvaluatedAt).getTime())
+        );
+        const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
+        if (existingRec.parentVerified && !hasPostSubmitUnlock && !allowPreDeadlineEdit) {
+          res.status(403).json({
+            success: false,
+            error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+          });
+          return;
+        }
       }
     }
 
@@ -7240,6 +7565,7 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       ? parentQs.filter((q: any) => resolveServerParentQBucket(q) === cadenceFilter)
       : parentQs;
     const anyTargetQOpen =
+      isUnlockedPastPeriodSubmit ||
       targetScopedQs.length === 0 ||
       targetScopedQs.some((q: any) => evaluateServerCadenceForParentQ(tc, q, nowMsServer).isOpen);
     if (!anyTargetQOpen) {
@@ -7268,7 +7594,13 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       const cadEval = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
       const catEval = catEvalByCadence[cadence];
       const matchesFilter = !cadenceFilter || cadence === cadenceFilter;
-      const canWriteThisQ = Boolean(matchesFilter && cadEval.isOpen && !catEval?.isCategoryLocked);
+      const pastTargetMatchesThisQ =
+        isUnlockedPastPeriodSubmit &&
+        requestedTargetPeriodKey &&
+        (cadence === "term" ? requestedTargetPeriodKey === "term" : doesServerPeriodKeyMatchBucket(cadence, requestedTargetPeriodKey));
+      const canWriteThisQ = isUnlockedPastPeriodSubmit
+        ? Boolean(matchesFilter && pastTargetMatchesThisQ)
+        : Boolean(matchesFilter && cadEval.isOpen && !catEval?.isCategoryLocked);
 
       const hasInput = parentScores?.[q.id] !== undefined || bonusCheckedMap?.[q.id] !== undefined;
       const val = Number(parentScores?.[q.id] ?? 0);
@@ -7276,7 +7608,7 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       const bonusEarned = qBonusMax > 0 && bonusCheckedMap?.[q.id] ? qBonusMax : 0;
 
       if (isServerPeriodicBucket(cadence)) {
-        const pk = cadEval.periodKey;
+        const pk = isUnlockedPastPeriodSubmit && requestedTargetPeriodKey ? requestedTargetPeriodKey : cadEval.periodKey;
         if (canWriteThisQ && hasInput) {
           prevParentLogs[pk] = {
             ...(prevParentLogs[pk] || {}),
@@ -7400,6 +7732,11 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
           );
         }
 
+        if (clientPatchId) {
+          const prevIds: string[] = Array.isArray(targetRec.appliedClientPatchIds) ? targetRec.appliedClientPatchIds : [];
+          targetRec.appliedClientPatchIds = [...prevIds, clientPatchId].slice(-300);
+        }
+
         targetRec.pendingPatches = Array.isArray(targetRec.pendingPatches) ? targetRec.pendingPatches : [];
         targetRec.pendingPatches.push({
           id: `patch_ptar_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -7422,6 +7759,7 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
 
     res.json({
       success: true,
+      ...(clientPatchId ? { patchId: clientPatchId } : {}),
       record: updatedStudentTarbiyah,
     });
   } catch (err: any) {

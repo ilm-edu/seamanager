@@ -32,7 +32,9 @@ interface ParentProgramCalendarPanelProps {
   showTeacherMarks: boolean;
   showQuestionBreakdown: boolean;
   isTodayStillOpen: boolean;
+  unlockedTargetPeriodKey?: string;
   onJumpToTodayEntry?: () => void;
+  onEditUnlockedDay?: (ymd: string) => void;
 }
 
 const WEEKDAY_HEADER_ML = ["ഞാ", "തി", "ചൊ", "ബു", "വ്യാ", "വെ", "ശ"];
@@ -49,7 +51,9 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
   showQuestionBreakdown,
   summary,
   isTodayStillOpen,
+  unlockedTargetPeriodKey,
   onJumpToTodayEntry,
+  onEditUnlockedDay,
 }) => {
   const [selectedDay, setSelectedDay] = useState<ParentProgramDayCell | null>(null);
   const [showAllUpcoming, setShowAllUpcoming] = useState<boolean>(false);
@@ -175,16 +179,18 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
                     return <div key={`empty_${sec.monthKey}_${cIdx}`} className="min-h-[58px]" />;
                   }
                   const isSel = selectedDay?.ymd === cell.ymd;
-                  const cellTone =
-                    cell.status === "completed" || cell.status === "today_completed"
-                      ? "bg-emerald-50 border-emerald-300 text-emerald-950 hover:bg-emerald-100/75"
-                      : cell.status === "today_pending"
-                      ? "bg-amber-50 border-amber-400 text-amber-950 ring-1 ring-amber-400/60 hover:bg-amber-100/70"
-                      : cell.status === "holiday"
-                      ? "bg-indigo-50/70 border-indigo-200 text-indigo-800 hover:bg-indigo-100/60"
-                      : cell.status === "missed"
-                      ? "bg-rose-50/70 border-rose-200 text-rose-900 hover:bg-rose-100/60"
-                      : "bg-slate-50/80 border-slate-200 text-slate-700 hover:bg-slate-100";
+                  const isUnlockedDay = Boolean(unlockedTargetPeriodKey && cell.ymd === unlockedTargetPeriodKey);
+                  const cellTone = isUnlockedDay
+                    ? "bg-emerald-50 border-emerald-500 text-emerald-950 ring-2 ring-emerald-500/70 hover:bg-emerald-100"
+                    : cell.status === "completed" || cell.status === "today_completed"
+                    ? "bg-emerald-50 border-emerald-300 text-emerald-950 hover:bg-emerald-100/75"
+                    : cell.status === "today_pending"
+                    ? "bg-amber-50 border-amber-400 text-amber-950 ring-1 ring-amber-400/60 hover:bg-amber-100/70"
+                    : cell.status === "holiday"
+                    ? "bg-indigo-50/70 border-indigo-200 text-indigo-800 hover:bg-indigo-100/60"
+                    : cell.status === "missed"
+                    ? "bg-rose-50/70 border-rose-200 text-rose-900 hover:bg-rose-100/60"
+                    : "bg-slate-50/80 border-slate-200 text-slate-700 hover:bg-slate-100";
 
                   const hasAttendedPts = cell.hasParentSubmission;
                   const cumShown =
@@ -197,7 +203,7 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
                       key={cell.ymd}
                       type="button"
                       onClick={() => setSelectedDay(cell)}
-                      title={`${cell.labelMl} · ${cell.dateLabel} (${cell.weekdayMl})`}
+                      title={`${cell.labelMl} · ${cell.dateLabel} (${cell.weekdayMl})${isUnlockedDay ? " · തിരുത്താൻ അൺലോക്ക് ചെയ്തു" : ""}`}
                       className={`min-h-[60px] p-1 sm:p-1.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between tabular-nums ${cellTone} ${
                         isSel ? "ring-2 ring-slate-900 border-slate-900" : ""
                       }`}
@@ -379,7 +385,22 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
                 </div>
               )}
 
-              {selectedDay.isToday && isTodayStillOpen && onJumpToTodayEntry && (
+              {unlockedTargetPeriodKey && selectedDay.ymd === unlockedTargetPeriodKey && onEditUnlockedDay && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ymd = selectedDay.ymd;
+                    setSelectedDay(null);
+                    onEditUnlockedDay(ymd);
+                  }}
+                  className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>ഈ ദിവസത്തെ തർബിയ്യത്ത് തിരുത്തുക / സമർപ്പിക്കുക</span>
+                </button>
+              )}
+
+              {selectedDay.isToday && isTodayStillOpen && onJumpToTodayEntry && !(unlockedTargetPeriodKey && selectedDay.ymd === unlockedTargetPeriodKey) && (
                 <button
                   type="button"
                   onClick={() => {

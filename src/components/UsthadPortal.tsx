@@ -160,6 +160,9 @@ import {
   isPeriodicBucket,
   resolveActivePeriodKeyForQuestion,
   getCadenceShortMl,
+  formatPeriodKeyMl,
+  getIstWallDate,
+  getLocalPeriodKey,
   mergeSidePeriodSubmission,
   computeStudentPublishBreakdown,
   sortQuestionsPinnedFirst,
@@ -877,6 +880,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   const [showSyllabusBreakdown, setShowSyllabusBreakdown] = useState<boolean>(false);
   const [workingDaysDraft, setWorkingDaysDraft] = useState<string>("180");
   const [isSubmitLockModalOpen, setIsSubmitLockModalOpen] = useState<boolean>(false);
+  const [submitLockNote, setSubmitLockNote] = useState<string>("");
   const [isUnlockParentClassModalOpen, setIsUnlockParentClassModalOpen] = useState<boolean>(false);
   const [studentUnlockModalTarget, setStudentUnlockModalTarget] = useState<{
     studentId: string;
@@ -885,6 +889,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   } | null>(null);
   const [studentUnlockDayChoice, setStudentUnlockDayChoice] = useState<"latest" | "yesterday" | "custom">("latest");
   const [studentUnlockCustomDate, setStudentUnlockCustomDate] = useState<string>("");
+  const [studentUnlockDurationHours, setStudentUnlockDurationHours] = useState<24 | 48 | 168>(24);
   const [isClassSeatingModalOpen, setIsClassSeatingModalOpen] = useState<boolean>(false);
   const [seatingPreviewDay, setSeatingPreviewDay] = useState<number>(1);
   const [isHifzPrintOpen, setIsHifzPrintOpen] = useState<boolean>(false);
@@ -7000,45 +7005,61 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             {/* TARBIYAH SUB-TAB 2: PENDING TRACKER & WHATSAPP REMINDERS */}
             {tarbiyahSubTab === "pending_reminders" && (
               <div className="space-y-3">
-                <div className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setTarbiyahPendingFilter("parent_pending")}
-                      className={`min-h-[44px] px-3 rounded-xl text-xs font-bold cursor-pointer tabular-nums ${
-                        tarbiyahPendingFilter === "parent_pending"
-                          ? "bg-rose-600 text-white"
-                          : "bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      രക്ഷിതാവ് ബാക്കി ({tarbiyahAnalytics.pendingParents.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTarbiyahPendingFilter("usthad_pending")}
-                      className={`min-h-[44px] px-3 rounded-xl text-xs font-bold cursor-pointer tabular-nums ${
-                        tarbiyahPendingFilter === "usthad_pending"
-                          ? "bg-amber-600 text-white"
-                          : "bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      ഉസ്താദ് ബാക്കി ({tarbiyahAnalytics.pendingUsthad.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTarbiyahPendingFilter("completed")}
-                      className={`min-h-[44px] px-3 rounded-xl text-xs font-bold cursor-pointer tabular-nums ${
-                        tarbiyahPendingFilter === "completed"
-                          ? "bg-emerald-600 text-white"
-                          : "bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      പൂർത്തിയായവർ ({tarbiyahAnalytics.bothCompleted.length})
-                    </button>
+                <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="തർബിയ്യത്ത് നില ഫിൽട്ടർ"
+                    className="p-1 rounded-2xl bg-slate-100/90 border border-slate-200/80 grid grid-cols-3 sm:inline-flex items-center gap-1 w-full lg:w-auto shadow-2xs"
+                  >
+                    {[
+                      {
+                        id: "parent_pending" as const,
+                        label: "രക്ഷിതാവ് ബാക്കി",
+                        count: tarbiyahAnalytics.pendingParents.length,
+                        badgeCls: "bg-rose-100 text-rose-800",
+                      },
+                      {
+                        id: "usthad_pending" as const,
+                        label: "ഉസ്താദ് ബാക്കി",
+                        count: tarbiyahAnalytics.pendingUsthad.length,
+                        badgeCls: "bg-amber-100 text-amber-900",
+                      },
+                      {
+                        id: "completed" as const,
+                        label: "പൂർത്തിയായവർ",
+                        count: tarbiyahAnalytics.bothCompleted.length,
+                        badgeCls: "bg-emerald-100 text-emerald-800",
+                      },
+                    ].map((opt) => {
+                      const isActive = tarbiyahPendingFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setTarbiyahPendingFilter(opt.id)}
+                          className={`min-h-[44px] px-2 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition whitespace-nowrap tabular-nums ${
+                            isActive
+                              ? "bg-white text-slate-950 shadow-xs"
+                              : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/50"
+                          }`}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          <span
+                            className={`font-mono text-[10px] px-1.5 py-0.5 rounded-md font-extrabold tabular-nums shrink-0 ${
+                              isActive ? opt.badgeCls : "bg-slate-200/80 text-slate-700"
+                            }`}
+                          >
+                            {opt.count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {tarbiyahAnalytics.pendingParents.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -7107,6 +7128,15 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   )}
                 </div>
 
+                {canUnlockParentEntry && activeTarbiyahCycle?.allowUsthadParentUnlock !== true && (
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      രക്ഷിതാക്കൾക്ക് റീ-സബ്മിറ്റ് അൺലോക്ക് നൽകാൻ സദർ ഉസ്താദ് തർബിയ്യത്ത് ക്രമീകരണത്തിൽ നിന്ന് അനുമതി നൽകേണ്ടതുണ്ട്.
+                    </span>
+                  </div>
+                )}
+
                 <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
                   {(tarbiyahPendingFilter === "parent_pending"
                     ? tarbiyahAnalytics.pendingParents
@@ -7142,35 +7172,67 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           {canUnlockParentEntry &&
                             activeTarbiyahCycle?.allowUsthadParentUnlock === true &&
                             (() => {
-                              const stOv = activeTarbiyahCycle?.unlockedParentStudentIds?.[row.student.id] as any;
+                              const stOv = activeTarbiyahCycle?.unlockedParentStudentIds?.[row.student.id] as
+                                | {
+                                    unlockedAt?: string;
+                                    unlockedUntil?: string;
+                                    extendedUntil?: string;
+                                    isOpen?: boolean;
+                                    targetPeriodKey?: string;
+                                  }
+                                | undefined;
                               const effectiveUntil = stOv?.unlockedUntil || stOv?.extendedUntil;
-                              const stLastSub = row.record?.parentEvaluatedAt || row.record?.termEvaluatedAt;
+                              const stTargetPk = typeof stOv?.targetPeriodKey === "string" ? stOv.targetPeriodKey.trim() : "";
+                              let stLastSub: string | undefined =
+                                row.record?.parentEvaluatedAt || row.record?.termEvaluatedAt;
+                              if (stTargetPk) {
+                                if (stTargetPk === "term") {
+                                  stLastSub = row.record?.termEvaluatedAt;
+                                } else {
+                                  const pMap = row.record?.periodLogs?.parent?.[stTargetPk] || {};
+                                  let latestTs = NaN;
+                                  Object.values(pMap).forEach((ent: any) => {
+                                    const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+                                    if (!Number.isNaN(ts) && (Number.isNaN(latestTs) || ts > latestTs)) {
+                                      latestTs = ts;
+                                    }
+                                  });
+                                  stLastSub = !Number.isNaN(latestTs) ? new Date(latestTs).toISOString() : undefined;
+                                }
+                              }
                               const isUnlocked =
                                 Boolean(stOv?.unlockedAt || stOv?.isOpen) &&
                                 (!effectiveUntil || !isDeadlineExpired(effectiveUntil)) &&
                                 (!stLastSub || !stOv?.unlockedAt || Date.parse(stOv.unlockedAt) > Date.parse(stLastSub));
-                              const plus7Dt = new Date(Date.now() + 7 * 86400000);
-                              const plus7Str = `${plus7Dt.getFullYear()}-${String(plus7Dt.getMonth() + 1).padStart(2, "0")}-${String(plus7Dt.getDate()).padStart(2, "0")}T23:59`;
                               return (
                                 <button
                                   type="button"
                                   disabled={isSavingPatch}
-                                  onClick={() =>
-                                    handleParentWindowOverride({
-                                      scope: "student",
+                                  onClick={() => {
+                                    const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+                                    setStudentUnlockDayChoice("latest");
+                                    setStudentUnlockCustomDate(yestYmd);
+                                    setStudentUnlockDurationHours(24);
+                                    setStudentUnlockModalTarget({
                                       studentId: row.student.id,
-                                      isOpen: !isUnlocked,
-                                      extendedUntil: !isUnlocked ? plus7Str : undefined,
-                                    })
-                                  }
-                                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                                      studentName: row.student.name,
+                                      isCurrentlyUnlocked: isUnlocked,
+                                    });
+                                  }}
+                                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
                                     isUnlocked
                                       ? "bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100"
                                       : "bg-sky-600 hover:bg-sky-500 border-sky-600 text-white"
                                   }`}
                                 >
-                                  <Unlock className="w-3.5 h-3.5" />
-                                  <span>{isUnlocked ? "അൺലോക്ക് പിൻവലിക്കുക" : "അൺലോക്ക് (7 ദിവസം)"}</span>
+                                  <Unlock className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {isUnlocked
+                                      ? stTargetPk
+                                        ? `തുറന്നു (${formatPeriodKeyMl(stTargetPk, activeTarbiyahCycle as Partial<TarbiyahCycle>)})`
+                                        : "അൺലോക്ക് സജീവം"
+                                      : "റീ-സബ്മിറ്റ് അൺലോക്ക്"}
+                                  </span>
                                 </button>
                               );
                             })()}
@@ -7712,6 +7774,167 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           </div>
         </div>
       )}
+
+      {/* STUDENT PAST-DAY / RESUBMIT UNLOCK MODAL (SADAR-GATED) */}
+      {studentUnlockModalTarget && (() => {
+        const todayYmd = getLocalPeriodKey("daily", getIstWallDate());
+        const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+        const minDateYmd = activeTarbiyahCycle?.startDate || "";
+        const computedTargetPk =
+          studentUnlockDayChoice === "yesterday"
+            ? yestYmd
+            : studentUnlockDayChoice === "custom"
+            ? studentUnlockCustomDate.trim() || yestYmd
+            : undefined;
+        const computeExtendedUntil = () => {
+          const d = new Date(Date.now() + studentUnlockDurationHours * 3600000);
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+        };
+        return (
+          <div
+            className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setStudentUnlockModalTarget(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-1.5">
+                    <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>രക്ഷിതാവിന് റീ-സബ്മിറ്റ് അൺലോക്ക് നൽകുക</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {studentUnlockModalTarget.studentName} · {activeCohortFull}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStudentUnlockModalTarget(null)}
+                  className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-xs font-extrabold text-slate-800 block">തുറന്നു നൽകേണ്ട ദിവസം / പിരീഡ്:</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+                  {[
+                    { id: "latest" as const, label: "ഇന്ന് / ഇപ്പോൾ" },
+                    { id: "yesterday" as const, label: "ഇന്നലെ" },
+                    { id: "custom" as const, label: "മറ്റു തീയതി" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setStudentUnlockDayChoice(opt.id)}
+                      className={`min-h-[42px] px-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        studentUnlockDayChoice === opt.id
+                          ? "bg-white text-slate-950 shadow-xs font-extrabold"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {studentUnlockDayChoice === "custom" && (
+                  <div className="pt-1 space-y-1">
+                    <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>കഴിഞ്ഞ തീയതി തിരഞ്ഞെടുക്കുക</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={studentUnlockCustomDate}
+                      min={minDateYmd || undefined}
+                      max={todayYmd}
+                      onChange={(e) => setStudentUnlockCustomDate(e.target.value)}
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-900 outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-xs font-extrabold text-slate-800 block">അൺലോക്ക് കാലാവധി:</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+                  {[
+                    { hrs: 24 as const, label: "24 മണിക്കൂർ" },
+                    { hrs: 48 as const, label: "48 മണിക്കൂർ" },
+                    { hrs: 168 as const, label: "7 ദിവസം" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.hrs}
+                      type="button"
+                      onClick={() => setStudentUnlockDurationHours(opt.hrs)}
+                      className={`min-h-[40px] px-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        studentUnlockDurationHours === opt.hrs
+                          ? "bg-white text-slate-950 shadow-xs font-extrabold"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                {studentUnlockModalTarget.isCurrentlyUnlocked ? (
+                  <button
+                    type="button"
+                    disabled={isSavingPatch}
+                    onClick={() => {
+                      const sid = studentUnlockModalTarget.studentId;
+                      setStudentUnlockModalTarget(null);
+                      handleParentWindowOverride({
+                        scope: "student",
+                        studentId: sid,
+                        isOpen: false,
+                      });
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-700 text-xs font-extrabold cursor-pointer"
+                  >
+                    അൺലോക്ക് പിൻവലിക്കുക
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudentUnlockModalTarget(null)}
+                    className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    റദ്ദാക്കുക
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingPatch}
+                    onClick={() => {
+                      const sid = studentUnlockModalTarget.studentId;
+                      setStudentUnlockModalTarget(null);
+                      handleParentWindowOverride({
+                        scope: "student",
+                        studentId: sid,
+                        isOpen: true,
+                        extendedUntil: computeExtendedUntil(),
+                        targetPeriodKey: computedTargetPk,
+                      });
+                    }}
+                    className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    അൺലോക്ക് നൽകുക
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 1-CLICK TERM MARK TRANSFER MODAL (MOVE / COPY) */}
       {isTermTransferModalOpen && (
