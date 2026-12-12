@@ -65,13 +65,21 @@ import {
   ClassSubmissionLock,
   deriveStudentPin,
   getEffectiveStudentPinInfo,
-  formatDobReadable
+  formatDobReadable,
+  getDefaultSignatureLabels
 } from "../types";
 import { getSubjectsForClass, SubjectItem, normalizeClassKey } from "../data/subjectDirectory";
 import { doc, setDoc } from "firebase/firestore";
 import { db, auth } from "../firebase";
+import {
+  computeFastDigest,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "../utils/firestoreQuotaGuard";
 import ConfirmModal, { ConfirmDialogOptions } from "./ConfirmModal";
 import LiveCountdownTimer from "./LiveCountdownTimer";
+import { SavingButtonContent } from "./SavingProgressLabel";
 import {
   toLocalDateTimeInputValue,
   fromLocalDateTimeInputValue,
@@ -79,6 +87,13 @@ import {
   isDeadlineExpired,
 } from "../utils/deadlineTime";
 import { getClassColor } from "../App";
+import {
+  formatCohortShortLabel,
+  formatUsthadAssignmentsSummary,
+  getUsthadAssignedCohorts,
+  getUsthadDivisionsForClass,
+  isCohortInUsthadScope,
+} from "../utils/centralHubSync";
 import { 
   DEFAULT_EXAM_SETTINGS, 
   OFFICIAL_BOARD_GRADE_RULES,
@@ -91,8 +106,12 @@ import {
   sortStudentsByRegisterOrder,
   getActiveSubjectMarkSplit,
   resolveSubjectAssessment,
-  getStudentComponentMarkValue
+  getStudentComponentMarkValue,
+  getExamTermLabelMl,
+  getLocalMadrasaResults,
+  saveLocalMadrasaResults
 } from "../utils/resultUtils";
+export { getExamTermLabelMl, getLocalMadrasaResults, saveLocalMadrasaResults };
 import StudentResultPortal from "./StudentResultPortal";
 import SamasthaCsvImporterModal from "./SamasthaCsvImporterModal";
 import PrintableMarklistSheet from "./PrintableMarklistSheet";
@@ -143,112 +162,10 @@ interface ResultManagerProps {
   studentPinSource?: StudentPinSourceType;
   activeExamTerm?: ExamTermType;
   onUpdateActiveExamTerm?: (term: ExamTermType) => void;
+  classSignatureLabel?: string;
+  headSignatureLabel?: string;
 }
 
-const LOCAL_RESULTS_KEY = "madrasa_exam_results_store";
-
-export function getExamTermLabelMl(term: ExamTermType): string {
-  switch (term) {
-    case "quarterly": return "പാദവാർഷിക പരീക്ഷ";
-    case "half_yearly": return "അർദ്ധവാർഷിക പരീക്ഷ";
-    case "annual": return "വാർഷിക പൊതുപരീക്ഷ";
-    case "model": return "മോഡൽ പരീക്ഷ";
-    default: return "പരീക്ഷ";
-  }
-}
-
-export function getLocalMadrasaResults(madrasaId: string, timetableId?: string, requestedTerm?: ExamTermType): MadrasaExamResult {
-  try {
-    const storageKey = timetableId ? `${LOCAL_RESULTS_KEY}_${madrasaId}_${timetableId}` : `${LOCAL_RESULTS_KEY}_${madrasaId}`;
-    const saved = localStorage.getItem(storageKey);
-    if (saved) {
-      const parsed: MadrasaExamResult = JSON.parse(saved);
-      if (!parsed.settings) {
-        parsed.settings = DEFAULT_EXAM_SETTINGS;
-      }
-      if (!parsed.resultsByTerm) {
-        parsed.resultsByTerm = {};
-      }
-      // Migrate legacy results to resultsByTerm
-      const currentStoredTerm = parsed.term || "quarterly";
-      if (!parsed.resultsByTerm[currentStoredTerm] && parsed.classes && Object.keys(parsed.classes).length > 0) {
-        parsed.resultsByTerm[currentStoredTerm] = {
-          examTitle: parsed.examTitle,
-          classes: parsed.classes,
-          classSubmissions: parsed.classSubmissions,
-          updatedAt: parsed.updatedAt || new Date().toISOString()
-        };
-      }
-      if (requestedTerm && requestedTerm !== parsed.term) {
-        parsed.term = requestedTerm;
-        const snapshot = parsed.resultsByTerm[requestedTerm];
-        parsed.classes = snapshot?.classes || {};
-        parsed.classSubmissions = snapshot?.classSubmissions || {};
-        if (snapshot?.examTitle) {
-          parsed.examTitle = snapshot.examTitle;
-        } else {
-          parsed.examTitle = `${getExamTermLabelMl(requestedTerm)} ഫലം ${parsed.academicYear ? parsed.academicYear.split("-")[1] || "" : "2026"}`.trim();
-        }
-      }
-      return parsed;
-    }
-  } catch (e) {}
-
-  const initialTerm = requestedTerm || "quarterly";
-  const defaultTitle = `${getExamTermLabelMl(initialTerm)} ഫലം 2026`;
-
-  return {
-    id: `${madrasaId}_${timetableId || 'default'}_2026`,
-    madrasaId: madrasaId || "my_madrasa",
-    madrasaName: "മദ്റസ പരീക്ഷാ റിസൾട്ട്",
-    examTitle: defaultTitle,
-    academicYear: "2025-2026",
-    term: initialTerm,
-    timetableId: timetableId,
-    settings: DEFAULT_EXAM_SETTINGS,
-    classes: {},
-    classSubmissions: {},
-    resultsByTerm: {
-      [initialTerm]: {
-        examTitle: defaultTitle,
-        classes: {},
-        classSubmissions: {},
-        isPublishedToParents: false,
-        updatedAt: new Date().toISOString()
-      }
-    },
-    isPubliclyPublished: false,
-    updatedAt: new Date().toISOString()
-  };
-}
-
-export function saveLocalMadrasaResults(data: MadrasaExamResult): void {
-  try {
-    const term = data.term || "quarterly";
-    if (!data.resultsByTerm) {
-      data.resultsByTerm = {};
-    }
-    const prevSnap = data.resultsByTerm[term];
-    const isTermPub =
-      prevSnap?.isPublishedToParents ??
-      data.settings?.publishedTerms?.[term] ??
-      data.isPubliclyPublished ??
-      false;
-    // Update isolated snapshot for current active term
-    data.resultsByTerm[term] = {
-      examTitle: data.examTitle,
-      classes: data.classes,
-      classSubmissions: data.classSubmissions,
-      isPublishedToParents: Boolean(isTermPub),
-      publishedAt: prevSnap?.publishedAt || (isTermPub ? data.publishedAt : undefined),
-      updatedAt: new Date().toISOString()
-    };
-
-    const storageKey = data.timetableId ? `${LOCAL_RESULTS_KEY}_${data.madrasaId}_${data.timetableId}` : `${LOCAL_RESULTS_KEY}_${data.madrasaId}`;
-    localStorage.setItem(storageKey, JSON.stringify(data));
-    localStorage.setItem(LOCAL_RESULTS_KEY, JSON.stringify(data));
-  } catch (e) {}
-}
 
 export default function ResultManager({
   madrasaName,
@@ -277,7 +194,12 @@ export default function ResultManager({
   studentPinSource: propStudentPinSource,
   activeExamTerm: propActiveExamTerm,
   onUpdateActiveExamTerm,
+  classSignatureLabel: propClassSignatureLabel,
+  headSignatureLabel: propHeadSignatureLabel,
 }: ResultManagerProps) {
+  const defaultSigs = getDefaultSignatureLabels(madrasaName);
+  const resolvedClassSig = (propClassSignatureLabel || "").trim() || defaultSigs.classSignatureLabel;
+  const resolvedHeadSig = (propHeadSignatureLabel || "").trim() || defaultSigs.headSignatureLabel;
   const madrasaId = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
 
   const [resultsData, setResultsData] = useState<MadrasaExamResult>(() => {
@@ -308,18 +230,6 @@ export default function ResultManager({
     });
   }, [activeTimetableId, madrasaId, madrasaName, madrasaRegNo, madrasaPlace, madrasaPhone, activeTimetableName]);
 
-  useEffect(() => {
-    const onHubSync = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (detail?.type === "results_updated" && detail?.source === "usthad_portal") {
-        const fresh = getLocalMadrasaResults(madrasaId, activeTimetableId);
-        setResultsData(fresh);
-      }
-    };
-    window.addEventListener("madrasa_hub_sync", onHubSync);
-    return () => window.removeEventListener("madrasa_hub_sync", onHubSync);
-  }, [madrasaId, activeTimetableId]);
-
   // Active Tab: Mark Entry, Tabulation Sheet, Settings, Portal Preview
   const [activeTab, setActiveTab] = useState<"mark_entry" | "tabulation" | "settings" | "portal_preview">("mark_entry");
 
@@ -328,6 +238,18 @@ export default function ResultManager({
   const [examTitle, setExamTitle] = useState<string>(resultsData.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം 2026");
   const [academicYear, setAcademicYear] = useState<string>(resultsData.academicYear || "2025-2026");
   const [examTerm, setExamTerm] = useState<ExamTermType>(propActiveExamTerm || resultsData.term || "quarterly");
+
+  useEffect(() => {
+    const onHubSync = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.type === "results_updated" && detail?.source === "usthad_portal") {
+        const fresh = getLocalMadrasaResults(madrasaId, activeTimetableId, examTerm);
+        setResultsData(fresh);
+      }
+    };
+    window.addEventListener("madrasa_hub_sync", onHubSync);
+    return () => window.removeEventListener("madrasa_hub_sync", onHubSync);
+  }, [madrasaId, activeTimetableId, examTerm]);
 
   const prevPropActiveTermRef = useRef<ExamTermType | undefined>(propActiveExamTerm);
   useEffect(() => {
@@ -371,6 +293,24 @@ export default function ResultManager({
   const isDark = suiteTheme === "dark";
   const [feedback, setFeedback] = useState<string | null>(null);
   const [hasPendingChanges, setHasPendingChanges] = useState<boolean>(false);
+  const [resultPendingSync, setResultPendingSync] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`madrasa_result_pending_sync_${madrasaId}`) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setResultPendingSyncFlag = (pending: boolean) => {
+    setResultPendingSync(pending);
+    try {
+      if (pending) {
+        localStorage.setItem(`madrasa_result_pending_sync_${madrasaId}`, "1");
+      } else {
+        localStorage.removeItem(`madrasa_result_pending_sync_${madrasaId}`);
+      }
+      window.dispatchEvent(new CustomEvent("madrasa_pending_sync_updated", { detail: { source: "result_manager", pending } }));
+    } catch {}
+  };
   const lastSavedResultFpRef = useRef<string | null>(null);
   const [isSamasthaModalOpen, setIsSamasthaModalOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
@@ -479,8 +419,9 @@ export default function ResultManager({
     openQuickAdd("single", studentObj);
   };
 
-  const handleShareUsthadViaWhatsApp = (ust: { name: string; classLevel: string; division?: string; pin: string }) => {
+  const handleShareUsthadViaWhatsApp = (ust: { id?: string; name: string; classLevel: string; division?: string; pin: string }) => {
     const divText = ust.division && ust.division !== "All" ? ` (${ust.division} ഡിവിഷൻ)` : " (എല്ലാ ഡിവിഷനും)";
+    const usthadPortalUrl = `${window.location.origin}${window.location.pathname}?view=usthad&madrasa=${encodeURIComponent(madrasaId)}&usthad=${encodeURIComponent(ust.id || "")}`;
     const shareText = `📢 *${madrasaName || "മദ്റസ"} - ഉസ്താദ് മാർക്ക് എൻട്രി ലോഗിൻ വിവരങ്ങൾ*
 
 അസ്സലാമു അലൈക്കും, *${ust.name}*
@@ -490,7 +431,7 @@ ${madrasaName || "മദ്റസ"} പരീക്ഷാ റിസൾട്ട�
 🔑 *ലോഗിൻ PIN നമ്പർ:* *${ust.pin}*
 
 📌 *മാർക്ക് എൻട്രി പോർട്ടൽ ലിങ്ക്:*
-${portalUrl}
+${usthadPortalUrl}
 
 *ലോഗിൻ ചെയ്യേണ്ട വിധം:*
 1. മുകളിലെ ലിങ്ക് തുറക്കുക.
@@ -562,24 +503,34 @@ ${portalUrl}
     return null;
   };
 
-  // Enforce Usthad Role Access Control (Usthad restricted to assigned class, division & Mark Entry tab only)
+  const usthadAssignedCohorts = useMemo(
+    () => (loggedInUsthad ? getUsthadAssignedCohorts(loggedInUsthad) : []),
+    [loggedInUsthad]
+  );
+
+  // Enforce Usthad Role Access Control (Usthad restricted to assigned cohorts & Mark Entry tab only)
   useEffect(() => {
     if (loggedInUsthad) {
       if (activeTab !== "mark_entry") {
         setActiveTab("mark_entry");
       }
-      if (selectedClass !== loggedInUsthad.classLevel) {
-        setSelectedClass(loggedInUsthad.classLevel);
-      }
-      const targetDiv =
-        loggedInUsthad.division && loggedInUsthad.division.toLowerCase() !== "all"
-          ? loggedInUsthad.division.trim().toUpperCase()
-          : "All";
-      if (selectedDivision !== targetDiv) {
-        setSelectedDivision(targetDiv);
+      const primary = usthadAssignedCohorts[0] || {
+        classLevel: loggedInUsthad.classLevel,
+        division: loggedInUsthad.division || "All",
+      };
+      const isValidSelection = isCohortInUsthadScope(loggedInUsthad, selectedClass, selectedDivision);
+      if (!isValidSelection) {
+        const clsAllowedDivs = getUsthadDivisionsForClass(loggedInUsthad, selectedClass);
+        if (clsAllowedDivs.length > 0) {
+          const nextDiv = clsAllowedDivs[0] || "All";
+          if (selectedDivision !== nextDiv) setSelectedDivision(nextDiv);
+        } else {
+          if (selectedClass !== primary.classLevel) setSelectedClass(primary.classLevel);
+          if (selectedDivision !== primary.division) setSelectedDivision(primary.division);
+        }
       }
     }
-  }, [loggedInUsthad, activeTab, selectedClass, selectedDivision]);
+  }, [loggedInUsthad, usthadAssignedCohorts, activeTab, selectedClass, selectedDivision]);
 
   // Helper to get subjects for a class prioritizing Official Board Exam Timetable (classTimetables),
   // then Central Hub Selected SuperAdmin Syllabus, then Master Syllabus Directory
@@ -778,6 +729,18 @@ ${portalUrl}
     setTimeout(() => setFeedback(null), 4000);
   };
   const [isSaving, setIsSaving] = useState(false);
+  const [, setTimerRefreshTick] = useState(0);
+  const handleInPlaceTimerRefresh = () => {
+    const latest = getLocalMadrasaResults(madrasaId, activeTimetableId, examTerm);
+    if (latest && latest.updatedAt && latest.updatedAt !== resultsData.updatedAt) {
+      setResultsData((prev) => ({
+        ...prev,
+        ...latest,
+        settings: latest.settings || prev.settings,
+      }));
+    }
+    setTimerRefreshTick((t) => t + 1);
+  };
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -942,18 +905,25 @@ ${portalUrl}
     return map;
   }, [currentClassStudents, workspaceStudents]);
 
-  // Effective active division (Usthad is strictly locked to assigned division; Sadar uses selectedDivision)
+  // Effective active division (Usthad is strictly locked to assigned division for selected class; Sadar uses selectedDivision)
   const activeDivision: string = useMemo(() => {
     if (loggedInUsthad) {
-      return loggedInUsthad.division && loggedInUsthad.division.toLowerCase() !== "all"
-        ? loggedInUsthad.division.trim().toUpperCase()
-        : "All";
+      const allowedDivs = getUsthadDivisionsForClass(loggedInUsthad, selectedClass);
+      if (allowedDivs.includes("All")) {
+        if (selectedDivision !== "All" && availableDivisionsForClass.includes(selectedDivision)) {
+          return selectedDivision;
+        }
+        return "All";
+      }
+      const normSel = selectedDivision.trim().toUpperCase();
+      if (allowedDivs.includes(normSel)) return normSel;
+      return allowedDivs[0] || "A";
     }
     if (selectedDivision !== "All" && availableDivisionsForClass.includes(selectedDivision)) {
       return selectedDivision;
     }
     return "All";
-  }, [loggedInUsthad, selectedDivision, availableDivisionsForClass]);
+  }, [loggedInUsthad, selectedClass, selectedDivision, availableDivisionsForClass]);
 
   const activeScopeLabel = activeDivision === "All"
     ? selectedClass
@@ -2168,19 +2138,39 @@ ${portalUrl}
     saveLocalMadrasaResults(payload);
     dispatchHubSyncEvent("result_manager", "results_updated");
 
-    // 1. Sync to Zero-Cost Server Cache so parent views cost 0 Firestore reads
-    fetch(`/api/results/${encodeURIComponent(madrasaId)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    }).catch(() => {});
+    // Check network availability before claiming cloud publish
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setResultPendingSyncFlag(true);
+      setHasPendingChanges(true);
+      setIsSaving(false);
+      setFeedback("⏳ ഓഫ്‌ലൈൻ ആണ് — റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
+      setTimeout(() => setFeedback(null), 4500);
+      return;
+    }
 
-    if (activeTimetableId) {
-      fetch(`/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(activeTimetableId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      }).catch(() => {});
+    // 1. Sync to Zero-Cost Server Cache and verify real HTTP confirmation
+    let serverCacheOk = false;
+    try {
+      const serverPosts: Promise<Response>[] = [
+        fetch(`/api/results/${encodeURIComponent(madrasaId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+      ];
+      if (activeTimetableId) {
+        serverPosts.push(
+          fetch(`/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(activeTimetableId)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          })
+        );
+      }
+      const responses = await Promise.all(serverPosts);
+      serverCacheOk = responses.every((r) => r.ok);
+    } catch {
+      serverCacheOk = false;
     }
 
     try {
@@ -2198,18 +2188,36 @@ ${portalUrl}
       term: payload.term,
       madrasaName: payload.madrasaName
     });
+    const contentDigest = computeFastDigest(contentFingerprint);
     const hashKey = `last_published_result_fp_${madrasaId}`;
 
     try {
-      if (sessionStorage.getItem(hashKey) === contentFingerprint) {
+      if (localStorage.getItem(hashKey) === contentDigest && serverCacheOk) {
         lastSavedResultFpRef.current = contentFingerprint;
         setHasPendingChanges(false);
-        setFeedback("✅ റിസൾട്ടുകൾ ക്ലൗഡിൽ തത്സമയം അപ്‌ഡേറ്റ് ആയിട്ടുണ്ട്! (0 അധിക ക്ലൗഡ് റൈറ്റുകൾ)");
+        setResultPendingSyncFlag(false);
+        setFeedback("✅ റിസൾട്ടുകൾ തത്സമയം അപ്‌ഡേറ്റ് ആയിട്ടുണ്ട്!");
         setTimeout(() => setFeedback(null), 4000);
         setIsSaving(false);
         return;
       }
     } catch {}
+
+    if (isFirestoreWritesPaused()) {
+      if (serverCacheOk) {
+        lastSavedResultFpRef.current = contentFingerprint;
+        setHasPendingChanges(false);
+        setResultPendingSyncFlag(false);
+        setFeedback("✅ റിസൾട്ടുകൾ പോർട്ടൽ സെർവറിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.");
+      } else {
+        setResultPendingSyncFlag(true);
+        setHasPendingChanges(true);
+        setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
+      }
+      setTimeout(() => setFeedback(null), 4500);
+      setIsSaving(false);
+      return;
+    }
 
     try {
       const docRef = doc(db, "madrasa_results", madrasaId);
@@ -2217,21 +2225,42 @@ ${portalUrl}
         ? { ...payload, ownerUid: auth.currentUser.uid }
         : payload;
       await setDoc(docRef, firestorePayload, { merge: true });
-      try { sessionStorage.setItem(hashKey, contentFingerprint); } catch {}
+      try { localStorage.setItem(hashKey, contentDigest); } catch {}
       lastSavedResultFpRef.current = contentFingerprint;
       setHasPendingChanges(false);
-      setFeedback("✅ റിസൾട്ടുകൾ ക്ലൗഡിൽ തത്സമയം പബ്ലിഷ് ചെയ്തു! രക്ഷിതാക്കൾക്ക് ഇപ്പോൾ ഓൺലൈനായി കാണാം.");
+      setResultPendingSyncFlag(false);
+      setFeedback("✅ റിസൾട്ടുകൾ തത്സമയം പബ്ലിഷ് ചെയ്തു! രക്ഷിതാക്കൾക്ക് ഇപ്പോൾ ഓൺലൈനായി കാണാം.");
       setTimeout(() => setFeedback(null), 4000);
     } catch (e: any) {
+      if (isFirestoreQuotaError(e)) {
+        tripFirestoreQuotaCircuitBreaker(e);
+      }
       console.warn("Firestore error:", e);
-      lastSavedResultFpRef.current = contentFingerprint;
-      setHasPendingChanges(false);
-      setFeedback("✓ ലോക്കലായും സെർവറിലും സേവ് ചെയ്തു. (ക്ലൗഡ് ഫ്രീ-ടയർ സേവർ മോഡ്)");
-      setTimeout(() => setFeedback(null), 4000);
+      if (isFirestoreQuotaError(e) && serverCacheOk) {
+        lastSavedResultFpRef.current = contentFingerprint;
+        setHasPendingChanges(false);
+        setResultPendingSyncFlag(false);
+        setFeedback("✅ റിസൾട്ടുകൾ പോർട്ടൽ സെർവറിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.");
+      } else {
+        setResultPendingSyncFlag(true);
+        setHasPendingChanges(true);
+        setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
+      }
+      setTimeout(() => setFeedback(null), 4500);
     } finally {
       setIsSaving(false);
     }
   };
+
+  useEffect(() => {
+    const onOnlineRetry = () => {
+      if (resultPendingSync) {
+        void executePublishToCloud();
+      }
+    };
+    window.addEventListener("online", onOnlineRetry);
+    return () => window.removeEventListener("online", onOnlineRetry);
+  }, [resultPendingSync]);
 
   useEffect(() => {
     const fp = JSON.stringify({
@@ -2535,11 +2564,17 @@ ${portalUrl}
             type="button"
             onClick={handleSaveToCloud}
             disabled={isSaving}
-            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            className={`min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-80 ${
+              isSaving ? "btn-saving-active" : ""
+            }`}
             title="ക്ലൗഡ് പബ്ലിഷ് / സേവ്"
           >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>{isSaving ? "സേവ്..." : "സേവ്"}</span>
+            <SavingButtonContent
+              isSaving={isSaving}
+              savingLabel="സേവ്..."
+              idleLabel="സേവ്"
+              icon={<Save className="w-4 h-4 shrink-0" />}
+            />
           </button>
         )}
       </header>
@@ -2562,35 +2597,79 @@ ${portalUrl}
             type="button"
             onClick={handleSaveToCloud}
             disabled={isSaving}
-            className="min-h-[42px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+            className={`min-h-[42px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-80 ${
+              isSaving ? "btn-saving-active" : ""
+            }`}
           >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>{isSaving ? "സേവ് ചെയ്യുന്നു..." : "സേവ് ചെയ്യുക"}</span>
+            <SavingButtonContent
+              isSaving={isSaving}
+              savingLabel="സേവ് ചെയ്യുന്നു..."
+              idleLabel="സേവ് ചെയ്യുക"
+              icon={<Save className="w-4 h-4 shrink-0" />}
+            />
           </button>
         )}
       </div>
 
-      {/* FLOATING FEEDBACK TOAST (ALWAYS VISIBLE ABOVE BOTTOM BAR) */}
-      {feedback && (
-        <div
-          className={`fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-50 p-3.5 border rounded-2xl font-bold text-xs flex items-center justify-between gap-2 max-w-sm shadow-xl ${
-            isDark ? "bg-slate-900 border-emerald-500/50 text-emerald-200" : "bg-slate-900 border-slate-800 text-white"
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            <span>{feedback}</span>
+      {/* CONDITIONAL AMBER PENDING CLOUD SYNC BANNER */}
+      {resultPendingSync && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs print:hidden">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold">
+                ⏳ റിസൾട്ട് മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
+              </p>
+              <p className="text-[11px] text-amber-800">
+                നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
+              </p>
+            </div>
           </div>
           <button
             type="button"
-            onClick={() => setFeedback(null)}
-            className="min-h-[32px] min-w-[32px] rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0"
-            aria-label="Close"
+            onClick={() => void executePublishToCloud()}
+            disabled={isSaving}
+            className="min-h-[38px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            {isSaving ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}
           </button>
         </div>
       )}
+
+      {/* FLOATING FEEDBACK TOAST (ALWAYS VISIBLE ABOVE BOTTOM BAR) */}
+      {feedback && (() => {
+        const isPendingWarn = feedback.startsWith("⏳") || feedback.startsWith("⚠️");
+        return (
+          <div
+            className={`fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-50 p-3.5 border rounded-2xl font-bold text-xs flex items-center justify-between gap-2 max-w-sm shadow-xl ${
+              isPendingWarn
+                ? "bg-amber-50 border-amber-300 text-amber-950"
+                : isDark
+                ? "bg-slate-900 border-emerald-500/50 text-emerald-200"
+                : "bg-slate-900 border-slate-800 text-white"
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {isPendingWarn ? (
+                <Clock className="w-4 h-4 shrink-0 text-amber-700" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              )}
+              <span>{feedback}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className={`min-h-[32px] min-w-[32px] rounded-lg flex items-center justify-center cursor-pointer shrink-0 ${
+                isPendingWarn ? "hover:bg-amber-200/50" : "hover:bg-white/10"
+              }`}
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* RESULT APPLICATION MAIN NAVIGATION TABS (DESKTOP) */}
       <div className={`hidden md:flex flex-wrap items-center gap-2 border-b pb-2 ${
@@ -2726,8 +2805,7 @@ ${portalUrl}
                 <div>
                   <span className="font-black text-sm block">ഉസ്താദ് പ്രിവ്യൂ / മോഡ് സജീവമാണ് ({loggedInUsthad.name})</span>
                   <span className="text-slate-600 text-xs font-medium">
-                    നിങ്ങൾക്ക് നിയുക്തമായ {loggedInUsthad.classLevel}
-                    {activeDivision !== "All" ? ` • Division ${activeDivision} (${activeScopeLabel})` : " (എല്ലാ ഡിവിഷനുകളും)"} വിദ്യാർത്ഥികളുടെ മാർക്കുകൾ മാത്രമാണ് ഇവിടെ കാണുന്നത്.
+                    നിങ്ങൾക്ക് നിയുക്തമായ {formatUsthadAssignmentsSummary(loggedInUsthad)} വിദ്യാർത്ഥികളുടെ മാർക്കുകൾ മാത്രമാണ് ഇവിടെ കാണുന്നത്.
                   </span>
                 </div>
               </div>
@@ -3063,19 +3141,46 @@ ${portalUrl}
             )}
           </div>
 
-          {/* USTHAD LOCKED CLASS & DIVISION INDICATOR (No switching to other classes/divisions) */}
+          {/* USTHAD LOCKED CLASS & DIVISION INDICATOR (Switch only across authorized cohorts) */}
           {loggedInUsthad && (
             <div className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
               isDark ? "bg-slate-900/80 border-amber-700/50 text-amber-200" : "bg-amber-50/70 border-amber-300 text-amber-950"
             }`}>
-              <div className="flex items-center gap-2 font-bold">
+              <div className="flex flex-wrap items-center gap-2 font-bold">
                 <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>നിങ്ങളുടെ ക്ലാസ്സ് & ഡിവിഷൻ:</span>
-                <span className="px-2.5 py-1 rounded-xl bg-amber-600 text-white font-black font-mono text-xs">
-                  {loggedInUsthad.classLevel}{activeDivision !== "All" ? ` • Division ${activeDivision} (${activeScopeLabel})` : " • എല്ലാ ഡിവിഷനുകളും"}
-                </span>
+                {usthadAssignedCohorts.length > 1 ? (
+                  <div className="inline-flex flex-wrap items-center gap-1">
+                    {usthadAssignedCohorts.map((c) => {
+                      const isCur = c.classLevel === selectedClass && c.division === activeDivision;
+                      return (
+                        <button
+                          key={`${c.classLevel}_${c.division}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedClass(c.classLevel);
+                            setSelectedDivision(c.division);
+                          }}
+                          className={`px-2.5 py-1 rounded-xl font-black font-mono text-xs cursor-pointer border transition ${
+                            isCur
+                              ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
+                              : isDark
+                              ? "bg-slate-950 text-amber-200 border-amber-700/60 hover:bg-slate-800"
+                              : "bg-white text-amber-900 border-amber-300 hover:bg-amber-100"
+                          }`}
+                        >
+                          {formatCohortShortLabel(c)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-xl bg-amber-600 text-white font-black font-mono text-xs">
+                    {selectedClass}{activeDivision !== "All" ? ` • Division ${activeDivision} (${activeScopeLabel})` : " • എല്ലാ ഡിവിഷനുകളും"}
+                  </span>
+                )}
               </div>
-              <span className="text-[11px] font-bold font-mono text-amber-800 dark:text-amber-300">
+              <span className="text-[11px] font-bold font-mono text-amber-800 dark:text-amber-300 tabular-nums">
                 ആകെ {activeDivisionStudents.length} വിദ്യാർത്ഥികൾ
               </span>
             </div>
@@ -4987,6 +5092,8 @@ ${portalUrl}
               resultsData={resultsData}
               workspaceStudents={workspaceStudents}
               examSettings={examSettings}
+              classSignatureLabel={resolvedClassSig}
+              headSignatureLabel={resolvedHeadSig}
             />
           </div>
 
@@ -5122,17 +5229,17 @@ ${portalUrl}
             <div className="pt-10 flex items-center justify-between text-xs text-slate-800">
               <div className="text-center space-y-6">
                 <div className="h-6"></div>
-                <div className="border-t-2 border-slate-800 px-8 font-bold">ക്ലാസ് അദ്ധ്യാപകൻ</div>
+                <div className="border-t-2 border-slate-800 px-6 font-bold">{resolvedClassSig}</div>
               </div>
 
               <div className="text-center space-y-6">
                 <div className="h-6"></div>
-                <div className="border-t-2 border-slate-800 px-8 font-bold">പരീക്ഷാ കൺട്രോളർ</div>
+                <div className="border-t-2 border-slate-800 px-6 font-bold">പരീക്ഷാ കൺട്രോളർ / Exam Controller</div>
               </div>
 
               <div className="text-center space-y-6">
                 <div className="h-6"></div>
-                <div className="border-t-2 border-slate-800 px-8 font-bold">സദർ മുഅല്ലിം / പ്രിൻസിപ്പാൾ</div>
+                <div className="border-t-2 border-slate-800 px-6 font-bold">{resolvedHeadSig}</div>
               </div>
             </div>
 
@@ -6640,19 +6747,14 @@ ${portalUrl}
                         <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
                           പ്രഖ്യാപന സമയം: <span className="font-mono">{formatDeadlineDisplayMl(examSettings.scheduledPublishTime)}</span>
                         </div>
-                        {!isDeadlineExpired(examSettings.scheduledPublishTime) ? (
-                          <LiveCountdownTimer
-                            target={examSettings.scheduledPublishTime}
-                            label="ബാക്കി സമയം:"
-                            variant="compact"
-                            tone="indigo"
-                            expiredLabel="ഫലം പ്രസിദ്ധീകരിച്ചു"
-                          />
-                        ) : (
-                          <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-                            ✓ പ്രഖ്യാപന സമയം എത്തിക്കഴിഞ്ഞു
-                          </span>
-                        )}
+                        <LiveCountdownTimer
+                          target={examSettings.scheduledPublishTime}
+                          label="ബാക്കി സമയം:"
+                          variant="compact"
+                          tone="indigo"
+                          expiredLabel="✓ പ്രഖ്യാപന സമയം എത്തിക്കഴിഞ്ഞു"
+                          onRefresh={handleInPlaceTimerRefresh}
+                        />
                       </div>
                     )}
                   </div>
@@ -7609,8 +7711,8 @@ ${portalUrl}
         initialStudentToEdit={quickEditStudent}
         defaultClass={selectedClass}
         defaultDivision={activeDivision !== "All" ? activeDivision : "A"}
-        lockedClassLevel={loggedInUsthad ? loggedInUsthad.classLevel : undefined}
-        lockedDivision={loggedInUsthad && loggedInUsthad.division && loggedInUsthad.division !== "All" ? loggedInUsthad.division : undefined}
+        lockedClassLevel={loggedInUsthad ? selectedClass : undefined}
+        lockedDivision={loggedInUsthad && activeDivision !== "All" ? activeDivision : undefined}
         onUpsertStudents={(upserted) => {
           handleImportFromSamastha(upserted);
         }}

@@ -2,10 +2,16 @@
 // Aligned strictly with the official Samastha Kerala Jam'iyyathul Mu'allimeen Central Council (SKJMCC)
 // and Samastha Kerala Islam Matha Vidyabhyasa Board (SKIMVB) 2026 Board Examination Syllabus.
 
-import { db } from "../firebase";
+import { db, auth } from "../firebase";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { SubjectMarkSplitConfig, SubjectCategoryItem, SubjectTermBlueprint, TermBlueprintKey } from "../types";
 import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
+import {
+  computeFastDigest,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "../utils/firestoreQuotaGuard";
 
 export const DEFAULT_SUBJECT_CATEGORIES: SubjectCategoryItem[] = [
   { id: "quran", nameMl: "ഖുർആൻ / തജ്‌വീദ്", nameEn: "Quran", colorKey: "emerald", order: 1 },
@@ -203,12 +209,19 @@ export async function saveSubjectCategories(
             body: JSON.stringify({ directory: cleanDir, categories: cleanCategories }),
           })
         )
+        .then((res) => Boolean(res && res.ok))
         .catch((err) => {
           console.warn("Failed to persist subject categories to server:", err);
-          return null;
+          return false;
         });
 
       const firestorePromise = (async () => {
+        if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
+        const catsDigest = computeFastDigest(JSON.stringify(cleanCategories));
+        const catsFpKey = "fs_subject_cats_fp";
+        try {
+          if (localStorage.getItem(catsFpKey) === catsDigest) return true;
+        } catch {}
         try {
           await setDoc(
             doc(db, "system_settings", "subject_directory"),
@@ -218,14 +231,22 @@ export async function saveSubjectCategories(
             },
             { merge: true }
           );
+          try { localStorage.setItem(catsFpKey, catsDigest); } catch {}
           return true;
         } catch (fsErr) {
+          if (isFirestoreQuotaError(fsErr)) {
+            tripFirestoreQuotaCircuitBreaker(fsErr);
+            return false;
+          }
           console.warn("Firestore categories save notice:", fsErr);
           return false;
         }
       })();
 
-      await Promise.allSettled([serverPromise, firestorePromise]);
+      const [srvRes, fsRes] = await Promise.allSettled([serverPromise, firestorePromise]);
+      const srvOk = srvRes.status === "fulfilled" && srvRes.value === true;
+      const fsOk = fsRes.status === "fulfilled" && fsRes.value === true;
+      return srvOk || fsOk;
     }
     return true;
   } catch (e) {
@@ -308,27 +329,42 @@ export async function saveMasterSubjectsDirectory(
             body: JSON.stringify({ directory: cleanDir, categories: cleanCategories })
           })
         )
+        .then(res => Boolean(res && res.ok))
         .catch(err => {
           console.warn("Failed to persist subject directory to server:", err);
-          return null;
+          return false;
         });
 
-      // 2. Persist to Firestore system_settings/subject_directory
+      // 2. Persist to Firestore system_settings/subject_directory (hash-deduplicated & quota-guarded)
       const firestorePromise = (async () => {
+        if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
+        const dirDigest = computeFastDigest(JSON.stringify({ directory: cleanDir, categories: cleanCategories }));
+        const dirFpKey = "fs_subject_dir_fp";
+        try {
+          if (localStorage.getItem(dirFpKey) === dirDigest) return true;
+        } catch {}
         try {
           await setDoc(doc(db, "system_settings", "subject_directory"), {
             directory: cleanDir,
             categories: cleanCategories,
             updatedAt: serverTimestamp()
           }, { merge: true });
+          try { localStorage.setItem(dirFpKey, dirDigest); } catch {}
           return true;
         } catch (fsErr) {
+          if (isFirestoreQuotaError(fsErr)) {
+            tripFirestoreQuotaCircuitBreaker(fsErr);
+            return false;
+          }
           console.warn("Firestore save notice:", fsErr);
           return false;
         }
       })();
 
-      await Promise.allSettled([serverPromise, firestorePromise]);
+      const [srvRes, fsRes] = await Promise.allSettled([serverPromise, firestorePromise]);
+      const srvOk = srvRes.status === "fulfilled" && srvRes.value === true;
+      const fsOk = fsRes.status === "fulfilled" && fsRes.value === true;
+      return srvOk || fsOk;
     }
     return true;
   } catch (e) {
@@ -407,10 +443,22 @@ export function resetMasterSubjectsDirectory(): void {
       .catch(err => console.warn("Failed to reset server subject directory:", err));
 
     try {
-      setDoc(doc(db, "system_settings", "subject_directory"), {
-        directory: DEFAULT_MASTER_SUBJECTS_DIRECTORY,
-        updatedAt: serverTimestamp()
-      }, { merge: true }).catch(err => console.warn("Failed to reset firestore subject directory:", err));
+      if (auth?.currentUser?.uid && !isFirestoreWritesPaused()) {
+        setDoc(doc(db, "system_settings", "subject_directory"), {
+          directory: DEFAULT_MASTER_SUBJECTS_DIRECTORY,
+          updatedAt: serverTimestamp()
+        }, { merge: true })
+          .then(() => {
+            try { localStorage.removeItem("fs_subject_dir_fp"); } catch {}
+          })
+          .catch(err => {
+            if (isFirestoreQuotaError(err)) {
+              tripFirestoreQuotaCircuitBreaker(err);
+            } else {
+              console.warn("Failed to reset firestore subject directory:", err);
+            }
+          });
+      }
     } catch (e) {}
   } catch (e) {
     console.error("Failed to reset master subjects directory:", e);

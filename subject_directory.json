@@ -1,0 +1,375 @@
+{
+  "directory": {
+    "1": [
+      {
+        "isCustom": true,
+        "id": "class_1_1795272452935",
+        "category": "general",
+        "nameEn": "വായന",
+        "nameMl": "വായന",
+        "defaultOrder": 1
+      },
+      {
+        "nameMl": "എഴുത്ത്",
+        "defaultOrder": 2,
+        "isCustom": true,
+        "category": "general",
+        "nameEn": "എഴുത്ത്",
+        "id": "class_1_1795272470266"
+      },
+      {
+        "category": "fiqh",
+        "nameMl": "ദീനിയ്യാത്ത് & അഖ്‌ലാഖ്",
+        "isCustom": true,
+        "defaultOrder": 3,
+        "nameEn": "ദീനിയ്യാത്ത് & അഖ്‌ലാഖ്",
+        "id": "class_1_1795272482526"
+      },
+      {
+        "isCustom": true,
+        "category": "general",
+        "nameMl": "ഇംലാഅ്",
+        "nameEn": "ഇംലാഅ്",
+        "id": "class_1_1795272499010",
+        "defaultOrder": 4
+      }
+    ],
+    "2": [
+      {
+        "nameMl": "ഖുർആൻ",
+        "category": "quran",
+        "isCustom": true,
+        "id": "class_2_1795272554655",
+        "defaultOrder": 1,
+        "nameEn": "ഖുർആൻ"
+      },
+      {
+        "id": "class_2_1795272569041",
+        "category": "quran",
+        "nameEn": "ഹിഫ്ള്",
+        "isCustom": true,
+        "nameMl": "ഹിഫ്ള്",
+        "defaultOrder": 2
+      },
+      {
+        "nameEn": "ഫിഖ്ഹ്",
+        "nameMl": "ഫിഖ്ഹ്",
+        "id": "class_2_1795272583398",
+        "category": "fiqh",
+        "isCustom": true,
+        "defaultOrder": 3
+      },
+      {
+        "isCustom": true,
+        "id": "class_2_1795272598238",
+        "category": "aqeeda",
+        "nameMl": "അഖീദ",
+        "defaultOrder": 4,
+        "nameEn": "അഖീദ"
+      },
+      {
+        "nameEn": "ലിസാൻ",
+        "defaultOrder": 5,
+        "isCustom": true,
+        "nameMl": "ലിസാൻ",
+        "id": "class_2_1795272613569",
+        "category": "lisan"
+      },
+      {
+        "id": "class_2_1795272664337",
+        "nameEn": "ഇഹ്സാൻ",
+        "category": "general",
+        "isCustom": true,
+        "defaultOrder": 6,
+        "nameMl": "ഇഹ്സാൻ"
+      }
+    ],
+    "3": [
+      {
+        "isCustom": true,
+        "category": "quran",
+        "nameMl": "ഖുർആൻ",
+        "nameEn": "ഖുർആൻ",
+        "defaultOrder": 1,
+        "id": "class_3_1795273771648"
+      },
+      {
+        "nameEn": "ഹിഫ്ള്",
+        "defaultOrder": 2,
+        "nameMl": "ഹിഫ്ള്",
+        "id": "class_3_1795273788486",
+        "isCustom": true,
+        "category": "quran"
+      },
+      {
+        "nameMl": "ഫിഖ്ഹ്",
+        "defaultOrder": 3,
+        "category": "fiqh",
+        "isCustom": true,
+        "nameEn": "ഫിഖ്ഹ്",
+        "id": "class_3_1795273807544"
+      },
+      {
+        "nameEn": "അഖീദ",
+        "category": "aqeeda",
+        "id": "class_3_1795273825619",
+        "isCustom": true,
+        "nameMl": "അഖീദ",
+        "defaultOrder": 4
+      },
+      {
+        "nameEn": "താരീഖ്",
+        "defaultOrder": 5,
+        "nameMl": "താരീഖ്",
+        "category": "thareekh",
+        "id": "class_3_1795273850050",
+        "isCustom": true
+      },
+      {
+        "defaultOrder": 6,
+        "nameEn": "ലിസാൻ",
+        "id": "class_3_1795273860059",
+        "category": "lisan",
+        "nameMl": "ലിസാൻ",
+        "isCustom": true
+      },
+      {
+        "nameMl": "ഇഹ്സാൻ",
+        "defaultOrder": 7,
+        "isCustom": true,
+        "category": "general",
+        "id": "class_3_1795273875945",
+        "nameEn": "ഇഹ്സാൻ"
+      },
+      {
+        "category": "fiqh",
+        "isCustom": true,
+        "nameEn": "പ്രാക്ടിക്കൽ",
+        "nameMl": "പ്രാക്ടിക്കൽ",
+        "id": "class_3_1795273894382",
+        "defaultOrder": 8
+      }
+    ],
+    "4": [],
+    "5": [],
+    "6": [],
+    "7": [],
+    "8": [],
+    "9": [],
+    "10": [],
+    "11": [],
+    "12": [],
+    "Class 1": [
+      {
+        "isCustom": true,
+        "id": "class_1_1795272452935",
+        "category": "general",
+        "nameEn": "വായന",
+        "nameMl": "വായന",
+        "defaultOrder": 1
+      },
+      {
+        "nameMl": "എഴുത്ത്",
+        "defaultOrder": 2,
+        "isCustom": true,
+        "category": "general",
+        "nameEn": "എഴുത്ത്",
+        "id": "class_1_1795272470266"
+      },
+      {
+        "category": "fiqh",
+        "nameMl": "ദീനിയ്യാത്ത് & അഖ്‌ലാഖ്",
+        "isCustom": true,
+        "defaultOrder": 3,
+        "nameEn": "ദീനിയ്യാത്ത് & അഖ്‌ലാഖ്",
+        "id": "class_1_1795272482526"
+      },
+      {
+        "isCustom": true,
+        "category": "general",
+        "nameMl": "ഇംലാഅ്",
+        "nameEn": "ഇംലാഅ്",
+        "id": "class_1_1795272499010",
+        "defaultOrder": 4
+      }
+    ],
+    "Class 2": [
+      {
+        "nameMl": "ഖുർആൻ",
+        "category": "quran",
+        "isCustom": true,
+        "id": "class_2_1795272554655",
+        "defaultOrder": 1,
+        "nameEn": "ഖുർആൻ"
+      },
+      {
+        "id": "class_2_1795272569041",
+        "category": "quran",
+        "nameEn": "ഹിഫ്ള്",
+        "isCustom": true,
+        "nameMl": "ഹിഫ്ള്",
+        "defaultOrder": 2
+      },
+      {
+        "nameEn": "ഫിഖ്ഹ്",
+        "nameMl": "ഫിഖ്ഹ്",
+        "id": "class_2_1795272583398",
+        "category": "fiqh",
+        "isCustom": true,
+        "defaultOrder": 3
+      },
+      {
+        "isCustom": true,
+        "id": "class_2_1795272598238",
+        "category": "aqeeda",
+        "nameMl": "അഖീദ",
+        "defaultOrder": 4,
+        "nameEn": "അഖീദ"
+      },
+      {
+        "nameEn": "ലിസാൻ",
+        "defaultOrder": 5,
+        "isCustom": true,
+        "nameMl": "ലിസാൻ",
+        "id": "class_2_1795272613569",
+        "category": "lisan"
+      },
+      {
+        "id": "class_2_1795272664337",
+        "nameEn": "ഇഹ്സാൻ",
+        "category": "general",
+        "isCustom": true,
+        "defaultOrder": 6,
+        "nameMl": "ഇഹ്സാൻ"
+      }
+    ],
+    "Class 3": [
+      {
+        "isCustom": true,
+        "category": "quran",
+        "nameMl": "ഖുർആൻ",
+        "nameEn": "ഖുർആൻ",
+        "defaultOrder": 1,
+        "id": "class_3_1795273771648"
+      },
+      {
+        "nameEn": "ഹിഫ്ള്",
+        "defaultOrder": 2,
+        "nameMl": "ഹിഫ്ള്",
+        "id": "class_3_1795273788486",
+        "isCustom": true,
+        "category": "quran"
+      },
+      {
+        "nameMl": "ഫിഖ്ഹ്",
+        "defaultOrder": 3,
+        "category": "fiqh",
+        "isCustom": true,
+        "nameEn": "ഫിഖ്ഹ്",
+        "id": "class_3_1795273807544"
+      },
+      {
+        "nameEn": "അഖീദ",
+        "category": "aqeeda",
+        "id": "class_3_1795273825619",
+        "isCustom": true,
+        "nameMl": "അഖീദ",
+        "defaultOrder": 4
+      },
+      {
+        "nameEn": "താരീഖ്",
+        "defaultOrder": 5,
+        "nameMl": "താരീഖ്",
+        "category": "thareekh",
+        "id": "class_3_1795273850050",
+        "isCustom": true
+      },
+      {
+        "defaultOrder": 6,
+        "nameEn": "ലിസാൻ",
+        "id": "class_3_1795273860059",
+        "category": "lisan",
+        "nameMl": "ലിസാൻ",
+        "isCustom": true
+      },
+      {
+        "nameMl": "ഇഹ്സാൻ",
+        "defaultOrder": 7,
+        "isCustom": true,
+        "category": "general",
+        "id": "class_3_1795273875945",
+        "nameEn": "ഇഹ്സാൻ"
+      },
+      {
+        "category": "fiqh",
+        "isCustom": true,
+        "nameEn": "പ്രാക്ടിക്കൽ",
+        "nameMl": "പ്രാക്ടിക്കൽ",
+        "id": "class_3_1795273894382",
+        "defaultOrder": 8
+      }
+    ],
+    "Class 4": [],
+    "Class 5": [],
+    "Class 6": [],
+    "Class 7": [],
+    "Class 8": [],
+    "Class 9": [],
+    "Class 10": [],
+    "Class 11": [],
+    "Class 12": [],
+    "+1": [],
+    "+2": []
+  },
+  "categories": [
+    {
+      "id": "quran",
+      "nameMl": "ഖുർആൻ",
+      "nameEn": "Quran",
+      "colorKey": "emerald",
+      "order": 1
+    },
+    {
+      "id": "fiqh",
+      "nameMl": "ഫിഖ്ഹ്",
+      "nameEn": "Islamic Jurisprudence",
+      "colorKey": "sky",
+      "order": 2
+    },
+    {
+      "id": "aqeeda",
+      "nameMl": "അഖീദ",
+      "nameEn": "Faith / Theology",
+      "colorKey": "amber",
+      "order": 3
+    },
+    {
+      "id": "thareekh",
+      "nameMl": "താരീഖ്",
+      "nameEn": "Islamic History",
+      "colorKey": "purple",
+      "order": 4
+    },
+    {
+      "id": "lisan",
+      "nameMl": "ലിസാനുൽ ഖുർആൻ",
+      "nameEn": "Lisanul Quran",
+      "colorKey": "indigo",
+      "order": 5
+    },
+    {
+      "id": "akhlaq",
+      "nameMl": "അഖ്‌ലാഖ്",
+      "nameEn": "Aqlakh",
+      "colorKey": "rose",
+      "order": 6
+    },
+    {
+      "id": "duroosul_ihsan_mws42cix",
+      "nameMl": "ദുറൂസുൽ ഇഹ്സാൻ",
+      "nameEn": "Duroosul ihsan",
+      "colorKey": "sky",
+      "order": 7
+    }
+  ]
+}

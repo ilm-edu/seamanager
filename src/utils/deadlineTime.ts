@@ -20,18 +20,18 @@ export function parseDeadlineTimestampMs(val?: string | null): number | null {
     return new Date(Number(y), Number(m) - 1, Number(d), 23, 59, 59, 999).getTime();
   }
 
-  // Naive local datetime YYYY-MM-DDTHH:mm(:ss)?
-  const naiveDt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
-  if (naiveDt) {
-    const [, y, m, d, hh, mm, ss] = naiveDt;
+  // Datetime YYYY-MM-DDTHH:mm(:ss)?(Z|[+-]...) parsed as local wall-clock time
+  const dtMatch = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s);
+  if (dtMatch) {
+    const [, y, m, d, hh, mm, ss] = dtMatch;
     return new Date(
       Number(y),
       Number(m) - 1,
       Number(d),
       Number(hh),
       Number(mm),
-      ss !== undefined ? Number(ss) : 59,
-      ss !== undefined ? 0 : 999
+      ss !== undefined ? Number(ss) : 0,
+      0
     ).getTime();
   }
 

@@ -21,6 +21,8 @@ import {
   ChevronDown,
   Save,
   KeyRound,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import { Student } from "../types";
 import { ClassDivisionEntry, downloadMasterStudentExcel } from "../utils/centralHubSync";
@@ -80,6 +82,12 @@ export interface Step2StudentsTabProps {
   setClassDivisionsMap: React.Dispatch<
     React.SetStateAction<Record<string, ClassDivisionEntry[]>>
   >;
+  onRemoveDivisionWithStudents?: (
+    classLevel: string,
+    division: string,
+    action: "delete_students" | "move_to_a",
+    targetDivision?: string
+  ) => void;
   onSaveBatchStudents: (e: React.FormEvent) => void;
   onLoadCohortNames: () => void;
   onRemovePlaceholderIds: (ids: Set<string>) => void;
@@ -196,6 +204,7 @@ export default function Step2StudentsTab({
   matchingCohortPlaceholders,
   classDivisionsMap,
   setClassDivisionsMap,
+  onRemoveDivisionWithStudents,
   onSaveBatchStudents,
   onLoadCohortNames,
   onRemovePlaceholderIds,
@@ -258,7 +267,12 @@ export default function Step2StudentsTab({
   onBackToStep1,
   onProceedToStep3,
 }: Step2StudentsTabProps) {
-  const [confirmRemoveDivKey, setConfirmRemoveDivKey] = useState<string | null>(null);
+  const [divisionRemovalModal, setDivisionRemovalModal] = useState<{
+    cls: string;
+    div: string;
+    count: number;
+    dIdx: number;
+  } | null>(null);
   const [confirmClearPlaceholders, setConfirmClearPlaceholders] = useState(false);
   const [showMobileQuickAdd, setShowMobileQuickAdd] = useState(false);
 
@@ -535,9 +549,10 @@ export default function Step2StudentsTab({
                     <div className="flex flex-wrap gap-2 items-center">
                       {activeDivsForBatch.map((dConfig, dIdx) => {
                         const d = dConfig.division;
-                        const isSelected = batchDivision === d;
+                        const normD = (d || "A").trim().toUpperCase();
+                        const isSelected = (batchDivision || "A").trim().toUpperCase() === normD;
                         const countInDiv = students.filter(
-                          (s) => s.classLevel === batchClass && (s.division || "A") === d
+                          (s) => s.classLevel === batchClass && (s.division || "A").trim().toUpperCase() === normD
                         ).length;
                         const rowKey = `${dConfig.id || d}-${dIdx}`;
 
@@ -570,71 +585,47 @@ export default function Step2StudentsTab({
                             </button>
 
                             {activeDivsForBatch.length > 1 && (
-                              confirmRemoveDivKey === rowKey ? (
-                                <div className="flex items-center gap-1 px-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updatedList = activeDivsForBatch.filter(
-                                        (_, i) => i !== dIdx
-                                      );
-                                      setClassDivisionsMap({
-                                        ...classDivisionsMap,
-                                        [batchClass]: updatedList,
-                                      });
-                                      if (batchDivision === d) {
-                                        setBatchDivision(updatedList[0]?.division || "A");
-                                      }
-                                      setConfirmRemoveDivKey(null);
-                                      onShowToast(
-                                        lang === "ml"
-                                          ? `${batchClass} ഡിവിഷൻ ${d} ഒഴിവാക്കി.`
-                                          : `Removed Division ${d} from ${batchClass}.`,
-                                        "info"
-                                      );
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-                                  >
-                                    {lang === "ml" ? "നീക്കാം" : "Remove"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmRemoveDivKey(null)}
-                                    className="px-1.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer"
-                                  >
-                                    {lang === "ml" ? "വേണ്ട" : "No"}
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (countInDiv > 0) {
-                                      setConfirmRemoveDivKey(rowKey);
-                                    } else {
-                                      const updatedList = activeDivsForBatch.filter(
-                                        (_, i) => i !== dIdx
-                                      );
-                                      setClassDivisionsMap({
-                                        ...classDivisionsMap,
-                                        [batchClass]: updatedList,
-                                      });
-                                      if (batchDivision === d) {
-                                        setBatchDivision(updatedList[0]?.division || "A");
-                                      }
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (countInDiv > 0) {
+                                    setDivisionRemovalModal({
+                                      cls: batchClass,
+                                      div: d,
+                                      count: countInDiv,
+                                      dIdx,
+                                    });
+                                  } else if (onRemoveDivisionWithStudents) {
+                                    onRemoveDivisionWithStudents(batchClass, d, "delete_students");
+                                  } else {
+                                    const updatedList = activeDivsForBatch.filter(
+                                      (_, i) => i !== dIdx
+                                    );
+                                    setClassDivisionsMap({
+                                      ...classDivisionsMap,
+                                      [batchClass]: updatedList,
+                                    });
+                                    if (batchDivision === d) {
+                                      setBatchDivision(updatedList[0]?.division || "A");
                                     }
-                                  }}
-                                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer"
-                                  title={
-                                    lang === "ml"
-                                      ? `ഡിവിഷൻ ${d} നീക്കം ചെയ്യുക`
-                                      : `Remove Division ${d}`
+                                    onShowToast(
+                                      lang === "ml"
+                                        ? `${batchClass} ഡിവിഷൻ ${d} ഒഴിവാക്കി.`
+                                        : `Removed Division ${d} from ${batchClass}.`,
+                                      "info"
+                                    );
                                   }
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )
+                                }}
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer"
+                                title={
+                                  lang === "ml"
+                                    ? `ഡിവിഷൻ ${d} നീക്കം ചെയ്യുക`
+                                    : `Remove Division ${d}`
+                                }
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
                         );
@@ -1388,13 +1379,11 @@ export default function Step2StudentsTab({
                             onChange={(e) => onUpdateBulkField(idx, "division", e.target.value)}
                             className="min-h-[40px] px-2 border border-slate-300 rounded-xl bg-white text-xs font-bold uppercase"
                           >
-                            {defaultDivisions.map((d) => (
+                            {Array.from(new Set([...defaultDivisions, "E", "F"])).map((d) => (
                               <option key={d} value={d}>
                                 {d}
                               </option>
                             ))}
-                            <option value="E">E</option>
-                            <option value="F">F</option>
                           </select>
                           <input
                             type="text"
@@ -1767,13 +1756,11 @@ export default function Step2StudentsTab({
                               }
                               className="p-1.5 border border-slate-300 rounded-lg font-bold text-xs bg-white uppercase text-slate-800"
                             >
-                              {defaultDivisions.map((d) => (
+                              {Array.from(new Set([...defaultDivisions, "E", "F"])).map((d) => (
                                 <option key={d} value={d}>
                                   {d}
                                 </option>
                               ))}
-                              <option value="E">E</option>
-                              <option value="F">F</option>
                             </select>
                           </td>
                           {shiftsCount > 1 && (
@@ -2176,6 +2163,108 @@ export default function Step2StudentsTab({
         nextLabel={lang === "ml" ? "അടുത്തത്: ഹാളുകൾ" : "Next: Exam Halls"}
         onNext={onProceedToStep3}
       />
+
+      {/* DIVISION REMOVAL CHOICE MODAL (PREVENT GHOST STUDENTS) */}
+      {divisionRemovalModal && (() => {
+        const { cls, div, count, dIdx } = divisionRemovalModal;
+        const normDiv = (div || "A").trim().toUpperCase();
+        const remainingDivs = activeDivsForBatch.filter((_, i) => i !== dIdx);
+        const targetMoveDiv =
+          normDiv === "A"
+            ? (remainingDivs[0]?.division || "B").trim().toUpperCase()
+            : "A";
+
+        return (
+          <div
+            className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
+            onClick={() => setDivisionRemovalModal(null)}
+          >
+            <div
+              className="bg-white rounded-3xl max-w-md w-full border border-slate-200 p-6 space-y-4 shadow-2xl text-slate-900"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm sm:text-base text-slate-900">
+                      {lang === "ml"
+                        ? `${formatClassLabel(cls, lang)} - ഡിവിഷൻ ${div} നീക്കം ചെയ്യണോ?`
+                        : `Remove ${cls} - Division ${div}?`}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                      {lang === "ml"
+                        ? `ഈ ഡിവിഷനിൽ നിലവിൽ ${count} കുട്ടികൾ ഉണ്ട്.`
+                        : `There are currently ${count} student(s) in this division.`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDivisionRemovalModal(null)}
+                  className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                {lang === "ml"
+                  ? `ഡിവിഷൻ മാത്രം ഒഴിവാക്കിയാൽ പിന്നീട് ഇതേ ഡിവിഷൻ വീണ്ടും ചേർക്കുമ്പോൾ പഴയ കുട്ടികളുടെ പേരുകൾ തിരികെ വരാൻ സാധ്യതയുണ്ട്. അതിനാൽ താഴെയുള്ളതിൽ ഒന്ന് തിരഞ്ഞെടുക്കുക:`
+                  : `Deleting only the division label can cause old students to reappear if you re-add this division later. Choose what to do with the ${count} enrolled student(s):`}
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onRemoveDivisionWithStudents) {
+                      onRemoveDivisionWithStudents(cls, div, "move_to_a", targetMoveDiv);
+                    }
+                    setDivisionRemovalModal(null);
+                  }}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === "ml"
+                      ? `കുട്ടികളെ ഡിവിഷൻ ${targetMoveDiv}-ലേക്ക് മാറ്റുക (${count} കുട്ടികൾ)`
+                      : `Move ${count} Students to Division ${targetMoveDiv}`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onRemoveDivisionWithStudents) {
+                      onRemoveDivisionWithStudents(cls, div, "delete_students");
+                    }
+                    setDivisionRemovalModal(null);
+                  }}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === "ml"
+                      ? `ഡിവിഷനും ${count} കുട്ടികളെയും പൂർണ്ണമായി ഡിലീറ്റ് ചെയ്യുക`
+                      : `Delete Division & All ${count} Students`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDivisionRemovalModal(null)}
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
+                >
+                  {lang === "ml" ? "റദ്ദാക്കുക" : "Cancel"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

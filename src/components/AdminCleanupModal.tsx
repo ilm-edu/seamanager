@@ -1,64 +1,145 @@
-import React, { useState } from 'react';
-import { ShieldAlert, Trash2, X, RefreshCcw } from 'lucide-react';
-import { db, auth } from '../firebase';
-import { doc, deleteDoc, collection, getDocs, writeBatch } from 'firebase/firestore';
+import React, { useState, useEffect } from "react";
+import { ShieldAlert, Trash2, X, RefreshCcw, Layers, Globe } from "lucide-react";
+import { db, auth } from "../firebase";
+import { doc, collection, getDocs, getCountFromServer, query, where, writeBatch, DocumentReference } from "firebase/firestore";
+import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
 
 interface AdminCleanupModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+type CleanupScope = "workspace" | "global";
+
 export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModalProps) {
+  const [scope, setScope] = useState<CleanupScope>("workspace");
   const [isProcessing, setIsProcessing] = useState(false);
-  const [confirmation, setConfirmation] = useState('');
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState("");
+  const [previewCounts, setPreviewCounts] = useState<{ results: number; tarbiyah: number; suggestions: number } | null>(null);
+  const [isCounting, setIsCounting] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; type: "info" | "success" | "error" } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const loadCounts = async () => {
+      const user = auth.currentUser;
+      if (!user || user.isAnonymous || !db) return;
+      setIsCounting(true);
+      try {
+        if (scope === "global") {
+          const [resSnap, tarSnap, sugSnap] = await Promise.all([
+            getCountFromServer(collection(db, "madrasa_results")),
+            getCountFromServer(collection(db, "tarbiyah_cycles")),
+            getCountFromServer(collection(db, "suggestions"))
+          ]);
+          if (active) {
+            setPreviewCounts({
+              results: resSnap.data().count,
+              tarbiyah: tarSnap.data().count,
+              suggestions: sugSnap.data().count
+            });
+          }
+        } else {
+          const [resSnap, tarSnap] = await Promise.all([
+            getCountFromServer(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid))),
+            getCountFromServer(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid)))
+          ]);
+          if (active) {
+            setPreviewCounts({
+              results: resSnap.data().count,
+              tarbiyah: tarSnap.data().count,
+              suggestions: 0
+            });
+          }
+        }
+      } catch {
+        if (active) setPreviewCounts(null);
+      } finally {
+        if (active) setIsCounting(false);
+      }
+    };
+    void loadCounts();
+    return () => { active = false; };
+  }, [isOpen, scope]);
 
   if (!isOpen) return null;
 
   const handleCleanup = async () => {
-    if (confirmation !== 'DELETE') return;
+    if (confirmation !== "DELETE") return;
     setIsProcessing(true);
-    setFeedback('Starting cleanup...');
+    setFeedback({ text: "ക്ലീനപ്പ് ആരംഭിക്കുന്നു...", type: "info" });
 
     try {
       const user = auth.currentUser;
-      if (!user) throw new Error('Not authenticated');
-
-      // Collections to clean: suggestions, madrasa_results, tarbiyah_cycles
-      // Timetables are excluded.
-      // Institution specific data is in /institutions/{user.uid}/data/examMaster
-      
-      const collectionsToClean = [
-        'madrasa_results',
-        'tarbiyah_cycles',
-        'suggestions'
-      ];
-
-      const batch = writeBatch(db);
-
-      for (const colName of collectionsToClean) {
-        const querySnapshot = await getDocs(collection(db, colName));
-        querySnapshot.forEach((docSnap) => {
-          batch.delete(docSnap.ref);
-        });
+      if (!user || user.isAnonymous) {
+        throw new Error("സൂപ്പർ അഡ്മിൻ ഗൂഗിൾ അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യേണ്ടതുണ്ട്.");
       }
-      
-      // Clear examMaster data if exists
-      const examMasterRef = doc(db, 'institutions', user.uid, 'data', 'examMaster');
-      batch.delete(examMasterRef);
 
-      await batch.commit();
+      const refsToDelete: DocumentReference[] = [];
+      const seenPaths = new Set<string>();
+      const pushUniqueRef = (ref: DocumentReference) => {
+        if (!seenPaths.has(ref.path)) {
+          seenPaths.add(ref.path);
+          refsToDelete.push(ref);
+        }
+      };
 
-      // Also purge stale Tarbiyah cache keys from browser storage
+      if (scope === "global") {
+        const collectionsToClean = ["madrasa_results", "tarbiyah_cycles", "suggestions"];
+        for (const colName of collectionsToClean) {
+          const querySnapshot = await getDocs(collection(db, colName));
+          querySnapshot.forEach((docSnap) => pushUniqueRef(docSnap.ref));
+        }
+      } else {
+        const [ownResults, ownCyclesByOwner, ownCyclesByMadrasa] = await Promise.all([
+          getDocs(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid))),
+          getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid))),
+          getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.uid)))
+        ]);
+        ownResults.forEach((d) => pushUniqueRef(d.ref));
+        ownCyclesByOwner.forEach((d) => pushUniqueRef(d.ref));
+        ownCyclesByMadrasa.forEach((d) => pushUniqueRef(d.ref));
+        pushUniqueRef(doc(db, "madrasa_results", user.uid));
+      }
+
+      // Clear current institution examMaster doc if present
+      pushUniqueRef(doc(db, "institutions", user.uid, "data", "examMaster"));
+
+      // Chunk writes cleanly below Firestore's 500-op batch limit
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < refsToDelete.length; i += CHUNK_SIZE) {
+        const chunk = refsToDelete.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+
+      // Purge Express server JSON caches (tarbiyah_cycles.json & published_results.json)
+      const authHeaders = await getSuperAdminAuthHeaders(true);
+      const cacheRes = await fetch("/api/admin/cleanup-cache", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          scope: scope === "global" ? "all" : "workspace",
+          madrasaId: user.uid
+        })
+      });
+      if (!cacheRes.ok) {
+        const errData = await cacheRes.json().catch(() => ({}));
+        throw new Error(errData?.error || `സെർവർ കാഷ് ക്ലീനപ്പ് പരാജയപ്പെട്ടു (HTTP ${cacheRes.status})`);
+      }
+
+      // Purge stale Tarbiyah cache keys from browser storage
       try {
         const localKeysToRemove: string[] = [];
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (
             k &&
-            (k.startsWith('madrasa_tarbiyah_') ||
-              k.startsWith('tarbiyah_cycles_list_') ||
-              k.startsWith('tarbiyah_active_num_'))
+            (k.startsWith("madrasa_tarbiyah_") ||
+              k.startsWith("tarbiyah_cycles_list_") ||
+              k.startsWith("tarbiyah_active_num_"))
           ) {
             localKeysToRemove.push(k);
           }
@@ -68,50 +149,157 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
         const sessionKeysToRemove: string[] = [];
         for (let i = 0; i < sessionStorage.length; i++) {
           const k = sessionStorage.key(i);
-          if (k && k.startsWith('tarbiyah_fp_')) {
+          if (k && k.startsWith("tarbiyah_fp_")) {
             sessionKeysToRemove.push(k);
           }
         }
         sessionKeysToRemove.forEach((k) => sessionStorage.removeItem(k));
       } catch {}
 
-      setFeedback('Cleanup completed successfully!');
-      setTimeout(onClose, 2000);
+      setConfirmation("");
+      setFeedback({
+        text: `ക്ലീനപ്പ് പൂർത്തിയായി! (${refsToDelete.length} ഫയർസ്റ്റോർ രേഖകളും സെർവർ കാഷും നീക്കം ചെയ്തു)`,
+        type: "success"
+      });
+      setTimeout(onClose, 1800);
     } catch (e: any) {
-      setFeedback('Error: ' + e.message);
+      setFeedback({
+        text: "പിശക്: " + (e?.message || "ക്ലീനപ്പ് പരാജയപ്പെട്ടു"),
+        type: "error"
+      });
     } finally {
       setIsProcessing(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl">
-        <h2 className="text-xl font-black text-slate-900 flex items-center gap-2 mb-4">
-          <ShieldAlert className="text-red-500" /> Admin Data Cleanup
-        </h2>
-        <p className="text-sm text-slate-600 mb-4">
-          This will delete all data (except timetables). Type "DELETE" to confirm.
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 w-full max-w-md space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>അഡ്മിൻ ഡാറ്റ ക്ലീനപ്പ് (Data Cleanup)</span>
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isProcessing}
+            className="p-1 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+            aria-label="അടയ്ക്കുക"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Scope selector */}
+        <div className="space-y-2">
+          <label className="block text-[11px] font-bold text-slate-700">ക്ലീനപ്പ് പരിധി തിരഞ്ഞെടുക്കുക (Scope):</label>
+          <div className="grid grid-cols-1 gap-2">
+            <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${scope === "workspace" ? "bg-amber-50 border-amber-300" : "bg-slate-50 border-slate-200"}`}>
+              <input
+                type="radio"
+                name="cleanupScope"
+                value="workspace"
+                checked={scope === "workspace"}
+                onChange={() => setScope("workspace")}
+                disabled={isProcessing}
+                className="mt-0.5 accent-amber-600"
+              />
+              <div className="text-xs">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-amber-700" />
+                  <span>ഈ അഡ്മിൻ വർക്ക്‌സ്പെയ്സ് മാത്രം (Workspace Only)</span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  മറ്റു മദ്റസകളുടെ ഡാറ്റ തൊടാതെ നിങ്ങളുടെ ടെസ്റ്റ് വർക്ക്‌സ്പെയ്സും ലോക്കൽ കാഷും മാത്രം ക്ലിയർ ചെയ്യുന്നു.
+                </p>
+              </div>
+            </label>
+
+            <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${scope === "global" ? "bg-rose-50 border-rose-300" : "bg-slate-50 border-slate-200"}`}>
+              <input
+                type="radio"
+                name="cleanupScope"
+                value="global"
+                checked={scope === "global"}
+                onChange={() => setScope("global")}
+                disabled={isProcessing}
+                className="mt-0.5 accent-rose-600"
+              />
+              <div className="text-xs">
+                <div className="font-bold text-rose-900 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-rose-700" />
+                  <span>മുഴുവൻ റിസൾട്ട് & തർബിയ്യത്ത് ഡാറ്റയും (Global Reset)</span>
+                </div>
+                <p className="text-[11px] text-rose-700 mt-0.5">
+                  ഔദ്യോഗിക ടൈംടേബിളുകൾ ഒഴികെ എല്ലാ മദ്റസകളുടെയും റിസൾട്ട്, തർബിയ്യത്ത്, നിർദ്ദേശങ്ങൾ, സെർവർ കാഷ് എന്നിവ നീക്കം ചെയ്യും!
+                </p>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        {/* Impact Preview Counts */}
+        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-700 flex items-center justify-between gap-2 tabular-nums">
+          <span className="font-bold text-slate-600">ബാധിക്കപ്പെടുന്ന രേഖകൾ:</span>
+          {isCounting ? (
+            <span className="text-slate-500">എണ്ണുന്നു...</span>
+          ) : previewCounts ? (
+            <span className="font-mono font-bold text-slate-900">
+              റിസൾട്ട്: {previewCounts.results} · തർബിയ്യത്ത്: {previewCounts.tarbiyah}
+              {scope === "global" ? ` · നിർദ്ദേശങ്ങൾ: ${previewCounts.suggestions}` : ""}
+            </span>
+          ) : (
+            <span className="text-slate-500">-</span>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-600 leading-relaxed">
+          തുടരാൻ താഴെ{" "}
+          <strong className="font-mono text-rose-700">DELETE</strong> എന്ന് ടൈപ്പ് ചെയ്യുക.
         </p>
-        <input 
-          type="text" 
+
+        <input
+          type="text"
           value={confirmation}
           onChange={(e) => setConfirmation(e.target.value)}
           placeholder="Type DELETE"
-          className="w-full p-3 border rounded-xl mb-4 font-mono font-bold"
+          className="w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs text-slate-900 outline-none focus:ring-2 focus:ring-rose-500"
         />
-        <div className="flex gap-2">
-            <button onClick={onClose} className="flex-1 py-2 bg-slate-100 rounded-xl font-bold">Cancel</button>
-            <button 
-                onClick={handleCleanup} 
-                disabled={confirmation !== 'DELETE' || isProcessing}
-                className="flex-1 py-2 bg-red-600 text-white rounded-xl font-bold flex items-center justify-center gap-2"
-            >
-                {isProcessing ? <RefreshCcw className="animate-spin" /> : <Trash2 />}
-                Confirm
-            </button>
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isProcessing}
+            className="flex-1 min-h-[42px] py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition cursor-pointer disabled:opacity-50"
+          >
+            റദ്ദാക്കുക
+          </button>
+          <button
+            type="button"
+            onClick={handleCleanup}
+            disabled={confirmation !== "DELETE" || isProcessing}
+            className="flex-1 min-h-[42px] py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isProcessing ? <RefreshCcw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+            <span>{isProcessing ? "നീക്കം ചെയ്യുന്നു..." : "സ്ഥിരീകരിക്കുക"}</span>
+          </button>
         </div>
-        {feedback && <p className="mt-4 text-xs font-bold text-slate-700">{feedback}</p>}
+
+        {feedback && (
+          <div
+            className={`p-3 rounded-xl text-xs font-bold border ${
+              feedback.type === "error"
+                ? "bg-rose-50 border-rose-200 text-rose-800"
+                : feedback.type === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                : "bg-slate-50 border-slate-200 text-slate-700"
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
       </div>
     </div>
   );

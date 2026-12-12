@@ -53,8 +53,9 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**', '**/*.map', '**/server.*', '**/*.cjs'],
 
           runtimeCaching: [
             {
@@ -88,14 +89,40 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
     ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      reportCompressedSize: false,
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+                return 'vendor-react';
+              }
+              if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+                return 'vendor-firebase';
+              }
+              if (id.includes('/xlsx/')) {
+                return 'vendor-xlsx';
+              }
+              if (id.includes('/html2canvas/') || id.includes('/qrcode/') || id.includes('/@zxing/')) {
+                return 'vendor-media';
+              }
+              if (id.includes('/lucide-react/') || id.includes('/motion/') || id.includes('/framer-motion/')) {
+                return 'vendor-ui';
+              }
+            }
+          },
+        },
       },
     },
     server: {

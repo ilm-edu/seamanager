@@ -1,7 +1,7 @@
-import * as XLSX from "xlsx";
 import {
   Student,
   CentralUsthad,
+  UsthadCohortAssignment,
   UsthadPermissions,
   TombstoneEntry,
   MadrasaExamResult,
@@ -26,6 +26,12 @@ import { doc, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { getFirebaseAuthHeaders } from "./adminAuthHeaders";
 import { collectStoredTarbiyahCycles as collectTarbiyahV2Cycles } from "./tarbiyahStore";
+import {
+  computeFastDigest,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./firestoreQuotaGuard";
 
 // =========================================================================
 // CANONICAL LOCAL STORAGE KEYS (SINGLE SOURCE OF TRUTH)
@@ -84,26 +90,132 @@ export function normalizeHubClass(raw?: string | number | null): string {
   return str.startsWith("Class ") ? str : `Class ${str}`;
 }
 
+export function normalizeUsthadDivisionScope(raw?: string | null): string {
+  const clean = String(raw || "").trim();
+  if (!clean || clean.toLowerCase() === "all") return "All";
+  return clean.toUpperCase();
+}
+
+export function getUsthadAssignedCohorts(
+  usthad?: Partial<CentralUsthad> | null
+): UsthadCohortAssignment[] {
+  if (!usthad) return [{ classLevel: "Class 1", division: "All" }];
+  if (Array.isArray(usthad.assignedCohorts) && usthad.assignedCohorts.length > 0) {
+    const seen = new Set<string>();
+    const out: UsthadCohortAssignment[] = [];
+    usthad.assignedCohorts.forEach((item) => {
+      if (!item || !item.classLevel) return;
+      const cls = normalizeHubClass(item.classLevel);
+      const div = normalizeUsthadDivisionScope(item.division);
+      const key = `${cls}::${div}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ classLevel: cls, division: div });
+      }
+    });
+    // If a class already has "All", collapse individual divisions for that class
+    const hasAllForClass = new Set(out.filter((c) => c.division === "All").map((c) => c.classLevel));
+    const collapsed = out.filter((c) => c.division === "All" || !hasAllForClass.has(c.classLevel));
+    if (collapsed.length > 0) return collapsed;
+  }
+
+  const fallbackDiv = normalizeUsthadDivisionScope(usthad.division || "All");
+  const fallbackClasses =
+    Array.isArray(usthad.assignedClasses) && usthad.assignedClasses.length > 0
+      ? usthad.assignedClasses
+          .filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
+          .map((c) => normalizeHubClass(c))
+      : usthad.classLevel
+      ? [normalizeHubClass(usthad.classLevel)]
+      : ["Class 1"];
+  const uniqueCls = Array.from(new Set(fallbackClasses));
+  return uniqueCls.map((cls) => ({ classLevel: cls, division: fallbackDiv }));
+}
+
 export function getUsthadAssignedClasses(usthad?: Partial<CentralUsthad> | null): string[] {
   if (!usthad) return ["Class 1"];
-  if (Array.isArray(usthad.assignedClasses) && usthad.assignedClasses.length > 0) {
-    const list = usthad.assignedClasses
-      .filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
-      .map((c) => normalizeHubClass(c));
-    if (list.length > 0) {
-      // Deduplicate preserving order
-      return Array.from(new Set(list));
-    }
-  }
-  if (usthad.classLevel) {
-    return [normalizeHubClass(usthad.classLevel)];
-  }
-  return ["Class 1"];
+  const cohorts = getUsthadAssignedCohorts(usthad);
+  const clsList = cohorts.map((c) => c.classLevel);
+  return clsList.length > 0 ? Array.from(new Set(clsList)) : ["Class 1"];
+}
+
+export function getUsthadDivisionsForClass(
+  usthad: Partial<CentralUsthad> | null | undefined,
+  classLevel: string
+): string[] {
+  const normCls = normalizeHubClass(classLevel);
+  const cohorts = getUsthadAssignedCohorts(usthad).filter((c) => c.classLevel === normCls);
+  if (cohorts.length === 0) return [];
+  if (cohorts.some((c) => c.division === "All")) return ["All"];
+  return Array.from(new Set(cohorts.map((c) => c.division)));
 }
 
 export function normalizeHubDivision(raw?: string | null): string {
   const clean = (raw || "").trim().toUpperCase();
   return clean || "A";
+}
+
+export function doesStudentMatchCohort(
+  student: Partial<Student> | null | undefined,
+  cohort: UsthadCohortAssignment
+): boolean {
+  if (!student || student.isActive === false) return false;
+  if (normalizeHubClass(student.classLevel) !== normalizeHubClass(cohort.classLevel)) return false;
+  const targetDiv = normalizeUsthadDivisionScope(cohort.division);
+  if (targetDiv !== "All" && normalizeHubDivision(student.division) !== targetDiv) return false;
+  return true;
+}
+
+export function doesStudentBelongToUsthad(
+  student: Partial<Student> | null | undefined,
+  usthad?: Partial<CentralUsthad> | null
+): boolean {
+  if (!student || student.isActive === false) return false;
+  return getUsthadAssignedCohorts(usthad).some((cohort) => doesStudentMatchCohort(student, cohort));
+}
+
+export function isCohortInUsthadScope(
+  usthad: Partial<CentralUsthad> | null | undefined,
+  classLevel: string,
+  division?: string | null
+): boolean {
+  const normCls = normalizeHubClass(classLevel);
+  const normDiv = normalizeUsthadDivisionScope(division || "All");
+  const cohorts = getUsthadAssignedCohorts(usthad);
+  if (normDiv === "All") {
+    return cohorts.some((c) => c.classLevel === normCls && c.division === "All");
+  }
+  return cohorts.some(
+    (c) => c.classLevel === normCls && (c.division === "All" || c.division === normDiv)
+  );
+}
+
+export function formatCohortShortLabel(cohort: UsthadCohortAssignment): string {
+  const normCls = normalizeHubClass(cohort.classLevel);
+  const num = normCls.replace(/\D/g, "");
+  const div = normalizeUsthadDivisionScope(cohort.division);
+  if (num) {
+    return div === "All" ? `${num} (All)` : `${num}${div}`;
+  }
+  return div === "All" ? `${normCls} (All)` : `${normCls} ${div}`;
+}
+
+export function formatCohortFullLabel(cohort: UsthadCohortAssignment): string {
+  const normCls = normalizeHubClass(cohort.classLevel);
+  const mlCls = normCls.replace(/^Class\s+/i, "ക്ലാസ് ");
+  const div = normalizeUsthadDivisionScope(cohort.division);
+  return div === "All" ? `${mlCls} · എല്ലാ ഡിവിഷനുകളും` : `${mlCls} · ഡിവിഷൻ ${div}`;
+}
+
+export function formatUsthadAssignmentsSummary(
+  usthad?: Partial<CentralUsthad> | null
+): string {
+  const cohorts = getUsthadAssignedCohorts(usthad);
+  if (cohorts.length === 0) return "ക്ലാസ് 1";
+  if (cohorts.length === 1) {
+    return formatCohortFullLabel(cohorts[0]);
+  }
+  return cohorts.map(formatCohortShortLabel).join(" · ");
 }
 
 export function normalizeHubGender(raw?: string | null): "Male" | "Female" {
@@ -906,11 +1018,12 @@ export function studentToMasterExcelRow(s: Student): (string | number)[] {
   ];
 }
 
-export function downloadMasterStudentExcel(
+export async function downloadMasterStudentExcel(
   mode: "sample" | "export",
   currentStudents: Student[] = [],
   madrasaName: string = "Madrasa"
-): void {
+): Promise<void> {
+  const XLSX = await import("xlsx");
   const sampleRows: (string | number)[][] = [
     [
       "Muhammed Shafi",
@@ -1070,6 +1183,7 @@ export interface UsthadPortalPublicMeta {
     classLevel: string;
     assignedClasses?: string[];
     division: string;
+    assignedCohorts?: UsthadCohortAssignment[];
     role: string;
     isPinLocked?: boolean;
     pinLockedAt?: string | null;
@@ -1398,10 +1512,13 @@ function scrubTarbiyahCycleForSnapshot(cycle: any): any {
   }
   return {
     id: cycle.id,
+    schemaVersion: cycle.schemaVersion || 2,
     madrasaId: cycle.madrasaId,
     madrasaName: cycle.madrasaName,
     academicYear: cycle.academicYear,
     cycleNumber: cycle.cycleNumber,
+    sortOrder: cycle.sortOrder,
+    status: cycle.status,
     title: cycle.title,
     frequency: cycle.frequency,
     repeatRule: cycle.repeatRule,
@@ -1422,12 +1539,14 @@ function scrubTarbiyahCycleForSnapshot(cycle: any): any {
     publishHistory: Array.isArray(cycle.publishHistory) ? cycle.publishHistory : undefined,
     applicableClasses: cycle.applicableClasses,
     dailyTimeWindow: cycle.dailyTimeWindow,
-    allowUsthadParentUnlock: cycle.allowUsthadParentUnlock,
+    allowUsthadParentUnlock: Boolean(cycle.allowUsthadParentUnlock),
     classParentOverrides: cycle.classParentOverrides,
     unlockedParentStudentIds: cycle.unlockedParentStudentIds,
     includeExamMarksInBestStudent: cycle.includeExamMarksInBestStudent,
+    teamSpiritEnabled: cycle.teamSpiritEnabled,
     parentSecurityEnabled: cycle.parentSecurityEnabled,
     parentPinSource: cycle.parentPinSource,
+    uiStyle: cycle.uiStyle === "gamified" ? "gamified" : "classic",
     questions: Array.isArray(cycle.questions) ? cycle.questions.slice(0, 100) : [],
     records: safeRecords,
     updatedAt: cycle.updatedAt,
@@ -1466,9 +1585,16 @@ export async function buildSanitizedPortalSnapshot(
       const sid = String(s.id || "").trim();
       const pinHashes: Record<string, string> = {};
 
+      const snapPinSource = snapshot.examSettings?.studentPinSource || "dob";
       const customPinStr = String(s.customPin || "").trim();
-      const accessPinStr = String(s.accessPin || "").trim();
-      const effectiveCustom = customPinStr || (accessPinStr && accessPinStr !== "1234" ? accessPinStr : "");
+      const approvedResetPin =
+        s.pinResetRequest?.status === "approved" && s.pinResetRequest?.newPin
+          ? String(s.pinResetRequest.newPin).trim()
+          : "";
+      const isCustomDobValue = snapPinSource === "dob" && !approvedResetPin && Boolean(parseDobPartsClient(customPinStr));
+      const effectiveCustom =
+        approvedResetPin ||
+        (customPinStr && customPinStr !== "1234" && !isCustomDobValue ? customPinStr : "");
       if (effectiveCustom) {
         const h = await sha256Hex(`pin:${instId}:${sid}:custom:${effectiveCustom.toLowerCase()}`);
         if (h) pinHashes.custom = h;
@@ -1542,7 +1668,7 @@ export async function buildSanitizedPortalSnapshot(
         houseTeam: s.houseTeam || "",
         familyId: s.familyId || undefined,
         isActive: true,
-        hasCustomPin: Boolean(s.customPin),
+        hasCustomPin: Boolean(effectiveCustom),
         phoneMasked: phoneDigits.length >= 4 ? `******${phoneDigits.slice(-4)}` : "",
         familyPhoneHash,
         pinHashes,
@@ -1560,11 +1686,15 @@ export async function buildSanitizedPortalSnapshot(
       const cleanPin = String(u.pin || "").trim();
       const pinHash = cleanPin ? await sha256Hex(`usthad:${instId}:${u.id}:${cleanPin}`) : "";
       const pinGlobalHash = cleanPin ? await sha256Hex(`usthad:${instId}::${cleanPin}`) : "";
+      const cohorts = getUsthadAssignedCohorts(u);
+      const uniqueClasses = Array.from(new Set(cohorts.map((c) => c.classLevel)));
       return {
         id: u.id,
         name: u.name,
-        classLevel: normalizeHubClass(u.classLevel),
-        division: u.division || "All",
+        classLevel: cohorts[0]?.classLevel || normalizeHubClass(u.classLevel),
+        assignedClasses: uniqueClasses,
+        division: cohorts[0]?.division || u.division || "All",
+        assignedCohorts: cohorts,
         role: u.role === "sadar" || u.role === "staff" ? u.role : "class_usthad",
         permissions: u.permissions || DEFAULT_USTHAD_PERMISSIONS,
         isActive: true,
@@ -1633,7 +1763,10 @@ export async function buildSanitizedPortalSnapshot(
     ownerUid,
     targetInstId: instId,
     isAlias: false,
-    madrasaProfile: snapshot.madrasaProfile || {},
+    madrasaProfile: {
+      ...(snapshot.madrasaProfile || {}),
+      snapshotPinSchemaVersion: 2,
+    },
     students: sanitizedStudents,
     usthads: sanitizedUsthads,
     classDivisionsMap: snapshot.classDivisionsMap || {},
@@ -1647,7 +1780,10 @@ export async function buildSanitizedPortalSnapshot(
     tarbiyahCycle: safePrimaryCycle,
     tarbiyahCyclesList: safeCyclesList,
     seatingSummary: snapshot.seatingSummary || {},
-    dailySeatingSummary: snapshot.dailySeatingSummary || {},
+    dailySeatingSummary:
+      snapshot.dailySeatingSummary && Object.keys(snapshot.dailySeatingSummary).length > 0
+        ? snapshot.dailySeatingSummary
+        : undefined,
     meeladData: safeMeelad,
     feeRules: Array.isArray(snapshot.feeRules) ? snapshot.feeRules.slice(0, 100) : [],
     updatedAt: new Date().toISOString(),
@@ -1696,22 +1832,27 @@ export async function publishSanitizedPortalSnapshotToFirestore(
   if (!db || !instId || !ownerUid || instId.startsWith("demo_") || instId.startsWith("superadmin_")) {
     return;
   }
+  if (isFirestoreWritesPaused()) {
+    return;
+  }
   try {
     const cleanPayload = await buildSanitizedPortalSnapshot(instId, ownerUid, snapshot);
     const { updatedAt: _omitTs, ...fpSource } = cleanPayload;
-    const fpHash = await sha256Hex(JSON.stringify(fpSource));
+    const fpHash = computeFastDigest(JSON.stringify(fpSource));
     const fpKey = `portal_snapshot_fp_${instId}`;
     let prevFp = "";
     try {
-      prevFp = sessionStorage.getItem(fpKey) || "";
+      prevFp = localStorage.getItem(fpKey) || "";
     } catch {}
 
-    if (!fpHash || prevFp !== fpHash) {
+    if (prevFp !== fpHash) {
       await setDoc(doc(db, "portal_snapshots", instId), cleanPayload);
       try {
-        if (fpHash) sessionStorage.setItem(fpKey, fpHash);
+        localStorage.setItem(fpKey, fpHash);
       } catch {}
     }
+
+    if (isFirestoreWritesPaused()) return;
 
     // Also maintain lightweight alias pointers for madrasaRegNo & madrasaName slug
     const aliasCandidates = [
@@ -1724,10 +1865,11 @@ export async function publishSanitizedPortalSnapshotToFirestore(
 
     const uniqueAliases = Array.from(new Set(aliasCandidates));
     for (const normKey of uniqueAliases) {
+      if (isFirestoreWritesPaused()) break;
       const aliasDocId = `alias__${normKey}`;
       const aliasFpKey = `portal_alias_fp_${aliasDocId}`;
       try {
-        if (sessionStorage.getItem(aliasFpKey) === instId) continue;
+        if (localStorage.getItem(aliasFpKey) === instId) continue;
       } catch {}
       const aliasPayload = {
         id: aliasDocId,
@@ -1738,10 +1880,14 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       };
       await setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload);
       try {
-        sessionStorage.setItem(aliasFpKey, instId);
+        localStorage.setItem(aliasFpKey, instId);
       } catch {}
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaCircuitBreaker(err);
+      return;
+    }
     console.warn("Portal cold-start snapshot publish deferred:", err);
   }
 }

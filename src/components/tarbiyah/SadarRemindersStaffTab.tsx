@@ -21,7 +21,11 @@ import {
   computeClassProgressMatrix,
   computeStaffEffortLeaderboard,
 } from "../../utils/tarbiyahEngine";
-import { hasPendingQuestionsInActivePeriod } from "../../utils/tarbiyahCadence";
+import {
+  ALL_TARBIYAH_CADENCE_BUCKETS,
+  hasPendingQuestionsInActivePeriod,
+  isCustomIntervalBucket,
+} from "../../utils/tarbiyahCadence";
 import { buildParentPortalUrl } from "../../utils/centralHubSync";
 
 interface SadarRemindersStaffTabProps {
@@ -60,19 +64,22 @@ export default function SadarRemindersStaffTab({
     const active = students.filter(
       (s) => s && s.isActive !== false && isClassApplicableToTarbiyahCycle(cycle, s.classLevel)
     );
-    const parent = { daily: 0, weekly: 0, term: 0 };
-    const teacher = { daily: 0, weekly: 0, term: 0 };
+    const parent = { daily: 0, weekly: 0, custom: 0, term: 0 };
+    const teacher = { daily: 0, weekly: 0, custom: 0, term: 0 };
+    const customBuckets = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) => isCustomIntervalBucket(b));
     active.forEach((st) => {
       const cls = normalizeTarbiyahClassName(st.classLevel);
       const rec = cycle.records?.[cls]?.[st.id] || cycle.records?.[st.classLevel]?.[st.id];
       const pInfo = hasPendingQuestionsInActivePeriod(cycle.questions, rec, "parent", cycle);
       const tInfo = hasPendingQuestionsInActivePeriod(cycle.questions, rec, "teacher", cycle);
-      if (pInfo.pendingByCadence.daily > 0) parent.daily++;
-      if (pInfo.pendingByCadence.weekly > 0) parent.weekly++;
-      if (pInfo.pendingByCadence.term > 0) parent.term++;
-      if (tInfo.pendingByCadence.daily > 0) teacher.daily++;
-      if (tInfo.pendingByCadence.weekly > 0) teacher.weekly++;
-      if (tInfo.pendingByCadence.term > 0) teacher.term++;
+      if ((pInfo.pendingByCadence.daily || 0) > 0) parent.daily++;
+      if ((pInfo.pendingByCadence.weekly || 0) > 0) parent.weekly++;
+      if (customBuckets.some((b) => (pInfo.pendingByCadence[b] || 0) > 0)) parent.custom++;
+      if ((pInfo.pendingByCadence.term || 0) > 0) parent.term++;
+      if ((tInfo.pendingByCadence.daily || 0) > 0) teacher.daily++;
+      if ((tInfo.pendingByCadence.weekly || 0) > 0) teacher.weekly++;
+      if (customBuckets.some((b) => (tInfo.pendingByCadence[b] || 0) > 0)) teacher.custom++;
+      if ((tInfo.pendingByCadence.term || 0) > 0) teacher.term++;
     });
     return { parent, teacher };
   }, [cycle, students]);
@@ -175,13 +182,17 @@ export default function SadarRemindersStaffTab({
         <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
           {roleView !== "parent" && (
             <span>
-              ഉസ്താദ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.teacher.daily} · ആഴ്ചതോറും {periodPendingSummary.teacher.weekly} · ടേം {periodPendingSummary.teacher.term}
+              ഉസ്താദ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.teacher.daily} · ആഴ്ചതോറും {periodPendingSummary.teacher.weekly}
+              {periodPendingSummary.teacher.custom > 0 ? ` · പ്രത്യേക ഇടവേള ${periodPendingSummary.teacher.custom}` : ""}
+              {` · ടേം ${periodPendingSummary.teacher.term}`}
             </span>
           )}
           {roleView === "all" && <span className="mx-2 text-slate-400">|</span>}
           {roleView !== "usthad" && (
             <span>
-              രക്ഷിതാവ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.parent.daily} · ആഴ്ചതോറും {periodPendingSummary.parent.weekly} · ടേം {periodPendingSummary.parent.term}
+              രക്ഷിതാവ് ബാക്കി · പ്രതിദിനം {periodPendingSummary.parent.daily} · ആഴ്ചതോറും {periodPendingSummary.parent.weekly}
+              {periodPendingSummary.parent.custom > 0 ? ` · പ്രത്യേക ഇടവേള ${periodPendingSummary.parent.custom}` : ""}
+              {` · ടേം ${periodPendingSummary.parent.term}`}
             </span>
           )}
         </div>

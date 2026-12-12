@@ -19,6 +19,7 @@ import {
   RotateCcw,
   MessageCircle,
   Cloud,
+  Clock,
   RefreshCw,
   CheckCircle2,
   FileSpreadsheet,
@@ -49,6 +50,7 @@ import {
 import {
   Student,
   CentralUsthad,
+  UsthadCohortAssignment,
   UsthadPermissions,
   TombstoneEntry,
   OfficialBoardTimetable,
@@ -78,7 +80,13 @@ import {
   DEFAULT_USTHAD_PERMISSIONS,
   normalizeHubClass,
   normalizeHubDivision,
+  normalizeUsthadDivisionScope,
   getUsthadAssignedClasses,
+  getUsthadAssignedCohorts,
+  getUsthadDivisionsForClass,
+  doesStudentBelongToUsthad,
+  formatCohortShortLabel,
+  formatUsthadAssignmentsSummary,
   downloadMasterStudentExcel,
   isPlaceholderStudent,
   buildUsthadPortalUrl,
@@ -133,6 +141,8 @@ export interface MadrasaCentralHubProps {
   shiftsMode?: string;
   classShiftMap?: Record<string, "Shift 1" | "Shift 2" | "Shift 3">;
   isCloudSyncing?: boolean;
+  isCloudSyncPending?: boolean;
+  onRetryCloudSync?: () => void;
   lastSyncedTime?: string;
   isDark?: boolean;
 
@@ -151,7 +161,7 @@ export interface MadrasaCentralHubProps {
   }) => void;
   onUpdateStudentPinSource?: (source: StudentPinSourceType) => void;
   onUpdateSiblingSecurityMode?: (mode: SiblingSecurityMode) => void;
-  onEnsureSnapshotPublished?: () => Promise<void> | void;
+  onEnsureSnapshotPublished?: () => Promise<boolean | void> | void;
   seatingPublished?: boolean;
   timetablePublished?: boolean;
   onToggleSeatingPublished?: () => void;
@@ -165,6 +175,7 @@ export interface MadrasaCentralHubProps {
   onUpdateClassDivisions: (nextMap: Record<string, ClassDivisionEntry[]>) => void;
   onUpsertStudents: (upserted: Student[]) => void;
   onDeleteStudent: (studentId: string, permanent?: boolean) => void;
+  onBulkDeleteStudents?: (studentIds: string[]) => void;
   onRestoreStudent: (studentId: string) => void;
   onCleanDuplicatesAndPlaceholders: () => {
     removedPlaceholders: number;
@@ -209,6 +220,8 @@ export default function MadrasaCentralHub({
   shiftsMode = "single",
   classShiftMap = {},
   isCloudSyncing = false,
+  isCloudSyncPending = false,
+  onRetryCloudSync,
   lastSyncedTime,
   isDark = false,
   onBackToLanding,
@@ -230,6 +243,7 @@ export default function MadrasaCentralHub({
   onUpdateClassDivisions,
   onUpsertStudents,
   onDeleteStudent,
+  onBulkDeleteStudents,
   onRestoreStudent,
   onCleanDuplicatesAndPlaceholders,
   onSaveUsthads,
@@ -354,26 +368,34 @@ export default function MadrasaCentralHub({
   const [quickEditStudent, setQuickEditStudent] = useState<Student | null>(null);
 
   // --- STUDENT DIRECTORY FILTERS ---
-  const lockedClass = activeUsthadSession ? normalizeHubClass(activeUsthadSession.classLevel) : undefined;
+  const activeUsthadCohorts = useMemo(
+    () => (activeUsthadSession ? getUsthadAssignedCohorts(activeUsthadSession) : []),
+    [activeUsthadSession]
+  );
+  const lockedClass = activeUsthadCohorts.length === 1 ? activeUsthadCohorts[0].classLevel : undefined;
   const lockedDiv =
-    activeUsthadSession && activeUsthadSession.division && activeUsthadSession.division !== "All"
-      ? normalizeHubDivision(activeUsthadSession.division)
+    activeUsthadCohorts.length === 1 && activeUsthadCohorts[0].division !== "All"
+      ? activeUsthadCohorts[0].division
       : undefined;
 
   const [filterClass, setFilterClass] = useState<string>(lockedClass || "All");
   const [filterDivision, setFilterDivision] = useState<string>(lockedDiv || "All");
 
-  const canShowHubHomeHifz = useMemo(
-    () => (lockedClass ? hasHifzSyllabusForClass(hifzSyllabus, lockedClass, true) : hasAnyHifzSyllabus(hifzSyllabus, true)),
-    [hifzSyllabus, lockedClass]
-  );
+  const canShowHubHomeHifz = useMemo(() => {
+    if (activeUsthadSession) {
+      return activeUsthadCohorts.some((c) => hasHifzSyllabusForClass(hifzSyllabus, c.classLevel, true));
+    }
+    return hasAnyHifzSyllabus(hifzSyllabus, true);
+  }, [hifzSyllabus, activeUsthadSession, activeUsthadCohorts]);
 
   const canShowHubStudentsHifz = useMemo(() => {
     if (!hasAnyHifzSyllabus(hifzSyllabus, true)) return false;
-    if (lockedClass) return hasHifzSyllabusForClass(hifzSyllabus, lockedClass, true);
+    if (activeUsthadSession) {
+      return activeUsthadCohorts.some((c) => hasHifzSyllabusForClass(hifzSyllabus, c.classLevel, true));
+    }
     if (filterClass !== "All") return hasHifzSyllabusForClass(hifzSyllabus, filterClass, true);
     return true;
-  }, [hifzSyllabus, lockedClass, filterClass]);
+  }, [hifzSyllabus, activeUsthadSession, activeUsthadCohorts, filterClass]);
   const [filterGender, setFilterGender] = useState<"All" | "Male" | "Female">("All");
   const [filterStatus, setFilterStatus] = useState<"active" | "inactive" | "all">("active");
   const [filterMissingPasswordOnly, setFilterMissingPasswordOnly] = useState(false);
@@ -390,9 +412,9 @@ export default function MadrasaCentralHub({
   const [editingUsthadId, setEditingUsthadId] = useState<string | null>(null);
   const [uName, setUName] = useState("");
   const [uPhone, setUPhone] = useState("");
-  const [uClass, setUClass] = useState("Class 1");
-  const [uAssignedClasses, setUAssignedClasses] = useState<string[]>(["Class 1"]);
-  const [uDivision, setUDivision] = useState("All");
+  const [uAssignedCohorts, setUAssignedCohorts] = useState<UsthadCohortAssignment[]>([
+    { classLevel: "Class 1", division: "All" },
+  ]);
   const [uPin, setUPin] = useState("");
   const [uPermissions, setUPermissions] = useState<UsthadPermissions>({
     ...DEFAULT_USTHAD_PERMISSIONS,
@@ -480,6 +502,16 @@ export default function MadrasaCentralHub({
     setOpenMadrasaSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
   const [meeladSyncVersion, setMeeladSyncVersion] = useState(0);
+  const handleInPlaceTimerRefresh = async () => {
+    try {
+      if (onPullFromCloud) {
+        await Promise.resolve(onPullFromCloud());
+      }
+    } finally {
+      setMeeladSyncVersion((v) => v + 1);
+      dispatchHubSyncEvent("madrasa_central_hub", "countdown_refresh");
+    }
+  };
   useEffect(() => {
     const bumpSync = () => setMeeladSyncVersion((v) => v + 1);
     window.addEventListener("madrasa_hub_sync", bumpSync);
@@ -527,8 +559,7 @@ export default function MadrasaCentralHub({
     const activeList = students.filter((s) => s.isActive !== false);
     const archivedList = students.filter((s) => s.isActive === false);
     const scopedList = activeList.filter((s) => {
-      if (lockedClass && normalizeHubClass(s.classLevel) !== lockedClass) return false;
-      if (lockedDiv && normalizeHubDivision(s.division) !== lockedDiv) return false;
+      if (activeUsthadSession && !doesStudentBelongToUsthad(s, activeUsthadSession)) return false;
       return true;
     });
     const boys = scopedList.filter((s) => s.gender === "Male").length;
@@ -550,7 +581,7 @@ export default function MadrasaCentralHub({
       activeClasses,
       usthadsCount: usthads.filter((u) => u.isActive !== false).length,
     };
-  }, [students, usthads, lockedClass, lockedDiv]);
+  }, [students, usthads, activeUsthadSession]);
 
   const activePinSource: StudentPinSourceType = studentPinSource || "dob";
   const passwordFieldMeta = useMemo(
@@ -562,11 +593,10 @@ export default function MadrasaCentralHub({
     if (activePinSource === "open_access") return [];
     return students.filter((s) => {
       if (!s || s.isActive === false || isPlaceholderStudent(s)) return false;
-      if (lockedClass && normalizeHubClass(s.classLevel) !== lockedClass) return false;
-      if (lockedDiv && normalizeHubDivision(s.division) !== lockedDiv) return false;
+      if (activeUsthadSession && !doesStudentBelongToUsthad(s, activeUsthadSession)) return false;
       return isStudentPasswordMissing(s, activePinSource);
     });
-  }, [students, activePinSource, lockedClass, lockedDiv]);
+  }, [students, activePinSource, activeUsthadSession]);
 
   const resultsMadrasaKey = useMemo(
     () => madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa",
@@ -607,7 +637,7 @@ export default function MadrasaCentralHub({
         ).length;
         const lockInfo: ClassSubmissionLock | undefined = submissions[cls];
         const assignedUsthad = usthads.find(
-          (u) => u.isActive !== false && normalizeHubClass(u.classLevel) === cls
+          (u) => u.isActive !== false && getUsthadAssignedClasses(u).includes(cls)
         );
         const workingDays =
           localRes?.settings?.classWorkingDays?.[cls] ||
@@ -665,7 +695,7 @@ export default function MadrasaCentralHub({
         return hasTarbiyahTeacherProgress(r, cycle?.questions) || hasTarbiyahParentCompleted(r);
       }).length;
       const assignedUsthad = usthads.find(
-        (u) => u.isActive !== false && normalizeHubClass(u.classLevel) === cls
+        (u) => u.isActive !== false && getUsthadAssignedClasses(u).includes(cls)
       );
       const pendingCount = Math.max(0, clsStudents.length - evaluatedCount);
       const completionPct = clsStudents.length > 0 ? Math.round((evaluatedCount / clsStudents.length) * 100) : 0;
@@ -768,17 +798,28 @@ export default function MadrasaCentralHub({
     saveLocalMadrasaResults(nextResults);
     dispatchHubSyncEvent("result_manager", "results_updated");
     setMeeladSyncVersion((v) => v + 1);
-    await onEnsureSnapshotPublished?.();
-    showToast(
-      nextPub
-        ? `✓ ${getExamTermLabelMl(selectedHubExamTerm)} പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!`
-        : `${getExamTermLabelMl(selectedHubExamTerm)} പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.`
-    );
+    const snapOk = await onEnsureSnapshotPublished?.();
+    const isOfflineOrFailed = snapOk === false || (typeof navigator !== "undefined" && !navigator.onLine);
+    if (isOfflineOrFailed) {
+      showToast("⏳ ഓഫ്‌ലൈൻ / സിങ്ക് തടസ്സപ്പെട്ടു: മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
+    } else {
+      showToast(
+        nextPub
+          ? `✓ ${getExamTermLabelMl(selectedHubExamTerm)} പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!`
+          : `${getExamTermLabelMl(selectedHubExamTerm)} പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.`
+      );
+    }
   };
 
   // --- AVAILABLE DIVISIONS FOR FILTER ---
   const availableDivisionsForFilter = useMemo(() => {
     const targetCls = lockedClass || (filterClass !== "All" ? filterClass : "");
+    if (activeUsthadSession && targetCls) {
+      const divs = getUsthadDivisionsForClass(activeUsthadSession, targetCls);
+      if (divs.length > 0 && !divs.includes("All")) {
+        return divs.sort();
+      }
+    }
     const set = new Set<string>();
     if (targetCls && Array.isArray(classDivisionsMap[targetCls])) {
       classDivisionsMap[targetCls].forEach((d) => {
@@ -790,7 +831,7 @@ export default function MadrasaCentralHub({
       if (s.division) set.add(normalizeHubDivision(s.division));
     });
     return Array.from(set).sort();
-  }, [students, classDivisionsMap, filterClass, lockedClass]);
+  }, [students, classDivisionsMap, filterClass, lockedClass, activeUsthadSession]);
 
   // --- FILTERED & NUMERICALLY SORTED STUDENT LIST ---
   const filteredStudents = useMemo(() => {
@@ -802,6 +843,7 @@ export default function MadrasaCentralHub({
       .filter((s) => {
         if (filterStatus === "active" && s.isActive === false) return false;
         if (filterStatus === "inactive" && s.isActive !== false) return false;
+        if (activeUsthadSession && !doesStudentBelongToUsthad(s, activeUsthadSession)) return false;
 
         const cls = normalizeHubClass(s.classLevel);
         const div = normalizeHubDivision(s.division);
@@ -839,7 +881,7 @@ export default function MadrasaCentralHub({
         if (a.gender !== b.gender) return a.gender === "Male" ? -1 : 1;
         return (a.name || "").localeCompare(b.name || "");
       });
-  }, [students, lockedClass, lockedDiv, filterClass, filterDivision, filterGender, filterStatus, filterMissingPasswordOnly, activePinSource, searchQuery]);
+  }, [students, activeUsthadSession, lockedClass, lockedDiv, filterClass, filterDivision, filterGender, filterStatus, filterMissingPasswordOnly, activePinSource, searchQuery]);
 
   // --- HANDLERS ---
   const handleUsthadPinSubmit = (e: React.FormEvent) => {
@@ -859,12 +901,18 @@ export default function MadrasaCentralHub({
       return;
     }
     onUsthadSessionChange(found);
-    setFilterClass(normalizeHubClass(found.classLevel));
-    setFilterDivision(found.division && found.division !== "All" ? normalizeHubDivision(found.division) : "All");
+    const cohorts = getUsthadAssignedCohorts(found);
+    if (cohorts.length === 1) {
+      setFilterClass(cohorts[0].classLevel);
+      setFilterDivision(cohorts[0].division);
+    } else {
+      setFilterClass("All");
+      setFilterDivision("All");
+    }
     setIsUsthadLoginOpen(false);
     setLoginPinInput("");
     setLoginError("");
-    showToast(`സ്വാഗതം ${found.name} (${found.classLevel}${found.division && found.division !== "All" ? ` ${found.division}` : ""})`);
+    showToast(`സ്വാഗതം ${found.name} (${formatUsthadAssignmentsSummary(found)})`);
   };
 
   const openAddUsthadSheet = (existing?: CentralUsthad) => {
@@ -873,10 +921,8 @@ export default function MadrasaCentralHub({
       setEditingUsthadId(existing.id);
       setUName(existing.name || "");
       setUPhone(existing.phone || "");
-      const assigned = getUsthadAssignedClasses(existing);
-      setUAssignedClasses(assigned);
-      setUClass(assigned[0] || normalizeHubClass(existing.classLevel));
-      setUDivision(existing.division || "All");
+      const cohorts = getUsthadAssignedCohorts(existing);
+      setUAssignedCohorts(cohorts.length > 0 ? cohorts : [{ classLevel: "Class 1", division: "All" }]);
       setUPin(existing.pin || "");
       setUPermissions({
         ...DEFAULT_USTHAD_PERMISSIONS,
@@ -889,9 +935,7 @@ export default function MadrasaCentralHub({
       setEditingUsthadId(null);
       setUName("");
       setUPhone("");
-      setUAssignedClasses(["Class 1"]);
-      setUClass("Class 1");
-      setUDivision("All");
+      setUAssignedCohorts([{ classLevel: "Class 1", division: "All" }]);
       setUPin(generateUnique6DigitPin(null));
       setUPermissions({ ...DEFAULT_USTHAD_PERMISSIONS });
     }
@@ -928,18 +972,28 @@ export default function MadrasaCentralHub({
     const now = new Date().toISOString();
     const existingObj = editingUsthadId ? usthads.find((u) => u.id === editingUsthadId) : undefined;
     const pinChanged = Boolean(existingObj && existingObj.pin.trim() !== cleanPin);
-    const finalClasses: string[] =
-      uAssignedClasses.length > 0
-        ? Array.from(new Set(uAssignedClasses.map((c) => normalizeHubClass(c))))
-        : [normalizeHubClass(uClass)];
-    const primaryClass: string = finalClasses[0] || normalizeHubClass(uClass);
+
+    const normalizedCohorts = getUsthadAssignedCohorts({
+      assignedCohorts: uAssignedCohorts.length > 0 ? uAssignedCohorts : [{ classLevel: "Class 1", division: "All" }],
+    }).sort((a, b) => {
+      const ca = parseInt(a.classLevel.replace(/\D/g, ""), 10) || 99;
+      const cb = parseInt(b.classLevel.replace(/\D/g, ""), 10) || 99;
+      if (ca !== cb) return ca - cb;
+      if (a.division === "All") return -1;
+      if (b.division === "All") return 1;
+      return a.division.localeCompare(b.division);
+    });
+    const finalClasses: string[] = Array.from(new Set(normalizedCohorts.map((c) => c.classLevel)));
+    const primaryCohort = normalizedCohorts[0] || { classLevel: "Class 1", division: "All" };
+
     const record: CentralUsthad = {
       id: editingUsthadId || `ust-${Date.now().toString(36)}`,
       name: uName.trim(),
       phone: uPhone.trim(),
-      classLevel: primaryClass,
+      classLevel: primaryCohort.classLevel,
       assignedClasses: finalClasses,
-      division: uDivision === "All" ? "All" : normalizeHubDivision(uDivision),
+      division: primaryCohort.division,
+      assignedCohorts: normalizedCohorts,
       pin: cleanPin,
       role: existingObj?.role || "class_usthad",
       permissions: uPermissions,
@@ -960,7 +1014,7 @@ export default function MadrasaCentralHub({
       onEnsureSnapshotPublished?.();
       onSyncToCloud?.();
     }, 50);
-    showToast(`${record.name} ഉസ്താദിന്റെ വിവരങ്ങൾ സെൻട്രൽ ഹബ്ബിൽ സേവ് ചെയ്തു!`);
+    showToast(`${record.name} ഉസ്താദിന്റെ വിവരങ്ങൾ (${formatUsthadAssignmentsSummary(record)}) സേവ് ചെയ്തു!`);
   };
 
   const handleConfirmUnlockUsthad = async (e: React.FormEvent) => {
@@ -1039,16 +1093,66 @@ export default function MadrasaCentralHub({
     showToast(`${cls} ഡിവിഷൻ ${raw} വിജയകരമായി ചേർത്തു.`);
   };
 
-  const confirmAndRemoveDivision = (cls: string, div: string) => {
+  const confirmAndRemoveDivision = (
+    cls: string,
+    div: string,
+    studentAction: "move" | "delete" = "move",
+    targetDivOverride?: string
+  ) => {
     if (!isSadarView) return;
+    const normDiv = normalizeHubDivision(div);
     const existing = classDivisionsMap[cls] || [];
-    const next = existing.filter((d) => normalizeHubDivision(d.division) !== normalizeHubDivision(div));
+    const next = existing.filter((d) => normalizeHubDivision(d.division) !== normDiv);
+    const fallbackNext = next.length > 0 ? next : [{ id: `${cls}-A`, division: "A", boys: 0, girls: 0 }];
+    const destDiv = (targetDivOverride || (normDiv === "A" ? (next[0]?.division || "B") : "A")).trim().toUpperCase();
+
+    const affected = students.filter(
+      (s) =>
+        s.isActive !== false &&
+        normalizeHubClass(s.classLevel) === cls &&
+        normalizeHubDivision(s.division) === normDiv
+    );
+
+    if (affected.length > 0) {
+      if (studentAction === "delete") {
+        if (onBulkDeleteStudents) {
+          onBulkDeleteStudents(affected.map((s) => s.id));
+        } else {
+          affected.forEach((s) => onDeleteStudent(s.id, true));
+        }
+      } else {
+        const now = new Date().toISOString();
+        onUpsertStudents(
+          affected.map((s) => ({
+            ...s,
+            division: destDiv,
+            updatedAt: now,
+          }))
+        );
+      }
+    }
+
+    const finalDivs =
+      studentAction === "move" &&
+      affected.length > 0 &&
+      !fallbackNext.some((d) => normalizeHubDivision(d.division) === destDiv)
+        ? [...fallbackNext, { id: `${cls}-${destDiv}`, division: destDiv, boys: 0, girls: 0 }]
+        : fallbackNext;
+
     onUpdateClassDivisions({
       ...classDivisionsMap,
-      [cls]: next.length > 0 ? next : [{ id: `${cls}-A`, division: "A", boys: 0, girls: 0 }],
+      [cls]: finalDivs,
     });
     setPendingDivisionAction(null);
-    showToast(`${cls} ഡിവിഷൻ ${div} നീക്കം ചെയ്തു.`);
+    if (affected.length > 0) {
+      showToast(
+        studentAction === "delete"
+          ? `${cls} ഡിവിഷൻ ${div}-ഉം ${affected.length} കുട്ടികളെയും നീക്കം ചെയ്തു.`
+          : `${cls} ഡിവിഷൻ ${div} നീക്കം ചെയ്ത് ${affected.length} കുട്ടികളെ ഡിവിഷൻ ${destDiv}-ലേക്ക് മാറ്റി.`
+      );
+    } else {
+      showToast(`${cls} ഡിവിഷൻ ${div} നീക്കം ചെയ്തു.`);
+    }
   };
 
   const executeSaveMadrasaSettings = (silent = false) => {
@@ -1140,9 +1244,10 @@ export default function MadrasaCentralHub({
   const copyUsthadLoginLink = async (u: CentralUsthad) => {
     const directUrl = getDirectUsthadLink(u);
     if (!directUrl) return;
+    const scopeSummary = formatUsthadAssignmentsSummary(u);
     const text =
       `*${madrasaName || "Madrasa"} — ഉസ്താദ് ലോഗിൻ*\n` +
-      `ഉസ്താദ്: ${u.name} (${u.classLevel}${u.division && u.division !== "All" ? ` · Div ${u.division}` : ""})\n` +
+      `ഉസ്താദ്: ${u.name} (${scopeSummary})\n` +
       `PIN: ${u.pin}\n` +
       `ലിങ്ക്: ${directUrl}`;
     try {
@@ -1163,11 +1268,12 @@ export default function MadrasaCentralHub({
   const shareUsthadOnWhatsApp = (u: CentralUsthad) => {
     const directUrl = getDirectUsthadLink(u);
     if (!directUrl) return;
+    const scopeSummary = formatUsthadAssignmentsSummary(u);
     const msg =
       `*${madrasaName || "Madrasa"} — ഉസ്താദ് PIN പോർട്ടൽ*\n\n` +
       `അസ്സലാമു അലൈക്കും,\n` +
       `ഉസ്താദ്: *${u.name}*\n` +
-      `ചുമതല: *${u.classLevel}${u.division && u.division !== "All" ? ` ഡിവിഷൻ ${u.division}` : ""}*\n` +
+      `ചുമതല: *${scopeSummary}*\n` +
       `ലോഗിൻ PIN: *${u.pin}*\n\n` +
       `താഴെ കാണുന്ന ലിങ്കിൽ ക്ലിക്ക് ചെയ്ത് ഈ PIN നൽകി നിങ്ങളുടെ ക്ലാസിലെ കുട്ടികൾ, മാർക്ക് എൻട്രി, തർബിയ്യത്ത് എന്നിവ കൈകാര്യം ചെയ്യാം:\n${directUrl}`;
     const phone = (u.phone || "").replace(/\D/g, "");
@@ -1181,17 +1287,17 @@ export default function MadrasaCentralHub({
     a.click();
   };
 
-  const divisionsForSelectedUsthadClass = useMemo(() => {
-    const arr = classDivisionsMap[uClass] || [];
+  const getDivisionsOptionsForClass = (cls: string): string[] => {
+    const arr = classDivisionsMap[cls] || [];
     const set = new Set<string>(["A", "B", "C"]);
     arr.forEach((d) => d.division && set.add(normalizeHubDivision(d.division)));
     students.forEach((s) => {
-      if (normalizeHubClass(s.classLevel) === uClass && s.division) {
+      if (normalizeHubClass(s.classLevel) === cls && s.division) {
         set.add(normalizeHubDivision(s.division));
       }
     });
     return Array.from(set).sort();
-  }, [uClass, classDivisionsMap, students]);
+  };
 
   return (
     <div
@@ -1214,7 +1320,7 @@ export default function MadrasaCentralHub({
             </h1>
             <p className={`text-[10px] sm:text-[11px] truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>
               {activeUsthadSession
-                ? `ഉസ്താദ്: ${activeUsthadSession.name} · ${activeUsthadSession.classLevel}`
+                ? `ഉസ്താദ്: ${activeUsthadSession.name} · ${formatUsthadAssignmentsSummary(activeUsthadSession)}`
                 : `സെൻട്രൽ കമാൻഡ് ഹബ് · ${academicYear}`}
             </p>
           </div>
@@ -1279,10 +1385,7 @@ export default function MadrasaCentralHub({
       {activeUsthadSession && (
         <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 px-3 sm:px-6 py-2 flex items-center justify-between gap-3">
           <div className="min-w-0 text-xs font-bold text-amber-900 dark:text-amber-200 truncate">
-            പ്രിവ്യൂ: {activeUsthadSession.name} · {activeUsthadSession.classLevel}
-            {activeUsthadSession.division && activeUsthadSession.division !== "All"
-              ? ` ഡിവിഷൻ ${activeUsthadSession.division}`
-              : ""}
+            പ്രിവ്യൂ: {activeUsthadSession.name} · {formatUsthadAssignmentsSummary(activeUsthadSession)}
           </div>
           <button
             type="button"
@@ -1294,12 +1397,44 @@ export default function MadrasaCentralHub({
         </div>
       )}
 
+      {/* CONDITIONAL AMBER PENDING CLOUD SYNC BANNER */}
+      {isCloudSyncPending && (
+        <div className="max-w-6xl mx-auto w-full px-4 pt-3">
+          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold">
+                  ⏳ മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
+                </p>
+                <p className="text-[11px] text-amber-800">
+                  നെറ്റ്‌വർക്ക് വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ ഉടൻ സിങ്ക് ചെയ്യാൻ ബട്ടൺ അമർത്തുക.
+                </p>
+              </div>
+            </div>
+            {(onRetryCloudSync || onSyncToCloud) && (
+              <button
+                type="button"
+                disabled={isCloudSyncing}
+                onClick={() => {
+                  if (onRetryCloudSync) onRetryCloudSync();
+                  else onSyncToCloud?.();
+                }}
+                className="min-h-[36px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                {isCloudSyncing ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* TOAST FEEDBACK */}
       {toastMsg && (
         <div className="max-w-6xl mx-auto w-full px-4 pt-3">
           <EnterpriseToast
             message={toastMsg}
-            type="success"
+            type={toastMsg.startsWith("⏳") ? "warning" : "success"}
             onDismiss={() => setToastMsg(null)}
           />
         </div>
@@ -1984,8 +2119,7 @@ export default function MadrasaCentralHub({
                       {getExamTermLabelMl(selectedHubExamTerm)} · ക്ലാസ് ഉസ്താദ് Submit & Lock ചെയ്ത ക്ലാസ്സുകൾ സദറിന് ഇവിടെ പരിശോധിച്ച് വേണമെങ്കിൽ അൺലോക്ക് ചെയ്യാം · ലോക്കായവ: {classReadinessData.lockedCount}/{classReadinessData.rows.length}
                     </p>
                     {classReadinessData.localRes?.settings?.scheduleEnabled &&
-                      classReadinessData.localRes?.settings?.scheduledPublishTime &&
-                      !isDeadlineExpired(classReadinessData.localRes.settings.scheduledPublishTime) && (
+                      classReadinessData.localRes?.settings?.scheduledPublishTime && (
                         <div className="mt-1.5">
                           <LiveCountdownTimer
                             target={classReadinessData.localRes.settings.scheduledPublishTime}
@@ -1993,6 +2127,7 @@ export default function MadrasaCentralHub({
                             variant="compact"
                             tone="indigo"
                             expiredLabel="ഫലം പ്രസിദ്ധീകരിച്ചു"
+                            onRefresh={handleInPlaceTimerRefresh}
                           />
                         </div>
                       )}
@@ -2054,13 +2189,17 @@ export default function MadrasaCentralHub({
                         onClick={handleToggleHubTermPublish}
                         className={`min-h-[38px] text-xs font-bold px-3.5 py-1.5 rounded-xl border cursor-pointer transition flex items-center gap-1.5 ${
                           isSelectedHubTermPublished
-                            ? "border-emerald-600 bg-emerald-600 text-white shadow-xs"
+                            ? isCloudSyncPending
+                              ? "border-amber-500 bg-amber-600 text-white shadow-xs"
+                              : "border-emerald-600 bg-emerald-600 text-white shadow-xs"
                             : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                         }`}
                       >
                         <span>
                           {isSelectedHubTermPublished
-                            ? "✓ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ്ഡ്"
+                            ? isCloudSyncPending
+                              ? "⏳ പാരന്റ് പോർട്ടൽ (സിങ്ക് ബാക്കി)"
+                              : "✓ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ്ഡ്"
                             : "📢 പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്യുക"}
                         </span>
                       </button>
@@ -2095,13 +2234,19 @@ export default function MadrasaCentralHub({
                           onClick={onToggleTimetablePublished}
                           className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
                             timetablePublished
-                              ? "bg-emerald-600 text-white border-emerald-600"
+                              ? isCloudSyncPending
+                                ? "bg-amber-600 text-white border-amber-500"
+                                : "bg-emerald-600 text-white border-emerald-600"
                               : isDark
                               ? "bg-slate-900 text-slate-300 border-slate-700"
                               : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
                           }`}
                         >
-                          {timetablePublished ? "✓ ടൈംടേബിൾ പബ്ലിഷ്ഡ്" : "ടൈംടേബിൾ പബ്ലിഷ് ചെയ്യുക"}
+                          {timetablePublished
+                            ? isCloudSyncPending
+                              ? "⏳ ടൈംടേബിൾ (സിങ്ക് ബാക്കി)"
+                              : "✓ ടൈംടേബിൾ പബ്ലിഷ്ഡ്"
+                            : "ടൈംടേബിൾ പബ്ലിഷ് ചെയ്യുക"}
                         </button>
                       )}
                       {onToggleSeatingPublished && (
@@ -2110,13 +2255,19 @@ export default function MadrasaCentralHub({
                           onClick={onToggleSeatingPublished}
                           className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
                             seatingPublished
-                              ? "bg-emerald-600 text-white border-emerald-600"
+                              ? isCloudSyncPending
+                                ? "bg-amber-600 text-white border-amber-500"
+                                : "bg-emerald-600 text-white border-emerald-600"
                               : isDark
                               ? "bg-slate-900 text-slate-300 border-slate-700"
                               : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
                           }`}
                         >
-                          {seatingPublished ? "✓ സീറ്റിംഗ് പബ്ലിഷ്ഡ്" : "സീറ്റിംഗ് പബ്ലിഷ് ചെയ്യുക"}
+                          {seatingPublished
+                            ? isCloudSyncPending
+                              ? "⏳ സീറ്റിംഗ് (സിങ്ക് ബാക്കി)"
+                              : "✓ സീറ്റിംഗ് പബ്ലിഷ്ഡ്"
+                            : "സീറ്റിംഗ് പബ്ലിഷ് ചെയ്യുക"}
                         </button>
                       )}
                     </div>
@@ -2208,25 +2359,25 @@ export default function MadrasaCentralHub({
                     {tarbiyahTrackerData.cycle && (tarbiyahTrackerData.cycle.parentDeadline || tarbiyahTrackerData.cycle.teacherDeadline) && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-3">
                         {tarbiyahTrackerData.cycle.isParentWindowOpen !== false &&
-                          tarbiyahTrackerData.cycle.parentDeadline &&
-                          !isDeadlineExpired(tarbiyahTrackerData.cycle.parentDeadline) && (
+                          tarbiyahTrackerData.cycle.parentDeadline && (
                             <LiveCountdownTimer
                               target={tarbiyahTrackerData.cycle.parentDeadline}
                               label="പാരന്റ്:"
                               variant="compact"
                               tone="teal"
                               expiredLabel="സമയം കഴിഞ്ഞു"
+                              onRefresh={handleInPlaceTimerRefresh}
                             />
                           )}
                         {tarbiyahTrackerData.cycle.isTeacherWindowOpen !== false &&
-                          tarbiyahTrackerData.cycle.teacherDeadline &&
-                          !isDeadlineExpired(tarbiyahTrackerData.cycle.teacherDeadline) && (
+                          tarbiyahTrackerData.cycle.teacherDeadline && (
                             <LiveCountdownTimer
                               target={tarbiyahTrackerData.cycle.teacherDeadline}
                               label="ഉസ്താദ്:"
                               variant="compact"
                               tone="indigo"
                               expiredLabel="സമയം കഴിഞ്ഞു"
+                              onRefresh={handleInPlaceTimerRefresh}
                             />
                           )}
                       </div>
@@ -2664,7 +2815,7 @@ export default function MadrasaCentralHub({
                   }`}
                 >
                   {!lockedClass && <option value="All">എല്ലാ ക്ലാസുകളും</option>}
-                  {CLASSES_1_TO_12.map((c) => (
+                  {(activeUsthadSession ? getUsthadAssignedClasses(activeUsthadSession) : CLASSES_1_TO_12).map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -3032,18 +3183,9 @@ export default function MadrasaCentralHub({
                           )}
                         </div>
                         <p className={`text-xs tabular-nums ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                          {(() => {
-                            const assigned = getUsthadAssignedClasses(u);
-                            if (assigned.length > 1) {
-                              return (
-                                <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                  {assigned.join(", ")}
-                                </span>
-                              );
-                            }
-                            return <span>{u.classLevel}</span>;
-                          })()}
-                          {" · "}ഡിവിഷൻ {u.division || "All"}
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                            {formatUsthadAssignmentsSummary(u)}
+                          </span>
                           {u.phone ? ` · ${u.phone}` : ""}
                         </p>
                         <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
@@ -3089,9 +3231,15 @@ export default function MadrasaCentralHub({
                                 exitUsthadPreview();
                               } else {
                                 onUsthadSessionChange(u);
-                                setFilterClass(normalizeHubClass(u.classLevel));
-                                setFilterDivision(u.division && u.division !== "All" ? normalizeHubDivision(u.division) : "All");
-                                showToast(`${u.name} പ്രിവ്യൂ ഓൺ ചെയ്തു. മുകളിൽ നിന്ന് എപ്പോൾ വേണമെങ്കിലും സദർ മോഡിലേക്ക് മടങ്ങാം.`);
+                                const cohorts = getUsthadAssignedCohorts(u);
+                                if (cohorts.length === 1) {
+                                  setFilterClass(cohorts[0].classLevel);
+                                  setFilterDivision(cohorts[0].division);
+                                } else {
+                                  setFilterClass("All");
+                                  setFilterDivision("All");
+                                }
+                                showToast(`${u.name} (${formatUsthadAssignmentsSummary(u)}) പ്രിവ്യൂ ഓൺ ചെയ്തു. മുകളിൽ നിന്ന് എപ്പോൾ വേണമെങ്കിലും സദർ മോഡിലേക്ക് മടങ്ങാം.`);
                               }
                             }}
                             className={`min-h-[44px] px-3 rounded-xl border font-bold text-xs flex items-center gap-1.5 cursor-pointer ${
@@ -3461,10 +3609,31 @@ export default function MadrasaCentralHub({
 
 
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 rounded-2xl">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-                  <span>മാറ്റങ്ങൾ ഓട്ടോമാറ്റിക്കായി ക്ലൗഡിലും ഈ ഉപകരണത്തിലും സേവ് ചെയ്യപ്പെടുന്നു (Auto-Saved)</span>
-                </div>
+                {isCloudSyncPending ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 px-3.5 py-2.5 rounded-2xl">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 shrink-0 text-amber-700" />
+                      <span>മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി</span>
+                    </div>
+                    {(onRetryCloudSync || onSyncToCloud) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onRetryCloudSync) onRetryCloudSync();
+                          else onSyncToCloud?.();
+                        }}
+                        className="px-3 py-1 rounded-xl bg-amber-600 text-white text-[11px] font-extrabold cursor-pointer"
+                      >
+                        ഇപ്പോൾ സിങ്ക് ചെയ്യുക
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 rounded-2xl">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                    <span>മാറ്റങ്ങൾ ക്ലൗഡിലും ഈ ഉപകരണത്തിലും സുരക്ഷിതമാണ്</span>
+                  </div>
+                )}
               </div>
               </form>
               )}
@@ -3890,16 +4059,20 @@ export default function MadrasaCentralHub({
 
       {/* DIVISION ACTION CONFIRMATION MODAL */}
       {pendingDivisionAction && (() => {
+        const normTargetDiv = normalizeHubDivision(pendingDivisionAction.division);
         const affectedStudentCount =
           pendingDivisionAction.type === "remove"
             ? students.filter(
                 (s) =>
                   s.isActive !== false &&
                   normalizeHubClass(s.classLevel) === pendingDivisionAction.cls &&
-                  normalizeHubDivision(s.division) ===
-                    normalizeHubDivision(pendingDivisionAction.division)
+                  normalizeHubDivision(s.division) === normTargetDiv
               ).length
             : 0;
+        const remainingDivs = (classDivisionsMap[pendingDivisionAction.cls] || []).filter(
+          (d) => normalizeHubDivision(d.division) !== normTargetDiv
+        );
+        const moveDestDiv = (normTargetDiv === "A" ? (remainingDivs[0]?.division || "B") : "A").trim().toUpperCase();
 
         return (
         <div
@@ -3907,7 +4080,7 @@ export default function MadrasaCentralHub({
           onClick={() => setPendingDivisionAction(null)}
         >
           <div
-            className={`rounded-3xl max-w-sm w-full border p-6 space-y-4 shadow-2xl ${
+            className={`rounded-3xl max-w-md w-full border p-6 space-y-4 shadow-2xl ${
               isDark ? "bg-slate-900 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900"
             }`}
             onClick={(e) => e.stopPropagation()}
@@ -3929,7 +4102,7 @@ export default function MadrasaCentralHub({
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {pendingDivisionAction.type === "add"
                     ? "സീറ്റിംഗ്, റിസൾട്ട്, പാരന്റ് പോർട്ടൽ എന്നിവയിൽ ഈ ഡിവിഷൻ ലഭ്യമാകും."
-                    : "ഈ ഡിവിഷനിലെ ഡാറ്റ പരിശോധിക്കുക. മാറ്റങ്ങൾ പാരന്റ് പോർട്ടലിലും പ്രതിഫലിക്കും."}
+                    : "ഈ ഡിവിഷനിലെ കുട്ടികളെ എന്ത് ചെയ്യണമെന്ന് താഴെ തിരഞ്ഞെടുക്കുക."}
                 </p>
               </div>
             </div>
@@ -3944,35 +4117,74 @@ export default function MadrasaCentralHub({
               >
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span className="font-semibold leading-snug tabular-nums">
-                  മുന്നറിയിപ്പ്: ഈ ഡിവിഷനിൽ നിലവിൽ {affectedStudentCount} കുട്ടികൾ ഉണ്ട്. ഡിവിഷൻ ഒഴിവാക്കിയാലും കുട്ടികളെ ഡിലീറ്റ് ചെയ്യില്ല, പക്ഷേ അവരുടെ ഡിവിഷൻ ഫിൽട്ടറിൽ മാറ്റം വരും.
+                  ഈ ഡിവിഷനിൽ നിലവിൽ {affectedStudentCount} കുട്ടികൾ ഉണ്ട്. ഡിവിഷൻ മാത്രം ഒഴിവാക്കിയാൽ പിന്നീട് വീണ്ടും ചേർക്കുമ്പോൾ പഴയ പേരുകൾ തിരിച്ചുവരാൻ സാധ്യതയുണ്ട്; അതിനാൽ കുട്ടികളെ മാറ്റുകയോ പൂർണ്ണമായി നീക്കം ചെയ്യുകയോ തിരഞ്ഞെടുക്കുക.
                 </span>
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPendingDivisionAction(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                റദ്ദാക്കുക
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (pendingDivisionAction.type === "add") {
-                    confirmAndAddDivision(pendingDivisionAction.cls, pendingDivisionAction.division);
-                  } else {
-                    confirmAndRemoveDivision(pendingDivisionAction.cls, pendingDivisionAction.division);
+            {pendingDivisionAction.type === "remove" && affectedStudentCount > 0 ? (
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    confirmAndRemoveDivision(
+                      pendingDivisionAction.cls,
+                      pendingDivisionAction.division,
+                      "move",
+                      moveDestDiv
+                    )
                   }
-                }}
-                className={`min-h-[40px] px-4 rounded-xl text-xs font-bold text-white cursor-pointer ${
-                  pendingDivisionAction.type === "add" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
-                }`}
-              >
-                {pendingDivisionAction.type === "add" ? "സ്ഥിരീകരിച്ച് ചേർക്കുക" : "ഒഴിവാക്കുക"}
-              </button>
-            </div>
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  കുട്ടികളെ ഡിവിഷൻ {moveDestDiv}-ലേക്ക് മാറ്റുക ({affectedStudentCount} കുട്ടികൾ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    confirmAndRemoveDivision(
+                      pendingDivisionAction.cls,
+                      pendingDivisionAction.division,
+                      "delete"
+                    )
+                  }
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  ഡിവിഷനും {affectedStudentCount} കുട്ടികളെയും ഡിലീറ്റ് ചെയ്യുക
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingDivisionAction(null)}
+                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  റദ്ദാക്കുക
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDivisionAction(null)}
+                  className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  റദ്ദാക്കുക
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pendingDivisionAction.type === "add") {
+                      confirmAndAddDivision(pendingDivisionAction.cls, pendingDivisionAction.division);
+                    } else {
+                      confirmAndRemoveDivision(pendingDivisionAction.cls, pendingDivisionAction.division, "delete");
+                    }
+                  }}
+                  className={`min-h-[40px] px-4 rounded-xl text-xs font-bold text-white cursor-pointer ${
+                    pendingDivisionAction.type === "add" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {pendingDivisionAction.type === "add" ? "സ്ഥിരീകരിച്ച് ചേർക്കുക" : "ഒഴിവാക്കുക"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
         );
@@ -4435,95 +4647,6 @@ export default function MadrasaCentralHub({
                     }`}
                   />
                 </div>
-                <div className="space-y-1.5 md:col-span-2">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs font-bold">
-                      ചുമതലയുള്ള ക്ലാസ്സുകൾ (ഒന്നിലധികം ടിക്ക് ചെയ്യാം) *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (uAssignedClasses.length === CLASSES_1_TO_12.length) {
-                          setUAssignedClasses(["Class 1"]);
-                          setUClass("Class 1");
-                        } else {
-                          setUAssignedClasses([...CLASSES_1_TO_12]);
-                          setUClass(CLASSES_1_TO_12[0]);
-                        }
-                      }}
-                      className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 underline cursor-pointer"
-                    >
-                      {uAssignedClasses.length === CLASSES_1_TO_12.length
-                        ? "സെലക്ഷൻ ക്ലിയർ ചെയ്യുക"
-                        : "എല്ലാ ക്ലാസ്സും (All)"}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 pt-1">
-                    {CLASSES_1_TO_12.map((c) => {
-                      const isSelected = uAssignedClasses.includes(c);
-                      return (
-                        <label
-                          key={c}
-                          className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border flex items-center gap-2 cursor-pointer transition select-none text-xs font-bold ${
-                            isSelected
-                              ? isDark
-                                ? "bg-emerald-950/60 border-emerald-500 text-emerald-300 shadow-2xs"
-                                : "bg-emerald-50 border-emerald-500 text-emerald-900 shadow-2xs"
-                              : isDark
-                              ? "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700"
-                              : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                const next = [...uAssignedClasses, c];
-                                setUAssignedClasses(next);
-                                if (!uAssignedClasses.includes(uClass)) {
-                                  setUClass(c);
-                                }
-                              } else {
-                                if (uAssignedClasses.length <= 1) {
-                                  showToast("കുറഞ്ഞത് ഒരു ക്ലാസ്സ് നിർബന്ധമാണ്");
-                                  return;
-                                }
-                                const next = uAssignedClasses.filter((x) => x !== c);
-                                setUAssignedClasses(next);
-                                if (uClass === c) {
-                                  setUClass(next[0] || "Class 1");
-                                }
-                              }
-                            }}
-                            className="w-4 h-4 accent-emerald-600 rounded shrink-0"
-                          />
-                          <span className="truncate">{c.replace("Class ", "ക്ലാസ് ")}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                    തിരഞ്ഞെടുത്ത ക്ലാസ്സുകൾ: {uAssignedClasses.length} എണ്ണം ({uAssignedClasses.join(", ")})
-                  </p>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">ഡിവിഷൻ</label>
-                  <select
-                    value={uDivision}
-                    onChange={(e) => setUDivision(e.target.value)}
-                    className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-bold outline-none ${
-                      isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
-                    }`}
-                  >
-                    <option value="All">എല്ലാ ഡിവിഷനും (All)</option>
-                    {divisionsForSelectedUsthadClass.map((d) => (
-                      <option key={d} value={d}>
-                        ഡിവിഷൻ {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
                 <div>
                   <label className="block text-xs font-bold mb-1">ലോഗിൻ PIN (6 അക്കം) *</label>
                   <div className="flex gap-1.5">
@@ -4565,6 +4688,173 @@ export default function MadrasaCentralHub({
                   {usthadPinError && (
                     <p className="text-[11px] font-bold text-rose-600 mt-1">{usthadPinError}</p>
                   )}
+                </div>
+
+                <div className="space-y-2 sm:col-span-2 md:col-span-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-xs font-bold">
+                        ചുമതലയുള്ള ക്ലാസ്സും ഡിവിഷനും (ക്ലാസ് ടിക്ക് ചെയ്ത് അവിടെത്തന്നെ ഡിവിഷൻ തിരഞ്ഞെടുക്കാം) *
+                      </label>
+                      <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                        ഉദാഹരണം: ക്ലാസ് 1-ൽ A-യും ക്ലാസ് 5-ൽ B-യും തിരഞ്ഞെടുക്കാം (1A · 5B)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const selectedClassCount = new Set(uAssignedCohorts.map((x) => x.classLevel)).size;
+                        if (selectedClassCount === CLASSES_1_TO_12.length) {
+                          setUAssignedCohorts([{ classLevel: "Class 1", division: "All" }]);
+                        } else {
+                          setUAssignedCohorts(
+                            CLASSES_1_TO_12.map((cls) => ({ classLevel: cls, division: "All" }))
+                          );
+                        }
+                      }}
+                      className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 underline cursor-pointer shrink-0"
+                    >
+                      {new Set(uAssignedCohorts.map((x) => x.classLevel)).size === CLASSES_1_TO_12.length
+                        ? "സെലക്ഷൻ ക്ലിയർ ചെയ്യുക"
+                        : "എല്ലാ ക്ലാസ്സും (All)"}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {CLASSES_1_TO_12.map((cls) => {
+                      const clsCohorts = uAssignedCohorts.filter((item) => item.classLevel === cls);
+                      const isSelected = clsCohorts.length > 0;
+                      const divOptions = getDivisionsOptionsForClass(cls);
+                      const hasAllDiv = clsCohorts.some((item) => item.division === "All");
+                      const selectedDivs = clsCohorts.map((item) => item.division);
+
+                      const toggleClassChecked = (checked: boolean) => {
+                        if (checked) {
+                          setUAssignedCohorts((prev) => [
+                            ...prev.filter((item) => item.classLevel !== cls),
+                            { classLevel: cls, division: "All" },
+                          ]);
+                        } else {
+                          const uniqueClasses = new Set(uAssignedCohorts.map((item) => item.classLevel));
+                          if (uniqueClasses.size <= 1) {
+                            showToast("കുറഞ്ഞത് ഒരു ക്ലാസ്സ് നിർബന്ധമാണ്");
+                            return;
+                          }
+                          setUAssignedCohorts((prev) => prev.filter((item) => item.classLevel !== cls));
+                        }
+                      };
+
+                      const toggleDivisionForClass = (divChoice: string) => {
+                        setUAssignedCohorts((prev) => {
+                          const others = prev.filter((item) => item.classLevel !== cls);
+                          if (divChoice === "All") {
+                            return [...others, { classLevel: cls, division: "All" }];
+                          }
+                          const currentForCls = prev
+                            .filter((item) => item.classLevel === cls && item.division !== "All")
+                            .map((item) => item.division);
+                          const already = currentForCls.includes(divChoice);
+                          let nextDivs: string[];
+                          if (already) {
+                            nextDivs = currentForCls.filter((d) => d !== divChoice);
+                            if (nextDivs.length === 0) {
+                              return [...others, { classLevel: cls, division: "All" }];
+                            }
+                          } else {
+                            nextDivs = [...currentForCls, divChoice].sort();
+                          }
+                          return [
+                            ...others,
+                            ...nextDivs.map((d) => ({ classLevel: cls, division: d })),
+                          ];
+                        });
+                      };
+
+                      return (
+                        <div
+                          key={cls}
+                          className={`rounded-xl border p-2.5 transition ${
+                            isSelected
+                              ? isDark
+                                ? "bg-emerald-950/40 border-emerald-500/80"
+                                : "bg-emerald-50/70 border-emerald-500"
+                              : isDark
+                              ? "bg-slate-950 border-slate-800 hover:border-slate-700"
+                              : "bg-slate-50 border-slate-200 hover:border-slate-300"
+                          }`}
+                        >
+                          <label className="flex items-center justify-between gap-2 cursor-pointer select-none min-h-[28px]">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={(e) => toggleClassChecked(e.target.checked)}
+                                className="w-4 h-4 accent-emerald-600 rounded shrink-0"
+                              />
+                              <span className="text-xs font-extrabold truncate">
+                                {cls.replace("Class ", "ക്ലാസ് ")}
+                              </span>
+                            </span>
+                            {isSelected && (
+                              <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
+                                {clsCohorts.map(formatCohortShortLabel).join(", ")}
+                              </span>
+                            )}
+                          </label>
+
+                          {isSelected && (
+                            <div className="mt-2 pt-2 border-t border-emerald-500/20 flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => toggleDivisionForClass("All")}
+                                className={`min-h-[30px] px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                                  hasAllDiv
+                                    ? "bg-emerald-600 border-emerald-600 text-white"
+                                    : isDark
+                                    ? "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                                    : "bg-white border-slate-200 text-slate-700 hover:border-slate-300"
+                                }`}
+                              >
+                                All
+                              </button>
+                              {divOptions.map((d) => {
+                                const isDivOn = !hasAllDiv && selectedDivs.includes(d);
+                                return (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() => toggleDivisionForClass(d)}
+                                    className={`min-h-[30px] min-w-[32px] px-2 rounded-lg text-[11px] font-mono font-bold border transition cursor-pointer ${
+                                      isDivOn
+                                        ? "bg-emerald-600 border-emerald-600 text-white"
+                                        : isDark
+                                        ? "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                                        : "bg-white border-slate-200 text-slate-700 hover:border-slate-300"
+                                    }`}
+                                  >
+                                    {d}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <p className={`text-xs font-bold tabular-nums ${isDark ? "text-emerald-300" : "text-emerald-800"}`}>
+                    തിരഞ്ഞെടുത്ത ചുമതലകൾ:{" "}
+                    {uAssignedCohorts
+                      .slice()
+                      .sort((a, b) => {
+                        const ca = parseInt(a.classLevel.replace(/\D/g, ""), 10) || 99;
+                        const cb = parseInt(b.classLevel.replace(/\D/g, ""), 10) || 99;
+                        return ca !== cb ? ca - cb : a.division.localeCompare(b.division);
+                      })
+                      .map(formatCohortShortLabel)
+                      .join(" · ")}
+                  </p>
                 </div>
               </div>
 

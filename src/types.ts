@@ -64,13 +64,19 @@ export interface UsthadPermissions {
   canPrintClassReports?: boolean; // Default true: Marklist, Hall Ticket & Report Print/PDF
 }
 
+export interface UsthadCohortAssignment {
+  classLevel: string;
+  division: string; // "All" or "A", "B", etc.
+}
+
 export interface CentralUsthad {
   id: string;
   name: string;
   phone?: string;
   classLevel: string;
-  assignedClasses?: string[]; // Multiple assigned classes (e.g. ["Class 1", "Class 2"])
-  division?: string; // "All" or "A", "B", etc.
+  assignedClasses?: string[]; // Multiple assigned classes (e.g. ["Class 1", "Class 5"])
+  division?: string; // "All" or "A", "B", etc. (primary/legacy division)
+  assignedCohorts?: UsthadCohortAssignment[]; // Granular class-division assignments (e.g. 1A, 5B)
   pin: string;
   role?: "sadar" | "class_usthad" | "staff";
   permissions?: Partial<UsthadPermissions>;
@@ -95,6 +101,37 @@ export interface MadrasaCentralProfile {
   seatingPublished?: boolean;
   timetablePublished?: boolean;
   seatingMode?: "fixed" | "daily_shuffle";
+  classSignatureLabel?: string;
+  headSignatureLabel?: string;
+  hallTicketBoardLabel?: string;
+  signatureLabelsCustomized?: boolean;
+}
+
+export function isSchoolInstitutionName(name?: string | null): boolean {
+  const trimmed = (name || "").trim();
+  if (!trimmed) return false;
+  return /(\bschool\b|\bpublic\s+school\b|\bhigh\s+school\b|\bhss\b|\bh\.?s\.?s\.?\b|\blps\b|\bups\b|\bvidyalaya\b|\bacademy\b|\bcollege\b|\bconvent\b|\bmontessori\b|\bkindergarten\b|\bcbse\b|\bicse\b|\benglish\s+medium\b|സ്കൂൾ|വിദ്യാലയം)/i.test(
+    trimmed
+  );
+}
+
+export function getDefaultSignatureLabels(institutionName?: string | null): {
+  isSchool: boolean;
+  classSignatureLabel: string;
+  headSignatureLabel: string;
+} {
+  if (isSchoolInstitutionName(institutionName)) {
+    return {
+      isSchool: true,
+      classSignatureLabel: "Class Teacher Signature",
+      headSignatureLabel: "Principal / Headmaster (Seal)",
+    };
+  }
+  return {
+    isSchool: false,
+    classSignatureLabel: "Class Usthad Signature",
+    headSignatureLabel: "Sadar Muallim (Seal)",
+  };
 }
 
 export interface TombstoneEntry {
@@ -279,13 +316,6 @@ export interface SuperAdminUser {
   isRoot?: boolean;
 }
 
-export interface AccountsUser {
-  email: string;
-  name?: string;
-  phone?: string;
-  addedAt?: string;
-  addedBy?: string;
-}
 
 export type ResultDisplayMode = "marks_and_grades" | "pass_fail_only" | "grades_only";
 
@@ -657,6 +687,23 @@ export function getEffectiveStudentPinInfo(
     };
   }
 
+  const studentCustomPin = (student.customPin || "").trim();
+  const studentAccessPin = (student.accessPin || "").trim();
+  const activeCustom = studentCustomPin || (studentAccessPin && studentAccessPin !== "1234" ? studentAccessPin : "");
+  if (activeCustom) {
+    return {
+      pinValue: activeCustom,
+      pin: activeCustom,
+      isCustom: true,
+      isFallback: false,
+      missingPrimaryField: false,
+      sourceLabelMl: "വ്യക്തിഗത കസ്റ്റം PIN (പിൻ റീസെറ്റ് ചെയ്തത്)",
+      effectiveSource: "വ്യക്തിഗത കസ്റ്റം PIN",
+      fallbackHintMl: "റീസെറ്റ് ചെയ്ത പുതിയ PIN നൽകുക",
+      fallbackReasonMalayalam: "റീസെറ്റ് ചെയ്ത പുതിയ PIN നൽകുക",
+    };
+  }
+
   if (pinSource === "custom_pin") {
     const custom = (student.customPin || "").trim();
     const acc = (student.accessPin || "").trim();
@@ -843,6 +890,17 @@ export function verifyStrictStudentPin(
   const rawEntered = (enteredValue || "").trim();
   if (!rawEntered) return false;
   const cleanEnteredDigits = rawEntered.replace(/\D/g, "");
+
+  const studentCustomPin = (student.customPin || "").trim();
+  if (studentCustomPin && studentCustomPin !== "1234") {
+    if (pinSource === "dob" && parseDobParts(studentCustomPin)) {
+      return doesDobMatch(studentCustomPin, rawEntered);
+    }
+    return (
+      rawEntered.toLowerCase() === studentCustomPin.toLowerCase() ||
+      Boolean(cleanEnteredDigits && cleanEnteredDigits === studentCustomPin.replace(/\D/g, ""))
+    );
+  }
 
   if (pinSource === "custom_pin") {
     const customPin = (student.customPin || "").trim();
@@ -1068,29 +1126,6 @@ export interface PartnerCourierOrder {
   orderedAt: string;
 }
 
-// -------------------------------------------------------------
-// LICENSE & SAAS MONETIZATION TYPES
-// -------------------------------------------------------------
-export interface MadrasaLicense {
-  madrasaId?: string;
-  madrasaName?: string;
-  regNo?: string;
-  phone?: string;
-  email?: string;
-  status: "trial" | "paid" | "expired";
-  plan?: "vip" | "bundle" | "seating_only" | "result_only" | "tarbiyah_only";
-  planType?: "vip" | "bundle" | "seating_only" | "result_only" | "tarbiyah_only";
-  appPlans?: Partial<Record<"seating" | "result" | "tarbiyah" | "vip", AppEntitlementInfo>>;
-  amountPaid?: number;
-  paymentRef?: string;
-  activatedAt?: string;
-  expiresAt?: string; // ISO string
-  durationMonths: number; // 3, 12, etc.
-  activatedBy?: string; // email of superadmin or accounts team member
-  activationKey?: string; // optional 6-digit key or offline license token
-  notes?: string;
-}
-
 export interface SponsorAdItem {
   id: string;
   title: string;
@@ -1106,14 +1141,6 @@ export interface SponsorAdItem {
   expiresAt?: string;
 }
 
-export interface AppEntitlementInfo {
-  status: "paid" | "expired" | "trial";
-  durationMonths: number; // 3 or 12
-  expiresAt: string;
-  amountPaid: number;
-  activatedAt: string;
-}
-
 export interface AdConfig {
   adsEnabled: boolean;
   adMode: "hybrid" | "adsense_only" | "sponsors_only";
@@ -1125,15 +1152,6 @@ export interface AdConfig {
     printInterstitial?: string;
   };
   printInterstitialSeconds: number; // default 3
-  pricingPlans?: {
-    seating_3m: number;
-    seating_1y: number;
-    result_3m: number;
-    result_1y: number;
-    tarbiyah_3m: number;
-    tarbiyah_1y: number;
-    vip_1y: number;
-  };
 }
 
 // -------------------------------------------------------------
@@ -1148,18 +1166,30 @@ export interface TarbiyahMcqOption {
   points: number;
 }
 
-export type TarbiyahQuestionCadence = "daily" | "weekly" | "term";
+export type TarbiyahQuestionCadence =
+  | "daily"
+  | "every_n_days"
+  | "weekly"
+  | "biweekly"
+  | "monthly"
+  | "term";
+
+export type TarbiyahCadenceBucketKey =
+  | "daily"
+  | "every_2_days"
+  | "every_3_days"
+  | "every_4_days"
+  | "every_5_days"
+  | "every_6_days"
+  | "weekly"
+  | "biweekly"
+  | "monthly"
+  | "term";
 
 export interface TarbiyahBonusConfig {
   enabled: boolean;
   labelMl: string;
   points: number;
-}
-
-export interface TarbiyahPeriodLogEntry {
-  score: number;
-  bonusScore?: number;
-  updatedAt: string;
 }
 
 export interface TarbiyahPublishCheckpoint {
@@ -1196,6 +1226,67 @@ export interface TarbiyahDailySideWindow {
   endTime?: string; // HH:mm
 }
 
+export type TarbiyahNamazMode = "simple" | "five_waqt" | "five_waqt_rawatib";
+
+export type TarbiyahNamazWaqtId = "subh" | "dhuhr" | "asr" | "maghrib" | "isha";
+
+export const TARBIYAH_NAMAZ_WAQTS: Array<{ id: TarbiyahNamazWaqtId; labelMl: string }> = [
+  { id: "subh", labelMl: "സുബ്ഹ്" },
+  { id: "dhuhr", labelMl: "ളുഹർ" },
+  { id: "asr", labelMl: "അസർ" },
+  { id: "maghrib", labelMl: "മഗ്രിബ്" },
+  { id: "isha", labelMl: "ഇശാ" },
+];
+
+export interface TarbiyahNamazExtraItem {
+  id: string;
+  labelMl: string;
+  points: number;
+  waqts: TarbiyahNamazWaqtId[];
+}
+
+export type TarbiyahNamazRawatibStyle = "simple_binary" | "detailed_before_after";
+
+export interface TarbiyahNamazConfig {
+  mode: TarbiyahNamazMode;
+  simplePoints?: {
+    yes: number;
+    no: number;
+  };
+  fardPoints?: {
+    jamaath: number;
+    adaa: number;
+    qaza: number;
+    missed: number;
+  };
+  rawatibEnabled?: boolean;
+  rawatibStyle?: TarbiyahNamazRawatibStyle;
+  rawatibPoints?: number;
+  includeAsrRawatib?: boolean;
+  dhuhrBeforeDouble?: boolean; // true for 2+2, false for 2
+  simpleRawatibWaqts?: Partial<Record<TarbiyahNamazWaqtId, boolean>>;
+  rawatibWaqtConfig?: {
+    subh?: boolean;
+    dhuhrBefore?: boolean;
+    dhuhrAfter?: boolean;
+    asr?: boolean;
+    maghrib?: boolean;
+    isha?: boolean;
+  };
+  extraWaqtItems?: TarbiyahNamazExtraItem[];
+}
+
+export interface TarbiyahPeriodLogEntry {
+  score: number;
+  bonusScore?: number;
+  namazDetail?: Record<string, {
+    fardStatus?: string; // "jamaath" | "adaa" | "qaza" | "missed" | "yes" | "partial" | "no"
+    rawatib?: Record<string, boolean>; // slotId -> boolean
+    earnedPts?: number;
+  }>;
+  updatedAt: string;
+}
+
 export interface TarbiyahQuestion {
   id: string;
   title: string;
@@ -1204,7 +1295,9 @@ export interface TarbiyahQuestion {
   target: TarbiyahQuestionTarget; // "parent", "teacher", or "both"
   answerType: TarbiyahAnswerType; // "stars", "mcq_points", "yes_no", "slider", "grade_pills", "numeric", "namaz_options"
   maxPoints: number;
-  cadence?: TarbiyahQuestionCadence; // Question-level frequency: "daily" | "weekly" | "term"
+  cadence?: TarbiyahQuestionCadence; // Question-level frequency: "daily" | "every_n_days" | "weekly" | "biweekly" | "monthly" | "term"
+  intervalDays?: number; // Custom day interval (2..6) when cadence === "every_n_days"
+  namazConfig?: TarbiyahNamazConfig; // 3-mode Namaz & Rawatib config for namaz_options
   dailyTimeBySide?: {
     parent?: TarbiyahDailySideWindow;
     teacher?: TarbiyahDailySideWindow;
@@ -1239,6 +1332,7 @@ export interface StudentTarbiyahRecord {
   parentScores: Record<string, number>;
   parentBonusScores?: Record<string, number>;
   parentEvaluatedAt?: string;
+  termEvaluatedAt?: string;
   parentVerified: boolean;
   parentEvaluatorName?: string;
 
@@ -1283,6 +1377,7 @@ export interface ParentStudentOverride {
   unlockedById?: string;
   unlockedByName?: string;
   reason?: string;
+  targetPeriodKey?: string; // Optional: specific past date or period unlocked (e.g. "2026-12-10")
 }
 
 export interface TarbiyahWeeklyRoleWindow {
@@ -1299,6 +1394,15 @@ export interface TarbiyahWeeklyWeekOverride {
   endDay?: number;    // 0=Sun .. 6=Sat fallback
   startTime?: string; // HH:mm optional
   endTime?: string;   // HH:mm optional
+}
+
+export interface TarbiyahCustomSlotOverride {
+  startYmd?: string;
+  endYmd?: string;
+  startTime?: string;
+  endTime?: string;
+  parent?: TarbiyahWeeklyWeekOverride;
+  teacher?: TarbiyahWeeklyWeekOverride;
 }
 
 export interface TarbiyahCadenceSchedule {
@@ -1325,6 +1429,10 @@ export interface TarbiyahCadenceSchedule {
   >;
   skippedDates?: string[]; // YYYY-MM-DD holidays excluded from daily pending & max
   skippedWeeks?: string[]; // YYYY-Www weeks excluded from weekly pending & max
+  slotPrefixMl?: string; // Custom prefix e.g. "Task", "ആഴ്ച", "ഘട്ടം", "ദിവസം"
+  slotLabels?: Record<string, string>; // periodKey -> custom display title e.g. "Task 1"
+  slotOverrides?: Record<string, TarbiyahCustomSlotOverride>; // periodKey -> editable dates/times
+  skippedSlots?: string[]; // periodKeys excluded for every_n_days, biweekly, monthly
 }
 
 export interface TarbiyahPortalVisibility {
@@ -1345,6 +1453,8 @@ export interface TarbiyahResultPublishConfig {
 
 export type TarbiyahLifecycleStatus = "draft" | "scheduled" | "active" | "archived";
 
+export type TarbiyahUiStyle = "classic" | "gamified";
+
 export interface TarbiyahCycle {
   id: string;
   schemaVersion?: number;
@@ -1355,6 +1465,7 @@ export interface TarbiyahCycle {
   sortOrder?: number;
   termCode?: string;
   status?: TarbiyahLifecycleStatus;
+  uiStyle?: TarbiyahUiStyle;
   title: string;
   frequency: "one_time" | "daily" | "2_days" | "weekly" | "biweekly" | "2_weekly" | "monthly" | "bimonthly" | "2_monthly" | "3_monthly" | "6_monthly" | string;
   startDate: string;
@@ -1371,8 +1482,16 @@ export interface TarbiyahCycle {
   portalVisibility?: TarbiyahPortalVisibility;
   cadenceSchedules?: {
     daily?: TarbiyahCadenceSchedule;
+    every_2_days?: TarbiyahCadenceSchedule;
+    every_3_days?: TarbiyahCadenceSchedule;
+    every_4_days?: TarbiyahCadenceSchedule;
+    every_5_days?: TarbiyahCadenceSchedule;
+    every_6_days?: TarbiyahCadenceSchedule;
     weekly?: TarbiyahCadenceSchedule;
+    biweekly?: TarbiyahCadenceSchedule;
+    monthly?: TarbiyahCadenceSchedule;
     term?: TarbiyahCadenceSchedule;
+    [bucketKey: string]: TarbiyahCadenceSchedule | undefined;
   };
   resultPublishConfig?: TarbiyahResultPublishConfig;
   publishHistory?: TarbiyahPublishCheckpoint[];
@@ -1448,22 +1567,42 @@ export function evaluateTarbiyahPortalVisibility(
     return { status: "hidden", showUpcomingCountdown: false };
   }
   const vis = cycle.portalVisibility;
-  if (!vis || vis.mode === "immediate") {
-    return { status: "visible", showUpcomingCountdown: true };
-  }
-  if (vis.mode === "hidden") {
+  if (vis?.mode === "hidden") {
     return { status: "hidden", showUpcomingCountdown: false };
   }
-  // mode === "scheduled"
-  const fromTs = vis.visibleFrom ? parseDeadlineTimestampMs(vis.visibleFrom) : null;
+  const showUpcoming = vis?.showUpcomingCountdown !== false;
+
+  if (!vis || vis.mode === "immediate") {
+    const startTs = cycle.startDate ? parseDeadlineTimestampMs(cycle.startDate) : null;
+    if (startTs !== null && nowMs < startTs) {
+      return {
+        status: showUpcoming ? "upcoming" : "hidden",
+        visibleFrom: cycle.startDate,
+        visibleUntil: cycle.endDate,
+        showUpcomingCountdown: showUpcoming,
+      };
+    }
+    return {
+      status: "visible",
+      visibleFrom: cycle.startDate,
+      visibleUntil: cycle.endDate,
+      showUpcomingCountdown: true,
+    };
+  }
+
+  // Legacy mode === "scheduled" fallback
+  const fromTs = vis.visibleFrom
+    ? parseDeadlineTimestampMs(vis.visibleFrom)
+    : cycle.startDate
+      ? parseDeadlineTimestampMs(cycle.startDate)
+      : null;
   const untilTs = vis.visibleUntil ? parseDeadlineTimestampMs(vis.visibleUntil) : null;
-  const showUpcoming = vis.showUpcomingCountdown !== false;
 
   if (fromTs !== null && nowMs < fromTs) {
     return {
       status: showUpcoming ? "upcoming" : "hidden",
-      visibleFrom: vis.visibleFrom,
-      visibleUntil: vis.visibleUntil,
+      visibleFrom: vis.visibleFrom || cycle.startDate,
+      visibleUntil: vis.visibleUntil || cycle.endDate,
       showUpcomingCountdown: showUpcoming,
     };
   }
@@ -1477,8 +1616,8 @@ export function evaluateTarbiyahPortalVisibility(
   }
   return {
     status: "visible",
-    visibleFrom: vis.visibleFrom,
-    visibleUntil: vis.visibleUntil,
+    visibleFrom: vis.visibleFrom || cycle.startDate,
+    visibleUntil: vis.visibleUntil || cycle.endDate,
     showUpcomingCountdown: showUpcoming,
   };
 }
@@ -1681,11 +1820,129 @@ export function isTarbiyahParentQuestion(q?: Partial<TarbiyahQuestion> | null): 
   return Boolean(q && q.enabled !== false && (q.target === "parent" || q.target === "both"));
 }
 
+const VALID_NAMAZ_WAQT_SET = new Set<string>(["subh", "dhuhr", "asr", "maghrib", "isha"]);
+
+export function computeTarbiyahNamazBreakdown(
+  cfg?: TarbiyahNamazConfig | null,
+  fallbackOptions?: TarbiyahMcqOption[] | null,
+  fallbackMax?: number
+): {
+  total: number;
+  fardTotal: number;
+  rawatibTotal: number;
+  extraTotal: number;
+  rawatibCount: number;
+  extraCheckCount: number;
+} {
+  if (cfg && cfg.mode && cfg.mode !== "simple") {
+    const fardPts = cfg.fardPoints || { jamaath: 2, adaa: 1.5, qaza: 1, missed: 0 };
+    const jPt = Number(fardPts.jamaath);
+    const aPt = Number(fardPts.adaa);
+    const qPt = Number(fardPts.qaza);
+    const mPt = Number(fardPts.missed);
+    const maxFard = Math.max(
+      Number.isFinite(jPt) ? jPt : 2,
+      Number.isFinite(aPt) ? aPt : 1.5,
+      Number.isFinite(qPt) ? qPt : 1,
+      Number.isFinite(mPt) ? mPt : 0,
+      0
+    );
+    const fardTotal = Number((5 * maxFard).toFixed(2));
+    let rawatibCount = 0;
+    let rawatibTotal = 0;
+    let extraTotal = 0;
+    let extraCheckCount = 0;
+
+    if (cfg.mode === "five_waqt_rawatib") {
+      const rawPtNum = Number(cfg.rawatibPoints);
+      const rawPt = Number.isFinite(rawPtNum) && rawPtNum >= 0 ? rawPtNum : 1;
+      const rwStyle = cfg.rawatibStyle || "detailed_before_after";
+
+      if (rwStyle === "simple_binary") {
+        const sWaqts = cfg.simpleRawatibWaqts || {
+          subh: true,
+          dhuhr: true,
+          asr: true,
+          maghrib: true,
+          isha: true,
+        };
+        (["subh", "dhuhr", "asr", "maghrib", "isha"] as const).forEach((w) => {
+          if (sWaqts[w] !== false) rawatibCount += 1;
+        });
+      } else {
+        const rwCfg = cfg.rawatibWaqtConfig || {
+          subh: true,
+          dhuhrBefore: true,
+          dhuhrAfter: true,
+          asr: false,
+          maghrib: true,
+          isha: true,
+        };
+        if (rwCfg.subh !== false) rawatibCount += 1;
+        if (rwCfg.dhuhrBefore !== false) rawatibCount += cfg.dhuhrBeforeDouble ? 2 : 1;
+        if (rwCfg.dhuhrAfter !== false) rawatibCount += 1;
+        if (rwCfg.asr === true) rawatibCount += 1;
+        if (rwCfg.maghrib !== false) rawatibCount += 1;
+        if (rwCfg.isha !== false) rawatibCount += 1;
+      }
+      rawatibTotal = Number((rawatibCount * rawPt).toFixed(2));
+
+      if (Array.isArray(cfg.extraWaqtItems)) {
+        cfg.extraWaqtItems.forEach((item) => {
+          if (!item || !String(item.labelMl || "").trim()) return;
+          const pt = Number(item.points);
+          if (!Number.isFinite(pt) || pt <= 0) return;
+          const uniqueWaqts = Array.isArray(item.waqts)
+            ? Array.from(new Set(item.waqts.filter((w) => VALID_NAMAZ_WAQT_SET.has(String(w)))))
+            : [];
+          if (uniqueWaqts.length === 0) return;
+          extraCheckCount += uniqueWaqts.length;
+          extraTotal += uniqueWaqts.length * pt;
+        });
+      }
+      extraTotal = Number(extraTotal.toFixed(2));
+    }
+
+    const total = Number((fardTotal + rawatibTotal + extraTotal).toFixed(2));
+    return { total, fardTotal, rawatibTotal, extraTotal, rawatibCount, extraCheckCount };
+  }
+
+  if (cfg?.simplePoints) {
+    const yesPt = Number.isFinite(Number(cfg.simplePoints.yes)) ? Math.max(0, Number(cfg.simplePoints.yes)) : 10;
+    const noPt = Number.isFinite(Number(cfg.simplePoints.no)) ? Math.max(0, Number(cfg.simplePoints.no)) : 0;
+    const simpleMax = Math.max(yesPt, noPt, 0);
+    return {
+      total: simpleMax,
+      fardTotal: simpleMax,
+      rawatibTotal: 0,
+      extraTotal: 0,
+      rawatibCount: 0,
+      extraCheckCount: 0,
+    };
+  }
+
+  let optMax = 0;
+  if (Array.isArray(fallbackOptions) && fallbackOptions.length > 0) {
+    optMax = Math.max(...fallbackOptions.map((o) => Number(o?.points) || 0), 0);
+  }
+  const simpleMax = optMax > 0 ? optMax : Number(fallbackMax) || 10;
+  return {
+    total: simpleMax,
+    fardTotal: simpleMax,
+    rawatibTotal: 0,
+    extraTotal: 0,
+    rawatibCount: 0,
+    extraCheckCount: 0,
+  };
+}
+
 export function computeTarbiyahQuestionMaxPoints(q?: Partial<TarbiyahQuestion> | null): number {
   if (!q) return 5;
+  if (q.answerType === "namaz_options") {
+    return computeTarbiyahNamazBreakdown(q.namazConfig, q.options, q.maxPoints).total;
+  }
   if (
-    (q.answerType === "namaz_options" ||
-      q.answerType === "mcq_points" ||
+    (q.answerType === "mcq_points" ||
       q.answerType === "grade_pills" ||
       q.answerType === "yes_no") &&
     Array.isArray(q.options) &&
@@ -1735,53 +1992,150 @@ export function hasTarbiyahParentCompleted(
   return Boolean(rec && rec.parentVerified);
 }
 
+function getInlineBucketForQuestion(q: Partial<TarbiyahQuestion>): TarbiyahCadenceBucketKey {
+  const cad = q.cadence;
+  if (cad === "every_n_days") {
+    const n = Math.max(2, Math.min(6, Math.round(Number(q.intervalDays) || 3)));
+    return `every_${n}_days` as TarbiyahCadenceBucketKey;
+  }
+  if (cad === "daily" || cad === "weekly" || cad === "biweekly" || cad === "monthly" || cad === "term") {
+    return cad;
+  }
+  if (q.id === "p_namaz" || q.answerType === "namaz_options") return "daily";
+  return "term";
+}
+
+function doesInlinePeriodKeyMatchBucket(bucket: TarbiyahCadenceBucketKey, pk: string): boolean {
+  if (!pk) return false;
+  if (bucket === "daily") return /^\d{4}-\d{2}-\d{2}$/.test(pk);
+  if (bucket === "weekly") return /^\d{4}-W\d{2}$/.test(pk);
+  const ndMatch = /^every_([2-6])_days$/.exec(String(bucket));
+  if (ndMatch) return new RegExp(`^ND${ndMatch[1]}-\\d{2,}$`).test(pk);
+  if (bucket === "biweekly") return /^BW-\d{2,}$/.test(pk);
+  if (bucket === "monthly") return /^\d{4}-\d{2}$/.test(pk);
+  return pk === "term";
+}
+
 export function recalculateStudentTarbiyahRecord(
   rec: StudentTarbiyahRecord,
-  questions: TarbiyahQuestion[]
+  questions: TarbiyahQuestion[],
+  cycle?: Partial<TarbiyahCycle> | null
 ): StudentTarbiyahRecord {
   const enabledTeacherQs = questions.filter(isTarbiyahTeacherQuestion);
   const enabledParentQs = questions.filter(isTarbiyahParentQuestion);
   const qBonus = (q: TarbiyahQuestion) =>
     q.bonusConfig?.enabled && Number(q.bonusConfig.points) > 0 ? Number(q.bonusConfig.points) : 0;
 
-  const maxTeacherPoints = enabledTeacherQs.reduce(
-    (s, q) => s + computeTarbiyahQuestionMaxPoints(q) + qBonus(q),
-    0
-  );
-  const maxParentPoints = enabledParentQs.reduce(
-    (s, q) => s + computeTarbiyahQuestionMaxPoints(q) + qBonus(q),
-    0
-  );
+  const tScores: Record<string, number> = { ...(rec.teacherScores || {}) };
+  const pScores: Record<string, number> = { ...(rec.parentScores || {}) };
+  const tBonus: Record<string, number> = { ...(rec.teacherBonusScores || {}) };
+  const pBonus: Record<string, number> = { ...(rec.parentBonusScores || {}) };
 
-  const tScores = rec.teacherScores || {};
-  const pScores = rec.parentScores || {};
-  const tBonus = rec.teacherBonusScores || {};
-  const pBonus = rec.parentBonusScores || {};
+  const parentLogs = rec.periodLogs?.parent;
+  const teacherLogs = rec.periodLogs?.teacher;
 
-  const totalTeacherPoints = enabledTeacherQs.reduce(
-    (sum, q) =>
-      sum +
-      (typeof tScores[q.id] === "number" ? Number(tScores[q.id]) || 0 : 0) +
-      (Number(tBonus[q.id]) || 0),
-    0
-  );
-  const totalParentPoints = enabledParentQs.reduce(
-    (sum, q) =>
-      sum +
-      (typeof pScores[q.id] === "number" ? Number(pScores[q.id]) || 0 : 0) +
-      (Number(pBonus[q.id]) || 0),
-    0
-  );
-  const bonusPointsTotal =
-    enabledTeacherQs.reduce((s, q) => s + (Number(tBonus[q.id]) || 0), 0) +
-    enabledParentQs.reduce((s, q) => s + (Number(pBonus[q.id]) || 0), 0);
+  const skippedDatesSet = new Set(cycle?.cadenceSchedules?.daily?.skippedDates || []);
+  const skippedWeeksSet = new Set(cycle?.cadenceSchedules?.weekly?.skippedWeeks || []);
+  const isSlotSkipped = (bucket: TarbiyahCadenceBucketKey, pk: string): boolean => {
+    if (bucket === "daily") return skippedDatesSet.has(pk);
+    if (bucket === "weekly") return skippedWeeksSet.has(pk);
+    const customSkips = cycle?.cadenceSchedules?.[bucket]?.skippedSlots;
+    return Array.isArray(customSkips) && customSkips.includes(pk);
+  };
 
+  let maxTeacherPoints = 0;
+  let totalTeacherPoints = 0;
+  let teacherBonusSum = 0;
+
+  enabledTeacherQs.forEach((q) => {
+    const bucket = getInlineBucketForQuestion(q);
+    const qBaseMax = computeTarbiyahQuestionMaxPoints(q);
+    const qBonusMax = qBonus(q);
+
+    if (bucket !== "term" && teacherLogs) {
+      let sumBase = 0;
+      let sumBon = 0;
+      let loggedAllCount = 0;
+      let nonSkippedCount = 0;
+      Object.entries(teacherLogs).forEach(([pk, qMap]) => {
+        if (doesInlinePeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
+          loggedAllCount++;
+          sumBase += Number(qMap[q.id].score) || 0;
+          sumBon += Number(qMap[q.id].bonusScore) || 0;
+          if (!isSlotSkipped(bucket, pk)) nonSkippedCount++;
+        }
+      });
+      if (loggedAllCount > 0) {
+        tScores[q.id] = sumBase;
+        if (qBonusMax > 0 || sumBon > 0) tBonus[q.id] = sumBon;
+      }
+      const effPeriods = Math.max(1, nonSkippedCount);
+      maxTeacherPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
+      const earnedB = loggedAllCount > 0 ? sumBase : Number(tScores[q.id]) || 0;
+      const earnedBon = loggedAllCount > 0 ? sumBon : Number(tBonus[q.id]) || 0;
+      totalTeacherPoints += earnedB + earnedBon;
+      teacherBonusSum += earnedBon;
+    } else {
+      maxTeacherPoints += qBaseMax + qBonusMax;
+      const earnedB = typeof tScores[q.id] === "number" ? Number(tScores[q.id]) || 0 : 0;
+      const earnedBon = Number(tBonus[q.id]) || 0;
+      totalTeacherPoints += earnedB + earnedBon;
+      teacherBonusSum += earnedBon;
+    }
+  });
+
+  let maxParentPoints = 0;
+  let totalParentPoints = 0;
+  let parentBonusSum = 0;
+
+  enabledParentQs.forEach((q) => {
+    const bucket = getInlineBucketForQuestion(q);
+    const qBaseMax = computeTarbiyahQuestionMaxPoints(q);
+    const qBonusMax = qBonus(q);
+
+    if (bucket !== "term" && parentLogs) {
+      let sumBase = 0;
+      let sumBon = 0;
+      let loggedAllCount = 0;
+      let nonSkippedCount = 0;
+      Object.entries(parentLogs).forEach(([pk, qMap]) => {
+        if (doesInlinePeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
+          loggedAllCount++;
+          sumBase += Number(qMap[q.id].score) || 0;
+          sumBon += Number(qMap[q.id].bonusScore) || 0;
+          if (!isSlotSkipped(bucket, pk)) nonSkippedCount++;
+        }
+      });
+      if (loggedAllCount > 0) {
+        pScores[q.id] = sumBase;
+        if (qBonusMax > 0 || sumBon > 0) pBonus[q.id] = sumBon;
+      }
+      const effPeriods = Math.max(1, nonSkippedCount);
+      maxParentPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
+      const earnedB = loggedAllCount > 0 ? sumBase : Number(pScores[q.id]) || 0;
+      const earnedBon = loggedAllCount > 0 ? sumBon : Number(pBonus[q.id]) || 0;
+      totalParentPoints += earnedB + earnedBon;
+      parentBonusSum += earnedBon;
+    } else {
+      maxParentPoints += qBaseMax + qBonusMax;
+      const earnedB = typeof pScores[q.id] === "number" ? Number(pScores[q.id]) || 0 : 0;
+      const earnedBon = Number(pBonus[q.id]) || 0;
+      totalParentPoints += earnedB + earnedBon;
+      parentBonusSum += earnedBon;
+    }
+  });
+
+  const bonusPointsTotal = teacherBonusSum + parentBonusSum;
   const maxTotalScore = maxTeacherPoints + maxParentPoints;
   const totalScore = totalTeacherPoints + totalParentPoints;
   const percentage = maxTotalScore > 0 ? Math.round((totalScore / maxTotalScore) * 100) : 0;
 
   return {
     ...rec,
+    parentScores: pScores,
+    ...(Object.keys(pBonus).length > 0 ? { parentBonusScores: pBonus } : {}),
+    teacherScores: tScores,
+    ...(Object.keys(tBonus).length > 0 ? { teacherBonusScores: tBonus } : {}),
     totalParentPoints,
     maxParentPoints,
     totalTeacherPoints,

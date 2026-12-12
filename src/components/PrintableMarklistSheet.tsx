@@ -1,5 +1,5 @@
 import React from "react";
-import { MadrasaExamResult, ExamResultSettings, Student } from "../types";
+import { MadrasaExamResult, ExamResultSettings, Student, getDefaultSignatureLabels } from "../types";
 import { getSubjectsForClass } from "../data/subjectDirectory";
 import { resolveSubjectAssessment, getStudentComponentMarkValue } from "../utils/resultUtils";
 
@@ -15,6 +15,8 @@ interface PrintableMarklistSheetProps {
   selectedDivision?: string;
   showAdmissionNo?: boolean;
   orientation?: "portrait" | "landscape";
+  classSignatureLabel?: string;
+  headSignatureLabel?: string;
 }
 
 export default function PrintableMarklistSheet({
@@ -29,7 +31,12 @@ export default function PrintableMarklistSheet({
   selectedDivision = "All",
   showAdmissionNo = true,
   orientation = "portrait",
+  classSignatureLabel,
+  headSignatureLabel,
 }: PrintableMarklistSheetProps) {
+  const defaultSigs = getDefaultSignatureLabels(madrasaName);
+  const resolvedClassSig = (classSignatureLabel || "").trim() || defaultSigs.classSignatureLabel;
+  const resolvedHeadSig = (headSignatureLabel || "").trim() || defaultSigs.headSignatureLabel;
 
   const getStudentDetails = (admNo: string, studentId?: string) => {
     return workspaceStudents.find(s => 
@@ -402,10 +409,10 @@ export default function PrintableMarklistSheet({
               isUltraCompact ? "mt-4 pt-2 text-[9px]" : isCompact ? "mt-6 pt-3 text-[10px]" : "mt-8 pt-4 text-[11px]"
             }`}>
               <div className="text-center">
-                <div className="border-t border-black w-36 sm:w-44 pt-1">ക്ലാസ് ഉസ്താദ് (Class Usthad)</div>
+                <div className="border-t border-black w-40 sm:w-48 pt-1">{resolvedClassSig}</div>
               </div>
               <div className="text-center">
-                <div className="border-t border-black w-36 sm:w-44 pt-1">പരീക്ഷ കൺവീനർ / സദർ</div>
+                <div className="border-t border-black w-44 sm:w-52 pt-1">{resolvedHeadSig}</div>
               </div>
             </div>
           </div>

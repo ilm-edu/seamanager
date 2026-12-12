@@ -336,6 +336,11 @@ export default function TermCardHub({
                       <span className={pubEval.isPublished ? "text-emerald-600 dark:text-emerald-400 font-bold" : ""}>
                         {pubEval.isPublished ? "ഫലം പ്രസിദ്ധീകരിച്ചു" : "ഫലം ഡ്രാഫ്റ്റിൽ"}
                       </span>
+                      {cycle.uiStyle === "gamified" && (
+                        <span className="text-amber-600 dark:text-amber-400 font-bold">
+                          {" "}· ഗെയിമിംഗ് സ്റ്റൈൽ
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500">
                       {cycle.startDate || "—"} → {cycle.endDate || "—"}

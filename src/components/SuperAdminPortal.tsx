@@ -54,7 +54,7 @@ import {
   HardDrive,
   AlertCircle
 } from "lucide-react";
-import { OfficialBoardTimetable, OfficialTimetableEntry, ExamTermType, TimetableSource, MadrasaLicense, AccountsUser, SubjectCategoryItem, SubjectCategoryColorKey, SubjectTermBlueprint, TermBlueprintKey } from "../types";
+import { OfficialBoardTimetable, OfficialTimetableEntry, ExamTermType, TimetableSource, SubjectCategoryItem, SubjectCategoryColorKey, SubjectTermBlueprint, TermBlueprintKey } from "../types";
 import { getBoardGroupKey, getCleanBoardBaseName } from "../utils/timetableHealth";
 import { 
   EXAM_TERMS, 
@@ -81,26 +81,30 @@ import {
 } from "../data/subjectDirectory";
 import TermBlueprintEditor from "./TermBlueprintEditor";
 import { DEFAULT_OFFICIAL_TIMETABLES } from "../data/defaultTimetables";
-import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where, limit } from "firebase/firestore";
 import { db, auth } from "../firebase";
+import {
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "../utils/firestoreQuotaGuard";
 import ConfirmModal, { ConfirmDialogOptions } from "./ConfirmModal";
 import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
 import SuperAdminHifzEditor from "./SuperAdminHifzEditor";
+import { SavingButtonContent } from "./SavingProgressLabel";
 import {
   SystemConfig, 
   defaultSystemConfig, 
   fetchRemoteSystemConfig, 
-  updateRemoteSystemConfig, 
+  updateRemoteSystemConfig,
+  updateRemoteSystemConfigDetailed,
   getSuperAdminList,
   addSuperAdminUser,
   removeSuperAdminUser,
-  SuperAdminUser,
-  getAccountsUsersList,
-  addAccountsUser,
-  removeAccountsUser,
-  isAccountsEmail
+  SuperAdminUser
 } from "../systemConfig";
 import DatabaseAuditModal from "./DatabaseAuditModal";
+import SystemSettingsPanel from "./superadmin/SystemSettingsPanel";
 
 export interface CRMUser {
   id: string;
@@ -127,41 +131,6 @@ interface SuperAdminPortalProps {
   onOpenAdminCleanup?: () => void;
 }
 
-function getMadrasaLicense(user: { id?: string; regNo?: string; name?: string; phone?: string; email?: string }, licensesMap: Record<string, MadrasaLicense>): MadrasaLicense | null {
-  if (!user || !licensesMap) return null;
-  const cleanPhone = (user.phone || "").replace(/\D/g, "");
-  const p10 = cleanPhone.slice(-10);
-  const cleanEmail = (user.email || "").trim().toLowerCase();
-
-  const keys = [
-    user.id,
-    user.regNo,
-    user.name,
-    user.phone,
-    cleanEmail,
-    p10,
-    p10.length === 10 ? `91${p10}` : ""
-  ].filter(Boolean) as string[];
-
-  for (const k of keys) {
-    if (licensesMap[k]) return licensesMap[k];
-  }
-
-  for (const [, lic] of Object.entries(licensesMap)) {
-    if (!lic) continue;
-    if (user.id && lic.madrasaId === user.id) return lic;
-    if (cleanEmail && lic.email && lic.email.trim().toLowerCase() === cleanEmail) return lic;
-    if (user.regNo && lic.regNo && lic.regNo.trim().toLowerCase() === user.regNo.trim().toLowerCase()) return lic;
-    if (user.name && lic.madrasaName && lic.madrasaName.trim().toLowerCase() === user.name.trim().toLowerCase()) return lic;
-    if (p10 && lic.phone) {
-      const licP = String(lic.phone).replace(/\D/g, "").slice(-10);
-      if (licP && licP === p10) return lic;
-    }
-  }
-
-  return null;
-}
-
 export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaToWorkspace, onOpenAdminCleanup, initialTab = "madrasas" }: SuperAdminPortalProps) {
   const [activeTab, setActiveTab] = useState<"madrasas" | "timetables" | "system_settings">(initialTab || "madrasas");
 
@@ -173,66 +142,19 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
   const [submissions, setSubmissions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Madrasa License Directory & WhatsApp Broadcast State
+  // Madrasa Directory & WhatsApp Broadcast State
   const [crmUsers, setCrmUsers] = useState<CRMUser[]>([]);
   const [crmSearchQuery, setCrmSearchQuery] = useState("");
-  const [crmFilter, setCrmFilter] = useState<"all" | "today" | "week" | "large" | "paid" | "trial" | "expired">("all");
+  const [crmFilter, setCrmFilter] = useState<"all" | "today" | "week" | "large">("all");
   const [marketingTemplate, setMarketingTemplate] = useState<string>("software_launch");
   const [customMarketingMessage, setCustomMarketingMessage] = useState<string>("");
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
-
-  // Dynamic Madrasa License Management State
-  const [licensesMap, setLicensesMap] = useState<Record<string, MadrasaLicense>>(() => {
-    try {
-      const saved = localStorage.getItem("madrasa_licenses_map");
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [selectedUserForLicense, setSelectedUserForLicense] = useState<CRMUser | null>(null);
-  const [licenseStatus, setLicenseStatus] = useState<"trial" | "paid" | "expired">("paid");
-  const [licensePlan, setLicensePlan] = useState<"bundle" | "seating_only" | "result_only" | "tarbiyah_only">("bundle");
-  const [licenseDurationMonths, setLicenseDurationMonths] = useState<number>(12);
-  const [licenseAmountPaid, setLicenseAmountPaid] = useState<number>(399);
-  const [licenseExpiresAt, setLicenseExpiresAt] = useState<string>(() => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() + 1);
-    return d.toISOString().split("T")[0];
-  });
-  const [licenseNotes, setLicenseNotes] = useState<string>("");
-  const [licenseFeedback, setLicenseFeedback] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [adminToast, setAdminToast] = useState<{ text: string; type: "success" | "error" } | null>(null);
   const showAdminToast = (text: string, type: "success" | "error" = "error") => {
     setAdminToast({ text, type });
     setTimeout(() => setAdminToast(curr => (curr?.text === text ? null : curr)), 4000);
   };
-
-  // Software License Rates (synced with ads_config.json pricingPlans)
-  const [adsConfigState, setAdsConfigState] = useState<any>({
-    adsEnabled: true,
-    adMode: "hybrid",
-    adsensePublisherId: "",
-    adsenseSlots: { bannerTop: "", bannerBottom: "", printInterstitial: "" },
-    printInterstitialSeconds: 3,
-    pricingPlans: {
-      seating_3m: 99,
-      seating_1y: 199,
-      result_3m: 99,
-      result_1y: 199,
-      tarbiyah_3m: 99,
-      tarbiyah_1y: 199,
-      vip_1y: 399
-    }
-  });
-
-  // Direct User Activation by Phone/Email without request
-  const [directInput, setDirectInput] = useState<string>("");
-  const [directMadrasaName, setDirectMadrasaName] = useState<string>("");
-  const [directRegNo, setDirectRegNo] = useState<string>("");
-  const [isDirectActivating, setIsDirectActivating] = useState<boolean>(false);
-  const [directFeedback, setDirectFeedback] = useState<string | null>(null);
 
   // System Configuration & Payment Details State
   const [systemConfig, setSystemConfig] = useState<SystemConfig>(defaultSystemConfig);
@@ -431,238 +353,80 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     });
   };
 
-  // Accounts Team Management State
-  const [newAccountsEmail, setNewAccountsEmail] = useState("");
-  const [newAccountsName, setNewAccountsName] = useState("");
-  const [newAccountsPhone, setNewAccountsPhone] = useState("");
-  const [isAddingAccountsUser, setIsAddingAccountsUser] = useState(false);
-  const [accountsFeedback, setAccountsFeedback] = useState<string | null>(null);
-
-  const handleAddAccountsUser = async () => {
-    if (!newAccountsEmail.trim()) {
-      setAccountsFeedback("❌ ഇമെയിൽ വിലാസം നൽകുക (Email required)");
-      return;
-    }
-    setIsAddingAccountsUser(true);
-    setAccountsFeedback(null);
-    try {
-      const res = await addAccountsUser(newAccountsEmail, newAccountsName, newAccountsPhone, "Super Admin");
-      if (res.success) {
-        setSystemConfig(prev => ({
-          ...prev,
-          accountsUsers: res.list
-        }));
-        setNewAccountsEmail("");
-        setNewAccountsName("");
-        setNewAccountsPhone("");
-        setAccountsFeedback(`✅ "${newAccountsEmail}" എന്ന അക്കൗണ്ട്സ് ടീം അംഗത്തെ വിജയകരമായി ചേർത്തു!`);
-        setTimeout(() => setAccountsFeedback(null), 4000);
-      } else {
-        setAccountsFeedback("❌ " + (res.error || "Failed to add accounts user"));
-      }
-    } catch (e: any) {
-      setAccountsFeedback("❌ Error: " + e.message);
-    } finally {
-      setIsAddingAccountsUser(false);
-    }
-  };
-
-  const handleRemoveAccountsUser = (email: string) => {
-    setConfirmDialog({
-      title: "അക്കൗണ്ട്സ് ടീമിൽ നിന്ന് ഒഴിവാക്കണോ?",
-      message: `"${email}" എന്ന ഉപയോക്താവിനെ അക്കൗണ്ട്സ് ടീമിൽ നിന്ന് ഒഴിവാക്കണോ?`,
-      confirmText: "ഒഴിവാക്കുക",
-      type: "danger",
-      icon: "trash",
-      onConfirm: async () => {
-        setConfirmDialog(null);
-        try {
-          const res = await removeAccountsUser(email);
-          if (res.success) {
-            setSystemConfig(prev => ({
-              ...prev,
-              accountsUsers: res.list
-            }));
-            setAccountsFeedback(`✓ "${email}" എന്നയാളെ അക്കൗണ്ട്സ് ടീമിൽ നിന്ന് ഒഴിവാക്കി.`);
-            setTimeout(() => setAccountsFeedback(null), 4000);
-          } else {
-            showAdminToast(res.error || "Failed to remove accounts user", "error");
-          }
-        } catch (e: any) {
-          showAdminToast("Error: " + e.message, "error");
-        }
-      }
-    });
-  };
-
   const getAdminHeaderEmail = (): string => {
-    return auth?.currentUser?.email || "edavachalniyas@gmail.com";
-  };
-
-  const getLicensePlanAmount = (
-    plan: "bundle" | "seating_only" | "result_only" | "tarbiyah_only" = "bundle",
-    months: number = 12
-  ): number => {
-    const plans = adsConfigState?.pricingPlans || {};
-    if (plan === "bundle") return Number(plans.vip_1y ?? 399);
-    const isShort = months <= 3;
-    if (plan === "seating_only") return Number(isShort ? (plans.seating_3m ?? 99) : (plans.seating_1y ?? 199));
-    if (plan === "result_only") return Number(isShort ? (plans.result_3m ?? 99) : (plans.result_1y ?? 199));
-    return Number(isShort ? (plans.tarbiyah_3m ?? 99) : (plans.tarbiyah_1y ?? 199));
-  };
-
-  const persistLicenseToCloudAndServer = async (newLic: MadrasaLicense): Promise<{ ok: boolean; error?: string }> => {
-    let serverOk = false;
-    let serverErr: string | undefined;
-    try {
-      const authHeaders = await getSuperAdminAuthHeaders(true);
-      const res = await fetch("/api/licenses", {
-        method: "POST",
-        headers: {
-          ...authHeaders,
-          "X-Admin-Email": authHeaders["x-admin-email"] || getAdminHeaderEmail()
-        },
-        body: JSON.stringify(newLic)
-      });
-      if (res.ok) {
-        serverOk = true;
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        serverErr = errData.error || `HTTP ${res.status}`;
-      }
-    } catch (e: any) {
-      serverErr = e?.message || "Network error";
-    }
-
-    let cloudOk = false;
-    try {
-      if (db) {
-        const rawId = newLic.madrasaId || newLic.regNo || newLic.phone || newLic.email || newLic.madrasaName || `lic_${Date.now()}`;
-        const safeDocId = String(rawId).replace(/[^a-zA-Z0-9_.-]/g, "_");
-        await setDoc(doc(db, "madrasa_licenses", safeDocId), {
-          ...newLic,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-        cloudOk = true;
-      }
-    } catch (fsErr: any) {
-      console.warn("Firestore madrasa_licenses sync warning:", fsErr?.message || fsErr);
-    }
-
-    return { ok: serverOk || cloudOk, error: serverErr };
-  };
-
-  const handleQuickToggleLicense = (user: CRMUser) => {
-    const existing = getMadrasaLicense(user, licensesMap);
-    const isCurrentlyPaid = existing && existing.status === "paid" && (!existing.expiresAt || new Date(existing.expiresAt) > new Date());
-    setConfirmDialog({
-      title: isCurrentlyPaid ? "ലൈസൻസ് ഡീആക്ടിവേറ്റ് ചെയ്യണോ?" : "1 വർഷത്തെ ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യണോ?",
-      message: `${user.name || "ഈ മദ്റസയ്ക്ക്"} ${isCurrentlyPaid ? "VIP ലൈസൻസ് ഡീആക്ടിവേറ്റ് ചെയ്യണോ?" : "1 വർഷത്തെ VIP ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യണോ?"}`,
-      confirmText: isCurrentlyPaid ? "ഡീആക്ടിവേറ്റ് ചെയ്യുക" : "ആക്ടിവേറ്റ് ചെയ്യുക",
-      type: isCurrentlyPaid ? "warning" : "success",
-      icon: isCurrentlyPaid ? "warning" : "sparkles",
-      onConfirm: () => {
-        setConfirmDialog(null);
-        void executeQuickToggleLicense(user);
-      }
-    });
-  };
-
-  const executeQuickToggleLicense = async (user: CRMUser) => {
-    const key = user.id || user.regNo || user.email || user.name;
-    const existing = getMadrasaLicense(user, licensesMap);
-    const isCurrentlyPaid = existing && existing.status === "paid" && (!existing.expiresAt || new Date(existing.expiresAt) > new Date());
-
-    const newStatus = isCurrentlyPaid ? "trial" : "paid";
-    const d = new Date();
-    d.setFullYear(d.getFullYear() + 1);
-
-    const activePrice = getLicensePlanAmount("bundle", 12);
-    const cleanPhone = (user.phone || "").replace(/\D/g, "");
-    const p10 = cleanPhone.slice(-10);
-    const cleanEmail = (user.email || "").trim().toLowerCase();
-
-    const newLic: MadrasaLicense = {
-      madrasaId: key,
-      madrasaName: user.name,
-      phone: user.phone,
-      ...(cleanEmail ? { email: cleanEmail } : {}),
-      regNo: user.regNo,
-      status: newStatus,
-      plan: "bundle",
-      durationMonths: 12,
-      amountPaid: newStatus === "paid" ? activePrice : 0,
-      activatedAt: new Date().toISOString(),
-      expiresAt: newStatus === "paid" ? d.toISOString() : undefined,
-      activatedBy: getAdminHeaderEmail(),
-      notes: newStatus === "paid" ? "Quick 1-click activated" : "Deactivated to trial"
-    };
-
-    const updated = {
-      ...licensesMap,
-      [key]: newLic,
-      ...(user.regNo ? { [user.regNo]: newLic } : {}),
-      ...(user.name ? { [user.name]: newLic } : {}),
-      ...(cleanEmail ? { [cleanEmail]: newLic } : {}),
-      ...(cleanPhone ? { [cleanPhone]: newLic } : {}),
-      ...(p10 && p10.length === 10 ? { [p10]: newLic, [`91${p10}`]: newLic } : {})
-    };
-
-    setLicensesMap(updated);
-    try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-
-    const syncRes = await persistLicenseToCloudAndServer(newLic);
-    if (syncRes.ok) {
-      setLicenseFeedback(`✅ ${user.name} ലൈസൻസ്: ${newStatus === "paid" ? `Paid Active (₹${activePrice})` : "Trial"}!`);
-    } else {
-      setLicenseFeedback(`⚠️ ${user.name} ലോക്കലിൽ അപ്ഡേറ്റ് ചെയ്തു, പക്ഷേ സെർവർ സിങ്ക് പരാജയപ്പെട്ടു: ${syncRes.error || "Unknown error"}`);
-    }
-    setTimeout(() => setLicenseFeedback(null), 3500);
+    return auth?.currentUser?.email || systemConfig.superAdmins?.find(a => a.isRoot)?.email || "";
   };
 
   const executePermanentDeleteUser = async (user: CRMUser) => {
     try {
+      const cleanPhone = (user.phone || "").replace(/\D/g, "");
+      const cleanEmail = (user.email || "").trim().toLowerCase();
+
       if (db) {
-        try {
-          await deleteDoc(doc(db, "institutions", user.id));
-        } catch (e) {
-          console.warn("Firestore delete err:", e);
+        const directDeletes: Promise<any>[] = [
+          deleteDoc(doc(db, "institutions", user.id, "data", "examMaster")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "meeladFest")),
+          deleteDoc(doc(db, "institutions", user.id)),
+          deleteDoc(doc(db, "users", user.id)),
+          deleteDoc(doc(db, "portal_snapshots", user.id)),
+          deleteDoc(doc(db, "madrasa_results", user.id))
+        ];
+        if (user.regNo) {
+          const safeReg = String(user.regNo).trim().replace(/[/\\]/g, "_");
+          if (safeReg) {
+            directDeletes.push(deleteDoc(doc(db, "madrasa_results", safeReg)));
+            directDeletes.push(deleteDoc(doc(db, "portal_snapshots", safeReg)));
+          }
         }
+        await Promise.allSettled(directDeletes);
+
+        // Also purge linked tarbiyah_cycles
         try {
-          const safeDocId = String(user.id || user.regNo || user.phone || user.name).replace(/[^a-zA-Z0-9_.-]/g, "_");
-          await deleteDoc(doc(db, "madrasa_licenses", safeDocId));
-        } catch (e) {}
+          const [cycByMadrasa, cycByOwner] = await Promise.all([
+            getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.id), limit(50))),
+            getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.id), limit(50)))
+          ]);
+          const queriedDeletes: Promise<any>[] = [];
+          cycByMadrasa.forEach(d => queriedDeletes.push(deleteDoc(d.ref)));
+          cycByOwner.forEach(d => queriedDeletes.push(deleteDoc(d.ref)));
+          if (queriedDeletes.length > 0) {
+            await Promise.allSettled(queriedDeletes);
+          }
+        } catch (qErr) {
+          console.warn("Linked query cleanup warning:", qErr);
+        }
       }
+
       setCrmUsers(prev => prev.filter(u => u.id !== user.id));
       setSubmissions(prev => prev.filter(s => s.id !== user.id && s.ownerUid !== user.id));
 
-      const cleanPhone = (user.phone || "").replace(/\D/g, "");
-      const p10 = cleanPhone.slice(-10);
-      const cleanEmail = (user.email || "").trim().toLowerCase();
-      setLicensesMap(prev => {
-        const next = { ...prev };
-        [user.id, user.regNo, user.name, user.phone, cleanEmail, cleanPhone, p10, p10 ? `91${p10}` : ""].forEach(k => {
-          if (k) delete next[k];
-        });
-        try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(next)); } catch (e) {}
-        return next;
-      });
-
+      let serverDeleteOk = false;
       try {
         const authHeaders = await getSuperAdminAuthHeaders(false);
-        await fetch(`/api/admin/delete-user/${user.id}`, {
+        const qs = new URLSearchParams({
+          ...(user.regNo ? { regNo: user.regNo } : {}),
+          ...(user.phone ? { phone: user.phone } : {}),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+          ...(user.name ? { name: user.name } : {})
+        }).toString();
+        const delRes = await fetch(`/api/admin/delete-user/${encodeURIComponent(user.id)}${qs ? `?${qs}` : ""}`, {
           method: "DELETE",
           headers: {
             ...authHeaders,
             "x-admin-email": authHeaders["x-admin-email"] || getAdminHeaderEmail()
           }
         });
+        serverDeleteOk = delRes.ok;
       } catch (e) {}
 
-      setLicenseFeedback(`✅ "${user.name}" ഉം ബന്ധപ്പെട്ട ഡാറ്റകളും സ്ഥിരമായി നീക്കം ചെയ്തു.`);
-      setTimeout(() => setLicenseFeedback(null), 4000);
+      showAdminToast(
+        serverDeleteOk
+          ? `✅ "${user.name}" ഉം ബന്ധപ്പെട്ട എല്ലാ ക്ലൗഡ്/സെർവർ രേഖകളും സ്ഥിരമായി നീക്കം ചെയ്തു.`
+          : `⚠️ "${user.name}" ക്ലൗഡ് രേഖകൾ നീക്കം ചെയ്തു, പക്ഷേ സെർവർ കാഷ് നീക്കത്തിൽ പിശക് സംഭവിച്ചു.`,
+        serverDeleteOk ? "success" : "error"
+      );
     } catch (e: any) {
-      setLicenseFeedback("❌ Failed to delete user: " + (e.message || "Unknown error"));
+      showAdminToast("❌ യൂസറെ നീക്കം ചെയ്യുന്നതിൽ പിശക്: " + (e.message || "Unknown error"), "error");
     }
   };
 
@@ -682,70 +446,6 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         void executePermanentDeleteUser(user);
       }
     });
-  };
-
-  const handleDirectActivateByAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = directInput.trim().toLowerCase();
-    if (!clean) {
-      setDirectFeedback("❌ Please enter phone number, email or registration number.");
-      return;
-    }
-    setIsDirectActivating(true);
-    setDirectFeedback(null);
-    try {
-      const d = new Date();
-      d.setFullYear(d.getFullYear() + 1);
-      const mName = directMadrasaName.trim() || `Madrasa (${clean})`;
-      const rNo = directRegNo.trim() || "DIRECT-ACTIVE";
-      const isEmail = clean.includes("@");
-      const cleanPhone = isEmail ? "" : clean.replace(/\D/g, "");
-      const p10 = cleanPhone.slice(-10);
-      const activePrice = getLicensePlanAmount("bundle", 12);
-
-      const newLic: MadrasaLicense = {
-        madrasaId: clean,
-        madrasaName: mName,
-        phone: isEmail ? "" : clean,
-        ...(isEmail ? { email: clean } : {}),
-        regNo: rNo,
-        status: "paid",
-        plan: "bundle",
-        durationMonths: 12,
-        amountPaid: activePrice,
-        activatedAt: new Date().toISOString(),
-        expiresAt: d.toISOString(),
-        activatedBy: getAdminHeaderEmail(),
-        notes: "Direct instant activation from Super Admin Dashboard"
-      };
-
-      const updated = {
-        ...licensesMap,
-        [clean]: newLic,
-        [mName]: newLic,
-        [rNo]: newLic,
-        ...(cleanPhone ? { [cleanPhone]: newLic } : {}),
-        ...(p10 && p10.length === 10 ? { [p10]: newLic, [`91${p10}`]: newLic } : {})
-      };
-
-      setLicensesMap(updated);
-      try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-
-      const syncRes = await persistLicenseToCloudAndServer(newLic);
-      if (syncRes.ok) {
-        setDirectFeedback(`✅ "${clean}" (${mName}) ലൈസൻസ് (₹${activePrice} VIP 1-Year) വിജയകരമായി ആക്റ്റിവേറ്റ് ചെയ്തു!`);
-      } else {
-        setDirectFeedback(`⚠️ ലോക്കലിൽ ആക്റ്റിവേറ്റ് ചെയ്തു, പക്ഷേ സെർവർ പിശക്: ${syncRes.error}`);
-      }
-      setDirectInput("");
-      setDirectMadrasaName("");
-      setDirectRegNo("");
-      setTimeout(() => setDirectFeedback(null), 4000);
-    } catch (err: any) {
-      setDirectFeedback("❌ Error: " + err.message);
-    } finally {
-      setIsDirectActivating(false);
-    }
   };
 
   const handleOpenEditModal = (item: any) => {
@@ -772,14 +472,23 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
           phone: editForm.phone
         })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSubmissions(prev => prev.map(s => s.id === editingItem.id ? data.submission : s));
-        showAdminToast("Madrasa Registration details updated successfully!", "success");
+        setCrmUsers(prev => prev.map(u => u.id === editingItem.id ? {
+          ...u,
+          name: editForm.madrasaName || u.name,
+          regNo: editForm.regNo,
+          place: editForm.place,
+          phone: editForm.phone
+        } : u));
+        showAdminToast("മദ്റസ വിവരങ്ങൾ വിജയകരമായി അപ്ഡേറ്റ് ചെയ്തു!", "success");
         setEditingItem(null);
+      } else {
+        showAdminToast(data?.error || `മാറ്റങ്ങൾ സേവ് ചെയ്യാൻ സാധിച്ചില്ല (HTTP ${res.status}).`, "error");
       }
-    } catch (e) {
-      showAdminToast("Failed to save changes.", "error");
+    } catch (e: any) {
+      showAdminToast("മാറ്റങ്ങൾ സേവ് ചെയ്യുന്നതിൽ പിശക്: " + (e?.message || "Network error"), "error");
     }
   };
 
@@ -787,8 +496,8 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     setLoading(true);
     try {
       const adminReadHeaders = await getSuperAdminAuthHeaders(false);
-      const [resSubs, resTimetables, resSysConfig, resCrm, resLicenses, resDir, resAdsPublic] = await Promise.all([
-        fetch("/api/submissions").then(async r => {
+      const [resSubs, resTimetables, resSysConfig, resCrm, resDir] = await Promise.all([
+        fetch("/api/submissions", { headers: adminReadHeaders }).then(async r => {
           if (!r.ok) throw new Error("Fetch failed");
           const text = await r.text();
           try { return JSON.parse(text); } catch { return { submissions: [] }; }
@@ -796,21 +505,8 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         fetch("/api/official-timetables").then(r => r.json()).catch(() => null),
         fetchRemoteSystemConfig(true),
         fetch("/api/crm-users", { headers: adminReadHeaders }).then(r => r.json()).catch(() => ({ users: [] })),
-        fetch("/api/licenses").then(r => r.json()).catch(() => ({ licenses: {} })),
-        fetchRemoteSubjectDirectory().catch(() => null),
-        fetch("/api/ads/public").then(r => r.json()).catch(() => null)
+        fetchRemoteSubjectDirectory().catch(() => null)
       ]);
-      
-      if (resAdsPublic?.success && resAdsPublic?.config) {
-        setAdsConfigState((prev: any) => ({
-          ...prev,
-          ...resAdsPublic.config,
-          pricingPlans: {
-            ...prev.pricingPlans,
-            ...(resAdsPublic.config.pricingPlans || {})
-          }
-        }));
-      }
 
       setSubmissions(resSubs.submissions || []);
       setSystemConfig(resSysConfig);
@@ -818,7 +514,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       let unifiedCrm: CRMUser[] = resCrm.users || [];
       try {
         if (db) {
-          const instSnap = await getDocs(collection(db, "institutions"));
+          const instSnap = await getDocs(query(collection(db, "institutions"), limit(300)));
           instSnap.forEach(d => {
             const data = d.data();
             if (data && (data.name || data.email)) {
@@ -858,40 +554,6 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       setCrmUsers(unifiedCrm);
       if (resDir) {
         setMasterDir(resDir);
-      }
-
-      // Merge licenses from Server API + Firestore madrasa_licenses
-      const cloudLicenses: Record<string, MadrasaLicense> = {};
-      try {
-        if (db) {
-          const licSnap = await getDocs(collection(db, "madrasa_licenses"));
-          licSnap.forEach(docSnap => {
-            const lic = docSnap.data() as MadrasaLicense;
-            if (!lic) return;
-            if (lic.madrasaId) cloudLicenses[lic.madrasaId] = lic;
-            if (lic.regNo) cloudLicenses[lic.regNo] = lic;
-            if (lic.madrasaName) cloudLicenses[lic.madrasaName] = lic;
-            if (lic.email) cloudLicenses[String(lic.email).trim().toLowerCase()] = lic;
-            if (lic.phone) {
-              const cp = String(lic.phone).replace(/\D/g, "");
-              const p10 = cp.slice(-10);
-              if (cp) cloudLicenses[cp] = lic;
-              if (p10.length === 10) {
-                cloudLicenses[p10] = lic;
-                cloudLicenses[`91${p10}`] = lic;
-              }
-            }
-          });
-        }
-      } catch (e) {}
-
-      const serverLicenses = (resLicenses && resLicenses.licenses) ? resLicenses.licenses : {};
-      if (Object.keys(cloudLicenses).length > 0 || Object.keys(serverLicenses).length > 0) {
-        setLicensesMap(prev => {
-          const merged = { ...prev, ...cloudLicenses, ...serverLicenses };
-          try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(merged)); } catch (e) {}
-          return merged;
-        });
       }
 
       // Determine latest official timetables across Server API, Firestore Cloud, and Local Cache
@@ -969,14 +631,19 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       !("preventDefault" in overrideConfig);
     const cfgToSave: SystemConfig = isValidOverride ? overrideConfig : systemConfig;
     try {
-      const success = await updateRemoteSystemConfig(cfgToSave);
+      const syncRes = await updateRemoteSystemConfigDetailed(cfgToSave);
       setSystemConfig({ ...cfgToSave });
-      if (success) {
-        setSystemConfigFeedback("✅ സിസ്റ്റം ക്രമീകരണങ്ങളും ആപ്പ് മൊഡ്യൂൾ സ്റ്റാറ്റസും ക്ലൗഡിൽ സേവ് ചെയ്തു!");
+      try {
+        window.dispatchEvent(new CustomEvent("system-config-updated", { detail: cfgToSave }));
+      } catch {}
+      if (syncRes.ok && !syncRes.partial) {
+        setSystemConfigFeedback("✅ സിസ്റ്റം ക്രമീകരണങ്ങളും ആപ്പ് മൊഡ്യൂൾ സ്റ്റാറ്റസും വിജയകരമായി സേവ് ചെയ്തു!");
+      } else if (syncRes.ok && syncRes.partial) {
+        setSystemConfigFeedback("⚠️ ക്രമീകരണങ്ങൾ സേവ് ചെയ്തു (സെർവർ അപ്ഡേറ്റ് പൂർത്തിയായി).");
       } else {
-        setSystemConfigFeedback("⚠️ ക്ലൗഡ് കണക്ഷൻ ലഭ്യമല്ല, പ്രാദേശികമായി (Local) സേവ് ചെയ്തു.");
+        setSystemConfigFeedback("❌ ക്രമീകരണങ്ങൾ സേവ് ചെയ്യുന്നതിൽ തടസ്സം നേരിട്ടു. ദയവായി വീണ്ടും ശ്രമിക്കുക.");
       }
-      setTimeout(() => setSystemConfigFeedback(null), 4000);
+      setTimeout(() => setSystemConfigFeedback(null), 5000);
     } catch (e: any) {
       console.error("handleSaveSystemConfig error:", e);
       setSystemConfigFeedback("❌ സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു.");
@@ -1156,20 +823,45 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         const cleanBoard = JSON.parse(JSON.stringify(boardToSave));
         const cleanList = JSON.parse(JSON.stringify(updatedList));
         const authHeaders = await getSuperAdminAuthHeaders(true);
-        await Promise.allSettled([
+        const [apiRes, fsRes] = await Promise.allSettled([
           fetch(`/api/official-timetables/${boardToSave.id}`, {
             method: "PUT",
             headers: authHeaders,
             body: JSON.stringify(cleanBoard)
-          }).catch(() => {}),
-          setDoc(doc(db, "system_settings", "official_timetables"), {
-            timetables: cleanList,
-            activeBoardId: boardToSave.id,
-            updatedAt: nowIso
-          }, { merge: true }).catch(() => {})
+          }).then(async (r) => {
+            if (!r.ok) {
+              const errBody = await r.json().catch(() => ({}));
+              throw new Error(errBody.error || `HTTP ${r.status}`);
+            }
+            return true;
+          }),
+          isFirestoreWritesPaused()
+            ? Promise.resolve(false)
+            : setDoc(doc(db, "system_settings", "official_timetables"), {
+                timetables: cleanList,
+                activeBoardId: boardToSave.id,
+                updatedAt: nowIso
+              }, { merge: true })
+                .then(() => true)
+                .catch((fsErr) => {
+                  if (isFirestoreQuotaError(fsErr)) {
+                    tripFirestoreQuotaCircuitBreaker(fsErr);
+                    return false;
+                  }
+                  throw fsErr;
+                })
         ]);
-      } catch (err) {
-        console.warn("Background timetable sync warning:", err);
+        const serverSynced = apiRes.status === "fulfilled";
+        const firestoreSynced = fsRes.status === "fulfilled";
+        if (!serverSynced && !firestoreSynced) {
+          const reason =
+            (apiRes.status === "rejected" && apiRes.reason?.message) ||
+            (fsRes.status === "rejected" && fsRes.reason?.message) ||
+            "Sync error";
+          showAdminToast(`ക്ലൗഡ്/സെർവർ സിങ്ക് പരാജയപ്പെട്ടു (${reason}) — ലോക്കലിൽ സേവ് ചെയ്തിട്ടുണ്ട്.`, "error");
+        }
+      } catch (err: any) {
+        showAdminToast("ടൈംടേബിൾ സിങ്ക് ചെയ്യുന്നതിൽ പിശക്: " + (err?.message || "Unknown error"), "error");
       }
     }
 
@@ -1198,7 +890,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       if (plainNum) updatedBoard.classes[plainNum] = classEntries;
       if (norm === "Class 11") updatedBoard.classes["+1"] = classEntries;
       if (norm === "Class 12") updatedBoard.classes["+2"] = classEntries;
-      syncBoardTimetableToSystem(updatedBoard, timetables, true);
+      void syncBoardTimetableToSystem(updatedBoard, timetables, true, true);
     }
   };
 
@@ -1244,7 +936,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     if (plainNum) updatedBoard.classes[plainNum] = classEntries;
     if (norm === "Class 11") updatedBoard.classes["+1"] = classEntries;
     if (norm === "Class 12") updatedBoard.classes["+2"] = classEntries;
-    syncBoardTimetableToSystem(updatedBoard, timetables, true);
+    void syncBoardTimetableToSystem(updatedBoard, timetables, true, true);
   };
 
   const handleApplyCopyScheduleToClasses = () => {
@@ -1497,14 +1189,18 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     setTimeout(() => setTimetableFeedback(null), 4000);
   };
 
-  const handleUpdateCurrentBoardMetadata = (field: keyof OfficialBoardTimetable, value: any) => {
+  const handleUpdateCurrentBoardMultipleMetadata = (patch: Partial<OfficialBoardTimetable>) => {
     if (!currentBoard) return;
-    const updatedBoard = {
+    const updatedBoard: OfficialBoardTimetable = {
       ...currentBoard,
-      [field]: value,
+      ...patch,
       lastUpdated: new Date().toISOString()
     };
-    syncBoardTimetableToSystem(updatedBoard, timetables, true);
+    void syncBoardTimetableToSystem(updatedBoard, timetables, true, true);
+  };
+
+  const handleUpdateCurrentBoardMetadata = (field: keyof OfficialBoardTimetable, value: any) => {
+    handleUpdateCurrentBoardMultipleMetadata({ [field]: value } as Partial<OfficialBoardTimetable>);
   };
 
   const handleOpenBoardWizard = () => {
@@ -2184,26 +1880,18 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
   const handleSaveDirectoryToCloud = async () => {
     setIsSavingDirectory(true);
     try {
-      saveMasterSubjectsDirectory(masterDir, true);
-      saveSubjectCategories(subjectCategories, true);
-      const authHeaders = await getSuperAdminAuthHeaders(true);
-      await fetch("/api/subject-directory", {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({ directory: masterDir, categories: subjectCategories })
-      });
-      try {
-        await setDoc(doc(db, "system_settings", "subject_directory"), {
-          directory: masterDir,
-          categories: subjectCategories,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-      } catch (e) {}
-
-      setTimetableFeedback("✅ സിലബസ് ഡയറക്ടറിയും കാറ്റഗറികളും ക്ലൗഡിലും സെർവറിലും സുരക്ഷിതമായി സേവ് ചെയ്തു!");
-      setTimeout(() => setTimetableFeedback(null), 5000);
+      const [dirOk, catOk] = await Promise.all([
+        saveMasterSubjectsDirectory(masterDir, true),
+        saveSubjectCategories(subjectCategories, true)
+      ]);
+      if (dirOk && catOk) {
+        setTimetableFeedback("✅ സിലബസ് ഡയറക്ടറിയും കാറ്റഗറികളും ക്ലൗഡിലും സെർവറിലും സുരക്ഷിതമായി സേവ് ചെയ്തു!");
+        setTimeout(() => setTimetableFeedback(null), 5000);
+      } else {
+        showAdminToast("⚠️ ക്ലൗഡ്/സെർവർ സിങ്ക് പരാജയപ്പെട്ടു — ലോക്കലിൽ മാത്രം സേവ് ചെയ്തു.", "error");
+      }
     } catch (err: any) {
-      showAdminToast("Error saving subject directory to cloud: " + err.message, "error");
+      showAdminToast("സിലബസ് ഡയറക്ടറി സേവ് ചെയ്യുന്നതിൽ പിശക്: " + (err?.message || "Unknown error"), "error");
     } finally {
       setIsSavingDirectory(false);
     }
@@ -2247,14 +1935,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       } catch (e) {}
 
       try {
-        if (db) {
+        if (db && !isFirestoreWritesPaused()) {
           await setDoc(doc(db, "system_settings", "official_timetables"), {
             timetables: [],
             activeBoardId: "",
             updatedAt: nowIso
           }, { merge: true });
         }
-      } catch (fsErr) {}
+      } catch (fsErr) {
+        if (isFirestoreQuotaError(fsErr)) tripFirestoreQuotaCircuitBreaker(fsErr);
+      }
 
       window.dispatchEvent(new CustomEvent("official-timetable-updated", {
         detail: { board: null, timetables: [], classTimetableMap: {}, metadata: null }
@@ -2326,14 +2016,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         } catch (e) {}
 
         try {
-          if (db) {
+          if (db && !isFirestoreWritesPaused()) {
             await setDoc(doc(db, "system_settings", "official_timetables"), {
               timetables: remaining,
               activeBoardId: nextActiveId,
               updatedAt: nowIso
             }, { merge: true });
           }
-        } catch (fsErr) {}
+        } catch (fsErr) {
+          if (isFirestoreQuotaError(fsErr)) tripFirestoreQuotaCircuitBreaker(fsErr);
+        }
 
         window.dispatchEvent(new Event("official-timetables-updated"));
         setTimetableFeedback(`✓ "${b.boardName}" ബോർഡ് ടൈംടേബിൾ വിജയകരമായി ഒഴിവാക്കി!`);
@@ -2353,12 +2045,12 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       return;
     }
     try {
-      await syncBoardTimetableToSystem(editingBoardDetails, timetables, true);
+      await syncBoardTimetableToSystem(editingBoardDetails, timetables, true, true);
       setEditingBoardDetails(null);
       setTimetableFeedback(`✓ "${editingBoardDetails.boardName}" ബോർഡ് വിവരങ്ങൾ വിജയകരമായി അപ്ഡേറ്റ് ചെയ്തു!`);
       setTimeout(() => setTimetableFeedback(null), 4000);
     } catch (err: any) {
-      showAdminToast("Error saving board details: " + err.message, "error");
+      showAdminToast("ബോർഡ് വിവരങ്ങൾ സേവ് ചെയ്യുന്നതിൽ പിശക്: " + err.message, "error");
     }
   };
 
@@ -2427,18 +2119,20 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
   };
 
   const ResetTimetableSection = () => (
-    <div className="bg-red-950/20 border border-red-500/30 rounded-3xl p-6 space-y-4">
-      <h3 className="text-sm font-black text-red-400">⚠️ ഡാറ്റ റിസെറ്റ് (Danger Zone)</h3>
+    <div className="bg-rose-50 border border-rose-200 rounded-2xl p-5 space-y-3">
+      <h3 className="text-sm font-bold text-rose-800">⚠️ ഡാറ്റ റിസെറ്റ് (Danger Zone)</h3>
       <div className="flex flex-wrap gap-3">
         <button
+          type="button"
           onClick={handleDeleteAllBoards}
-          className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
+          className="min-h-[40px] px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs transition cursor-pointer"
         >
           എല്ലാ ഔദ്യോഗിക ടൈംടേബിളുകളും ഒഴിവാക്കുക
         </button>
         <button
+          type="button"
           onClick={handleResetWorkspace}
-          className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-xs transition cursor-pointer"
+          className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold rounded-xl text-xs transition cursor-pointer"
         >
           വർക്ക്‌സ്പെയ്സ് എക്സാം ഷെഡ്യൂൾ ക്ലിയർ ചെയ്യുക
         </button>
@@ -2591,17 +2285,19 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
   const getMarketingMessage = (userName: string) => {
     const cleanName = userName || "ഉസ്താദ്";
-    const contactPhone = systemConfig.adminWhatsApp || "9633465267";
+    const brandName = systemConfig.appName || "Seat Manager";
+    const contactPhone = (systemConfig.adminWhatsApp || systemConfig.adminPhone || "").trim();
+    const waFooter = contactPhone ? `\n\nഹെൽപ്പ് ലൈൻ / WhatsApp: ${contactPhone}` : "";
     if (marketingTemplate === "custom" && customMarketingMessage.trim()) {
       return customMarketingMessage.replace(/{name}/g, cleanName);
     }
     if (marketingTemplate === "software_launch") {
-      return `അസ്സലാമു അലൈകും ${cleanName},\n\nഞങ്ങളുടെ മദ്റസ പരീക്ഷാ സീറ്റിംഗ് സോഫ്റ്റ്‌വെയർ (Seat Manager AI Studio) ഉപയോഗിച്ചതിന് വളരെ നന്ദി.\n\nമദ്റസകൾക്കായുള്ള പരീക്ഷാ സീറ്റിംഗ്, റിസൾട്ട് പബ്ലിഷിംഗ് & തർബിയ്യത്ത് സംവിധാനങ്ങളെക്കുറിച്ച് കൂടുതൽ വിവരങ്ങൾക്ക് ബന്ധപ്പെടുക.\n\nഹെൽപ്പ് ലൈൻ / WhatsApp: ${contactPhone}`;
+      return `അസ്സലാമു അലൈകും ${cleanName},\n\nഞങ്ങളുടെ മദ്റസ പരീക്ഷാ സീറ്റിംഗ് സോഫ്റ്റ്‌വെയർ (${brandName}) ഉപയോഗിച്ചതിന് വളരെ നന്ദി.\n\nമദ്റസകൾക്കായുള്ള പരീക്ഷാ സീറ്റിംഗ്, റിസൾട്ട് പബ്ലിഷിംഗ് & തർബിയ്യത്ത് സംവിധാനങ്ങളെക്കുറിച്ച് കൂടുതൽ വിവരങ്ങൾക്ക് ബന്ധപ്പെടുക.${waFooter}`;
     }
     if (marketingTemplate === "exam_assistance") {
-      return `അസ്സലാമു അലൈകും ${cleanName},\n\nവരാനിരിക്കുന്ന പരീക്ഷാ സീറ്റിംഗ് അറേഞ്ച്മെന്റ്, ടൈംടേബിൾ സെറ്റിംഗ് എന്നിവയിൽ എന്തെങ്കിലും സംശയങ്ങളോ സഹായമോ ആവശ്യമുണ്ടെങ്കിൽ ഞങ്ങളെ നേരിട്ട് വാട്സ്ആപ്പിൽ ബന്ധപ്പെടാം.\n\nവാട്സ്ആപ്പ് സപ്പോർട്ട്: ${contactPhone}`;
+      return `അസ്സലാമു അലൈകും ${cleanName},\n\nവരാനിരിക്കുന്ന പരീക്ഷാ സീറ്റിംഗ് അറേഞ്ച്മെന്റ്, ടൈംടേബിൾ സെറ്റിംഗ് എന്നിവയിൽ എന്തെങ്കിലും സംശയങ്ങളോ സഹായമോ ആവശ്യമുണ്ടെങ്കിൽ ഞങ്ങളെ നേരിട്ട് വാട്സ്ആപ്പിൽ ബന്ധപ്പെടാം.${waFooter}`;
     }
-    return `അസ്സലാമു അലൈകും ${cleanName}, Seat Manager AI Studio ടീമിൽ നിന്നുള്ള സന്ദേശം.`;
+    return `അസ്സലാമു അലൈകും ${cleanName}, ${brandName} ടീമിൽ നിന്നുള്ള സന്ദേശം.${waFooter}`;
   };
 
   const handleCopyAllPhones = (filteredList: CRMUser[]) => {
@@ -2645,7 +2341,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Madrasa_Licenses_Directory_${new Date().toISOString().split("T")[0]}.csv`);
+    link.setAttribute("download", `Madrasa_Directory_${new Date().toISOString().split("T")[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2741,119 +2437,12 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       });
     } else if (crmFilter === "large") {
       list = list.filter(u => u.studentCount >= 50);
-    } else if (crmFilter === "paid") {
-      list = list.filter(u => {
-        const lic = getMadrasaLicense(u, licensesMap);
-        if (!lic) return false;
-        if (lic.status !== "paid") return false;
-        if (lic.expiresAt && new Date(lic.expiresAt) < new Date()) return false;
-        return true;
-      });
-    } else if (crmFilter === "trial") {
-      list = list.filter(u => {
-        const lic = getMadrasaLicense(u, licensesMap);
-        return !lic || lic.status === "trial";
-      });
-    } else if (crmFilter === "expired") {
-      list = list.filter(u => {
-        const lic = getMadrasaLicense(u, licensesMap);
-        if (!lic) return false;
-        if (lic.status === "expired") return true;
-        if (lic.expiresAt && new Date(lic.expiresAt) < new Date()) return true;
-        return false;
-      });
     }
 
     return list;
   };
 
   const filteredCrmUsersList = getFilteredCrmUsers();
-
-  const handleOpenLicenseModal = (user: CRMUser) => {
-    setSelectedUserForLicense(user);
-    const existing = getMadrasaLicense(user, licensesMap);
-    const rawPlan = existing?.plan || "bundle";
-    const defaultPlan: "bundle" | "seating_only" | "result_only" | "tarbiyah_only" = rawPlan === "vip" ? "bundle" : rawPlan;
-    const defaultDur = existing?.durationMonths || 12;
-    const defaultPrice = getLicensePlanAmount(defaultPlan, defaultDur);
-
-    if (existing) {
-      setLicenseStatus(existing.status);
-      setLicensePlan(defaultPlan);
-      setLicenseDurationMonths(defaultDur);
-      setLicenseAmountPaid(existing.amountPaid && existing.amountPaid > 0 ? existing.amountPaid : defaultPrice);
-      setLicenseExpiresAt(existing.expiresAt && !isNaN(new Date(existing.expiresAt).getTime()) ? existing.expiresAt.split("T")[0] : "");
-      setLicenseNotes(existing.notes || "");
-    } else {
-      setLicenseStatus("paid");
-      setLicensePlan("bundle");
-      setLicenseDurationMonths(12);
-      setLicenseAmountPaid(defaultPrice);
-      const d = new Date();
-      d.setFullYear(d.getFullYear() + 1);
-      setLicenseExpiresAt(d.toISOString().split("T")[0]);
-      setLicenseNotes("");
-    }
-  };
-
-  const handleSaveLicense = async () => {
-    if (!selectedUserForLicense) return;
-    const key = selectedUserForLicense.id || selectedUserForLicense.regNo || selectedUserForLicense.email || selectedUserForLicense.name;
-    const cleanPhone = (selectedUserForLicense.phone || "").replace(/\D/g, "");
-    const p10 = cleanPhone.slice(-10);
-    const cleanEmail = (selectedUserForLicense.email || "").trim().toLowerCase();
-
-    let safeExpiresAt: string;
-    try {
-      if (licenseExpiresAt && !isNaN(new Date(licenseExpiresAt).getTime())) {
-        safeExpiresAt = new Date(licenseExpiresAt).toISOString();
-      } else {
-        safeExpiresAt = new Date(Date.now() + (licenseDurationMonths || 12) * 30 * 24 * 3600 * 1000).toISOString();
-      }
-    } catch (e) {
-      safeExpiresAt = new Date(Date.now() + (licenseDurationMonths || 12) * 30 * 24 * 3600 * 1000).toISOString();
-    }
-
-    const newLic: MadrasaLicense = {
-      madrasaId: key,
-      madrasaName: selectedUserForLicense.name,
-      phone: selectedUserForLicense.phone,
-      ...(cleanEmail ? { email: cleanEmail } : {}),
-      regNo: selectedUserForLicense.regNo,
-      status: licenseStatus,
-      plan: licensePlan,
-      durationMonths: licenseDurationMonths,
-      amountPaid: licenseAmountPaid,
-      activatedAt: new Date().toISOString(),
-      expiresAt: safeExpiresAt,
-      activatedBy: getAdminHeaderEmail(),
-      notes: licenseNotes
-    };
-
-    const updated = {
-      ...licensesMap,
-      [key]: newLic,
-      ...(selectedUserForLicense.regNo ? { [selectedUserForLicense.regNo]: newLic } : {}),
-      ...(selectedUserForLicense.name ? { [selectedUserForLicense.name]: newLic } : {}),
-      ...(cleanEmail ? { [cleanEmail]: newLic } : {}),
-      ...(cleanPhone ? { [cleanPhone]: newLic } : {}),
-      ...(p10 && p10.length === 10 ? { [p10]: newLic, [`91${p10}`]: newLic } : {})
-    };
-
-    setLicensesMap(updated);
-    try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-
-    const syncRes = await persistLicenseToCloudAndServer(newLic);
-    if (syncRes.ok) {
-      setLicenseFeedback(`✅ ${selectedUserForLicense.name} ലൈസൻസ് അപ്ഡേറ്റ് ചെയ്തു (${licenseStatus === "paid" ? "Paid Active" : licenseStatus})!`);
-    } else {
-      setLicenseFeedback(`⚠️ ലോക്കലിൽ സേവ് ചെയ്തു, പക്ഷേ സെർവർ സിങ്ക് പിശക്: ${syncRes.error || "Unknown error"}`);
-    }
-    setTimeout(() => {
-      setLicenseFeedback(null);
-      setSelectedUserForLicense(null);
-    }, 1500);
-  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-20 md:pb-8">
@@ -2869,7 +2458,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
               സൂപ്പർ അഡ്മിൻ കൺട്രോൾ
             </h1>
             <p className="text-[11px] text-slate-500 font-medium truncate">
-              ലൈസൻസ് · ടൈംടേബിൾ · സെറ്റിംഗ്സ്
+              ഡയറക്ടറി · ടൈംടേബിൾ · സെറ്റിംഗ്സ്
             </p>
           </div>
         </div>
@@ -2911,39 +2500,40 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
         <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>ആക്ടീവ് ലൈസൻസ്</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>ഇന്ന് സജീവമായവ</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
           <div className="text-2xl font-bold text-emerald-700 font-mono tabular-nums">
-            {allUnifiedCrmUsers.filter(u => {
-              const lic = getMadrasaLicense(u, licensesMap);
-              return lic && lic.status === "paid" && (!lic.expiresAt || new Date(lic.expiresAt) > new Date());
-            }).length}
+            {allUnifiedCrmUsers.filter(u => u.lastActiveAt && new Date(u.lastActiveAt).toDateString() === new Date().toDateString()).length}
           </div>
-          <span className="text-[11px] text-emerald-700 font-medium">1 വർഷ പ്രിന്റ് പാസ്</span>
+          <span className="text-[11px] text-emerald-700 font-medium">100% Free Mode</span>
         </div>
 
         <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>ട്രയൽ മദ്റസകൾ</span>
-            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>ഈ ആഴ്ച സജീവമായവ</span>
+            <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-amber-700 font-mono tabular-nums">
+          <div className="text-2xl font-bold text-indigo-700 font-mono tabular-nums">
             {allUnifiedCrmUsers.filter(u => {
-              const lic = getMadrasaLicense(u, licensesMap);
-              return !lic || lic.status === "trial";
+              if (!u.lastActiveAt) return false;
+              const weekAgo = new Date();
+              weekAgo.setDate(weekAgo.getDate() - 7);
+              return new Date(u.lastActiveAt) >= weekAgo;
             }).length}
           </div>
-          <span className="text-[11px] text-amber-700 font-medium">ആക്ടിവേഷൻ കാത്തിരിക്കുന്നു</span>
+          <span className="text-[11px] text-slate-500 font-medium">കഴിഞ്ഞ 7 ദിവസങ്ങളിൽ</span>
         </div>
 
         <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>സിസ്റ്റം സ്റ്റാറ്റസ്</span>
-            <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>ആകെ വിദ്യാർത്ഥികൾ</span>
+            <UserCheck className="w-4 h-4 text-sky-600 shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-emerald-700 font-mono">സജീവം</div>
-          <span className="text-[11px] text-slate-500">ക്ലൗഡ് സിങ്ക് സജീവം</span>
+          <div className="text-2xl font-bold text-sky-700 font-mono tabular-nums">
+            {allUnifiedCrmUsers.reduce((sum, u) => sum + (u.studentCount || 0), 0)}
+          </div>
+          <span className="text-[11px] text-slate-500">എല്ലാ മദ്റസകളിലുമായി</span>
         </div>
       </div>
 
@@ -2958,8 +2548,8 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
               : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
           }`}
         >
-          <ShieldCheck className="w-4 h-4" />
-          <span>ലൈസൻസുകൾ</span>
+          <Building className="w-4 h-4" />
+          <span>മദ്റസ ഡയറക്ടറി</span>
           <span className={`text-[11px] font-mono tabular-nums ${activeTab === "madrasas" ? "text-emerald-100" : "text-slate-400"}`}>
             · {allUnifiedCrmUsers.length}
           </span>
@@ -3001,7 +2591,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         className="md:hidden fixed bottom-0 left-0 right-0 h-[60px] pb-safe bg-white/95 backdrop-blur-md border-t border-slate-200 z-40 grid grid-cols-3 items-center px-1"
       >
         {[
-          { id: "madrasas", label: "ലൈസൻസ്", icon: ShieldCheck },
+          { id: "madrasas", label: "ഡയറക്ടറി", icon: Building },
           { id: "timetables", label: "ടൈംടേബിൾ", icon: Calendar },
           { id: "system_settings", label: "സെറ്റിംഗ്സ്", icon: Settings },
         ].map((tab) => {
@@ -3035,21 +2625,21 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
         {activeTab === "timetables" && (
           <div className="space-y-6">
             {/* TIMETABLE HEADER BANNER */}
-            <div className="bg-white border border-sky-200 rounded-3xl p-6 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="px-2 py-0.5 rounded-md text-3xs font-mono font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                    CENTRAL EXAMINATION BOARD TIMETABLE ENGINE
+                    കേന്ദ്ര പരീക്ഷാ ബോർഡ് ടൈംടേബിൾ
                   </span>
                   <span className="px-2 py-0.5 rounded-md text-3xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    Official Cloud Repository
+                    ക്ലൗഡ് ശേഖരം (Official)
                   </span>
                 </div>
-                <h3 className="font-black text-xl text-slate-900 pt-1 flex items-center gap-2">
-                  <span>📅 Official Board Exam Timetable Management</span>
+                <h3 className="font-black text-lg sm:text-xl text-slate-900 pt-1 flex items-center gap-2">
+                  <span>📅 ഔദ്യോഗിക പരീക്ഷാ ടൈംടേബിൾ മാനേജ്മെന്റ്</span>
                 </h3>
                 <p className="text-xs text-slate-600 max-w-2xl pt-1">
-                  Configure official board exam schedules by class and academic year (Samastha SKIMVB, KJM Kerala, General). Madrasas and freelance partners can import this central timetable on demand without overriding their custom local edits.
+                  സമസ്ത SKIMVB, KJM, ജനറൽ ബോർഡ് പരീക്ഷാ ടൈംടേബിളുകൾ ക്ലാസ്-വൈസ് ആയി ക്രമീകരിക്കുക. മദ്റസകൾക്ക് ആവശ്യമുള്ളപ്പോൾ ഇത് ഇമ്പോർട്ട് ചെയ്യാം.
                 </p>
               </div>
 
@@ -3093,10 +2683,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 <button
                   onClick={handleSaveBoardTimetable}
                   disabled={isSavingTimetable || !currentBoard}
-                  className="flex-1 md:flex-none px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className={`flex-1 md:flex-none px-5 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-80 ${
+                    isSavingTimetable ? "btn-saving-active" : ""
+                  }`}
                 >
-                  <Save className="w-4 h-4" />
-                  <span>{isSavingTimetable ? "Publishing..." : "Save & Publish"}</span>
+                  <SavingButtonContent
+                    isSaving={isSavingTimetable}
+                    savingLabel="Publishing..."
+                    idleLabel="Save & Publish"
+                    icon={<Save className="w-4 h-4 shrink-0" />}
+                  />
                 </button>
               </div>
             </div>
@@ -3116,7 +2712,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 onClick={() => setTimetableSubTab("timetables")}
                 className={`px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center gap-2 cursor-pointer ${
                   timetableSubTab === "timetables"
-                    ? "bg-sky-600 text-white shadow-md shadow-sky-900/40"
+                    ? "bg-sky-600 text-white shadow-sm"
                     : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
@@ -3129,7 +2725,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 onClick={() => setTimetableSubTab("directory")}
                 className={`px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center gap-2 cursor-pointer ${
                   timetableSubTab === "directory"
-                    ? "bg-purple-600 text-white shadow-md shadow-purple-900/40"
+                    ? "bg-purple-600 text-white shadow-sm"
                     : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
@@ -3365,8 +2961,8 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                 }`}
                               >
                                 <span>{cls}</span>
-                                <span className={`px-1.5 py-0.2 rounded-full text-3xs font-mono font-bold ${
-                                  isActive ? "bg-black/40 text-purple-800" : (count > 0 ? "bg-purple-50 text-purple-700" : "bg-slate-100 text-slate-500")
+                                <span className={`px-1.5 py-0.2 rounded-full text-3xs font-mono font-bold tabular-nums ${
+                                  isActive ? "bg-white/20 text-white" : (count > 0 ? "bg-purple-50 text-purple-700" : "bg-slate-100 text-slate-500")
                                 }`}>
                                   {count}
                                 </span>
@@ -3617,13 +3213,13 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                 onClick={() => setWizardActiveCls(cls)}
                                 className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer shrink-0 border ${
                                   isActive
-                                    ? "bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-950/40"
+                                    ? "bg-emerald-600 text-white border-emerald-500 shadow-sm"
                                     : "bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-900 hover:bg-slate-100"
                                 }`}
                               >
                                 <span>{cls}</span>
-                                <span className={`px-1.5 py-0.2 rounded-full text-3xs font-mono font-bold ${
-                                  isActive ? "bg-black/40 text-emerald-800" : (daysCount > 0 ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")
+                                <span className={`px-1.5 py-0.2 rounded-full text-3xs font-mono font-bold tabular-nums ${
+                                  isActive ? "bg-white/20 text-white" : (daysCount > 0 ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")
                                 }`}>
                                   {daysCount} Days
                                 </span>
@@ -3702,7 +3298,6 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                         type="date"
                                         value={toDateInputValue(dayEntry.dateStr)}
                                         onChange={(e) => handleUpdateWizardDayDate(wizardActiveCls, dayIdx, e.target.value)}
-                                        style={{ colorScheme: "dark" }}
                                         className="w-full bg-white border border-slate-200 p-2 rounded-xl text-slate-900 font-bold text-xs outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
                                       />
                                     </div>
@@ -3794,10 +3389,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                             type="button"
                             onClick={handleWizardSaveAndPublish}
                             disabled={isSavingTimetable}
-                            className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-extrabold transition flex items-center gap-2 shadow-xl shadow-emerald-950/60 cursor-pointer disabled:opacity-50"
+                            className={`px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold transition flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-80 ${
+                              isSavingTimetable ? "btn-saving-active" : ""
+                            }`}
                           >
-                            <Save className="w-4 h-4" />
-                            <span>{isSavingTimetable ? "സേവ് ചെയ്യുന്നു..." : "💾 ബോർഡ് ടൈംടേബിൾ സേവ് & പബ്ലിഷ് ചെയ്യുക"}</span>
+                            <SavingButtonContent
+                              isSaving={isSavingTimetable}
+                              savingLabel="സേവ് ചെയ്യുന്നു..."
+                              idleLabel="💾 ബോർഡ് ടൈംടേബിൾ സേവ് & പബ്ലിഷ് ചെയ്യുക"
+                              icon={<Save className="w-4 h-4 shrink-0" />}
+                            />
                           </button>
                         </div>
                       </div>
@@ -4004,9 +3605,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                         <button
                           type="submit"
                           disabled={isSavingTimetable}
-                          className="flex-1 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
+                          className={`flex-1 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-80 ${
+                            isSavingTimetable ? "btn-saving-active" : ""
+                          }`}
                         >
-                          {isSavingTimetable ? "സേവ് ചെയ്യുന്നു..." : "ടേം ചേർത്ത് പബ്ലിഷ് ചെയ്യുക"}
+                          <SavingButtonContent
+                            isSaving={isSavingTimetable}
+                            savingLabel="സേവ് ചെയ്യുന്നു..."
+                            idleLabel="ടേം ചേർത്ത് പബ്ലിഷ് ചെയ്യുക"
+                            icon={<Save className="w-4 h-4 shrink-0" />}
+                          />
                         </button>
                       </div>
                     </form>
@@ -4059,24 +3667,28 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                               type="checkbox"
                               checked={!!currentBoard.isVerified}
                               onChange={(e) => {
-                                handleUpdateCurrentBoardMetadata("isVerified", e.target.checked);
-                                handleUpdateCurrentBoardMetadata("source", e.target.checked ? "superadmin_verified" : "crowdsourced");
-                                handleUpdateCurrentBoardMetadata("updatedBy", "Super Admin");
+                                handleUpdateCurrentBoardMultipleMetadata({
+                                  isVerified: e.target.checked,
+                                  source: e.target.checked ? "superadmin_verified" : "crowdsourced",
+                                  updatedBy: "Super Admin"
+                                });
                               }}
                               className="accent-emerald-500 rounded"
                             />
-                            <span className="text-slate-600 font-bold">Mark as Verified by Admin</span>
+                            <span className="text-slate-600 font-bold">അഡ്മിൻ അംഗീകൃതം (Verified)</span>
                           </label>
 
                           <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
-                            <span className="text-slate-500 font-bold">Term:</span>
+                            <span className="text-slate-500 font-bold">ടേം:</span>
                             <select
                               value={currentBoard.term || "quarterly"}
                               onChange={(e) => {
                                 const termVal = e.target.value as ExamTermType;
                                 const termObj = EXAM_TERMS.find(t => t.id === termVal);
-                                handleUpdateCurrentBoardMetadata("term", termVal);
-                                handleUpdateCurrentBoardMetadata("termMl", termObj ? termObj.shortMl : "പാദവാർഷികം");
+                                handleUpdateCurrentBoardMultipleMetadata({
+                                  term: termVal,
+                                  termMl: termObj ? termObj.shortMl : "പാദവാർഷികം"
+                                });
                               }}
                               className="bg-transparent text-sky-700 font-bold outline-none cursor-pointer"
                             >
@@ -4087,13 +3699,15 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                           </div>
 
                           <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
-                            <span className="text-slate-500 font-bold">Category:</span>
+                            <span className="text-slate-500 font-bold">വിഭാഗം:</span>
                             <select
                               value={currentBoard.category || "general"}
                               onChange={(e) => {
                                 const catVal = e.target.value as "general" | "school";
-                                handleUpdateCurrentBoardMetadata("category", catVal);
-                                handleUpdateCurrentBoardMetadata("categoryMl", catVal === "school" ? "സ്കൂൾ മദ്റസ" : "ജനറൽ മദ്റസ");
+                                handleUpdateCurrentBoardMultipleMetadata({
+                                  category: catVal,
+                                  categoryMl: catVal === "school" ? "സ്കൂൾ മദ്റസ" : "ജനറൽ മദ്റസ"
+                                });
                               }}
                               className="bg-transparent text-emerald-700 font-bold outline-none cursor-pointer"
                             >
@@ -4174,7 +3788,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                               onClick={() => setActiveClassKey(cls)}
                               className={`px-3 py-2 rounded-xl text-xs font-bold transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
                                 activeClassKey === cls
-                                  ? "bg-purple-600 text-white shadow-md shadow-purple-900/30"
+                                  ? "bg-purple-600 text-white shadow-sm"
                                   : "bg-slate-50 text-slate-500 hover:text-slate-900 hover:bg-slate-100"
                               }`}
                             >
@@ -4252,7 +3866,6 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                               type="date"
                               value={batchExamStartDate}
                               onChange={(e) => setBatchExamStartDate(e.target.value)}
-                              style={{ colorScheme: "dark" }}
                               className="bg-transparent text-sky-700 font-bold text-xs outline-none cursor-pointer"
                               title="കലണ്ടറിൽ നിന്ന് ആരംഭ തീയതി തിരഞ്ഞെടുക്കുക"
                             />
@@ -4436,17 +4049,17 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                   key={dayIdx}
                                   className={`grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3 rounded-2xl border items-center text-xs transition ${
                                     isSelectedForSwap
-                                      ? "bg-indigo-50 border-indigo-400 ring-2 ring-indigo-500/40 shadow-lg"
+                                      ? "bg-indigo-50 border-indigo-400 ring-2 ring-indigo-500/40"
                                       : isSwapTarget
-                                      ? "bg-slate-950/90 border-indigo-500/50 hover:border-indigo-400"
-                                      : "bg-slate-950/80 border-slate-800 hover:border-slate-700"
+                                      ? "bg-white border-indigo-300 hover:border-indigo-400"
+                                      : "bg-white border-slate-200 hover:border-slate-300"
                                   }`}
                                 >
                                   {/* DAY NUMBER & REAL DATE PICKER COLUMN */}
                                   <div className="sm:col-span-4 space-y-1.5">
                                     <div className="flex items-center gap-2">
                                       <span
-                                        className="w-7 h-7 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center font-bold text-purple-800 font-mono shrink-0 shadow-xs"
+                                        className="w-7 h-7 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center font-bold text-purple-800 font-mono shrink-0"
                                         title={`Day ${entry.dayNum || dayIdx + 1}`}
                                       >
                                         {entry.dayNum || dayIdx + 1}
@@ -4460,8 +4073,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                             const newDate = val ? formatDateWithDay(val) : `Day ${entry.dayNum || dayIdx + 1}`;
                                             handleUpdateBoardClassSubject(activeClassKey, dayIdx, "dateStr", newDate);
                                           }}
-                                          style={{ colorScheme: "dark" }}
-                                          className="w-full bg-white border border-slate-200 hover:border-sky-500 focus:border-sky-500 p-2 rounded-xl text-slate-900 font-mono font-bold outline-none text-xs cursor-pointer shadow-inner"
+                                          className="w-full bg-slate-50 border border-slate-200 hover:border-sky-500 focus:border-sky-500 p-2 rounded-xl text-slate-900 font-mono font-bold outline-none text-xs cursor-pointer"
                                           title="കലണ്ടറിൽ നിന്ന് തീയതി തിരഞ്ഞെടുക്കുക (Date Picker)"
                                         />
                                         <button
@@ -4662,7 +4274,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                                           isSelectedForSwap
                                             ? "bg-indigo-600 text-white border-indigo-400 shadow-sm"
                                             : isSwapTarget
-                                            ? "bg-emerald-700 hover:bg-emerald-600 text-white border-emerald-400 animate-pulse"
+                                            ? "bg-emerald-700 hover:bg-emerald-600 text-white border-emerald-400"
                                             : "bg-white hover:bg-indigo-50 text-indigo-700 border-slate-200 hover:border-indigo-200"
                                         }`}
                                         title={
@@ -4719,10 +4331,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                               type="button"
                               onClick={handleSaveBoardTimetable}
                               disabled={isSavingTimetable}
-                              className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                              className={`px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-2 cursor-pointer disabled:opacity-80 ${
+                                isSavingTimetable ? "btn-saving-active" : ""
+                              }`}
                             >
-                              <Save className="w-4 h-4" />
-                              <span>{isSavingTimetable ? "സേവ് ചെയ്യുന്നു..." : "💾 ബോർഡ് ടൈംടേബിൾ ക്ലൗഡിൽ സേവ് ചെയ്യുക"}</span>
+                              <SavingButtonContent
+                                isSaving={isSavingTimetable}
+                                savingLabel="സേവ് ചെയ്യുന്നു..."
+                                idleLabel="💾 ബോർഡ് ടൈംടേബിൾ ക്ലൗഡിൽ സേവ് ചെയ്യുക"
+                                icon={<Save className="w-4 h-4 shrink-0" />}
+                              />
                             </button>
                           </div>
                         </div>
@@ -4764,11 +4382,17 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                       type="button"
                       onClick={handleSaveDirectoryToCloud}
                       disabled={isSavingDirectory}
-                      className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className={`px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs transition shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-80 ${
+                        isSavingDirectory ? "btn-saving-active" : ""
+                      }`}
                       title="സിലബസ് മാറ്റങ്ങൾ ക്ലൗഡിലും സെർവറിലും സ്ഥിരമായി സേവ് ചെയ്യുക"
                     >
-                      <Save className="w-4 h-4" />
-                      <span>{isSavingDirectory ? "സേവ് ചെയ്യുന്നു..." : "💾 ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക (Save to Cloud)"}</span>
+                      <SavingButtonContent
+                        isSaving={isSavingDirectory}
+                        savingLabel="സേവ് ചെയ്യുന്നു..."
+                        idleLabel="💾 ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക (Save to Cloud)"
+                        icon={<Save className="w-4 h-4 shrink-0" />}
+                      />
                     </button>
 
                     <button
@@ -4916,7 +4540,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                           onClick={() => setDirSelectedClass(clsKey)}
                           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
                             isActive
-                              ? "bg-purple-600 text-white shadow-md shadow-purple-900/40"
+                              ? "bg-purple-600 text-white shadow-sm"
                               : "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200 border border-slate-200"
                           }`}
                         >
@@ -4933,7 +4557,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 </div>
 
                 {/* SUBJECTS LIST FOR SELECTED CLASS */}
-                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xl space-y-4">
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
                   <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                     <div>
                       <h4 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
@@ -5132,174 +4756,109 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
           <div className="space-y-6">
             
             {/* DIRECTORY HEADER & TOP ACTIONS */}
-            <div className="bg-white border border-purple-200 rounded-3xl p-6 shadow-xl flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-50 text-purple-700 border border-purple-200 font-mono">
-                    Madrasa License Directory
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                    Cloud Sync Active
-                  </span>
-                </div>
-                <h3 className="font-black text-xl text-slate-900 tracking-tight flex items-center gap-2">
-                  🛡️ മദ്റസ ലൈസൻസുകൾ & ഡയറക്ടറി (Madrasa Licenses)
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="font-bold text-lg text-slate-900 tracking-tight flex items-center gap-2">
+                  <Building className="w-5 h-5 text-emerald-700 shrink-0" />
+                  <span>മദ്റസ ഡയറക്ടറി (100% Free Mode)</span>
                 </h3>
                 <p className="text-xs text-slate-500 max-w-2xl">
-                  രജിസ്റ്റർ ചെയ്ത മദ്റസകളുടെ ലിസ്റ്റും ലൈസൻസ് സ്റ്റാറ്റസും പരിശോധിച്ച് 1-Year ആക്റ്റിവേഷൻ നൽകാം.
+                  രജിസ്റ്റർ ചെയ്ത മദ്റസകളുടെ വിവരങ്ങൾ പരിശോധിക്കാം. നിലവിൽ എല്ലാ ആപ്പുകളും ഫീച്ചറുകളും എല്ലാവർക്കും സൗജന്യമാണ്.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleCopyAllPhones(filteredCrmUsersList)}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-950/40 cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer"
                   title="Copy all phone numbers"
                 >
                   <Copy className="w-4 h-4" />
-                  <span>Copy All WhatsApp Nos ({filteredCrmUsersList.length})</span>
+                  <span className="tabular-nums">WhatsApp നമ്പറുകൾ കോപ്പി ({filteredCrmUsersList.length})</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleExportCrmCsv(filteredCrmUsersList)}
-                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer"
                   title="Download CSV spreadsheet of all madrasas"
                 >
                   <Download className="w-4 h-4" />
                   <span>Export CSV</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={fetchAdminData}
-                  className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl border border-slate-200 transition cursor-pointer"
-                  title="Refresh Data"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
                 </button>
               </div>
             </div>
 
             {/* FEEDBACK TOAST FOR COPIED PHONE NUMBERS */}
             {copyFeedback && (
-              <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-2xl flex items-center gap-2 shadow-lg animate-in fade-in">
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-2xl flex items-center gap-2">
                 <CheckCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span className="font-semibold">{copyFeedback}</span>
               </div>
             )}
 
-            {/* LICENSE STATS ROW */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-              <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
-                <div className="flex items-center justify-between text-slate-500 text-xs">
-                  <span>Total Madrasas</span>
-                  <Users className="w-4 h-4 text-purple-700" />
-                </div>
-                <div className="text-2xl font-black text-slate-900 font-mono">{allUnifiedCrmUsers.length}</div>
-                <span className="text-[10px] text-purple-700">Registered in directory</span>
-              </div>
-
-              <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
-                <div className="flex items-center justify-between text-slate-500 text-xs">
-                  <span>Active Today</span>
-                  <Clock className="w-4 h-4 text-emerald-700" />
-                </div>
-                <div className="text-2xl font-black text-emerald-700 font-mono">
-                  {allUnifiedCrmUsers.filter(u => {
-                    if (!u.lastActiveAt) return false;
-                    return new Date(u.lastActiveAt).toDateString() === new Date().toDateString();
-                  }).length}
-                </div>
-                <span className="text-[10px] text-emerald-700">Engaged within 24 hours</span>
-              </div>
-
-              <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
-                <div className="flex items-center justify-between text-slate-500 text-xs">
-                  <span>Total Students Enrolled</span>
-                  <UserCheck className="w-4 h-4 text-sky-700" />
-                </div>
-                <div className="text-2xl font-black text-sky-700 font-mono">
-                  {allUnifiedCrmUsers.reduce((sum, u) => sum + (u.studentCount || 0), 0)}
-                </div>
-                <span className="text-[10px] text-sky-700">Across all institutions</span>
-              </div>
-
-              <div className="bg-white border border-slate-200 p-4 rounded-2xl space-y-1">
-                <div className="flex items-center justify-between text-slate-500 text-xs">
-                  <span>Paid Licenses</span>
-                  <ShieldCheck className="w-4 h-4 text-amber-700" />
-                </div>
-                <div className="text-2xl font-black text-amber-700 font-mono">
-                  {allUnifiedCrmUsers.filter(u => {
-                    const lic = getMadrasaLicense(u, licensesMap);
-                    return lic && lic.status === "paid" && (!lic.expiresAt || new Date(lic.expiresAt) > new Date());
-                  }).length}
-                </div>
-                <span className="text-[10px] text-amber-700">Active Print Passes</span>
+            {/* FREE ACCESS BANNER */}
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center gap-3 text-emerald-900 text-xs">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
+              <div>
+                <span className="font-bold">എല്ലാ ഫീച്ചറുകളും 100% സൗജന്യം: </span>
+                <span>നിലവിൽ ലൈസൻസ് നിയന്ത്രണങ്ങളില്ലാതെ എല്ലാ മദ്റസകൾക്കും എല്ലാ സൗകര്യങ്ങളും PDF പ്രിന്റുകളും ലഭ്യമാണ്.</span>
               </div>
             </div>
 
-            {/* DIRECT USER ACTIVATION BY PHONE / EMAIL (NO REQUEST NEEDED) */}
-            <div className="bg-white border-2 border-emerald-200 rounded-3xl p-5 shadow-xl space-y-3">
+            {/* WHATSAPP MESSAGE TEMPLATE SELECTOR */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-lg">
-                    ⚡
-                  </div>
-                  <div>
-                    <h4 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
-                      <span>നേരിട്ടുള്ള ലൈസൻസ് ആക്റ്റിവേഷൻ (Direct User Activation)</span>
-                      <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-3xs font-mono px-2 py-0.5 rounded-full font-bold uppercase">
-                        No Request Needed
-                      </span>
-                    </h4>
-                    <p className="text-[11px] text-slate-500">
-                      യൂസർ മെസ്സേജ് അയക്കാതെ തന്നെ, ലോഗിൻ ചെയ്ത ഫോൺ നമ്പറോ ഇമെയിലോ നൽകി അഡ്മിന് തത്സമയം പ്രിന്റിംഗ് ആക്സസ് അൺലോക്ക് ചെയ്യാം.
-                    </p>
-                  </div>
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                  <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>WhatsApp സന്ദേശ ടെംപ്ലേറ്റ് (Message Template)</span>
                 </div>
-              </div>
-
-              {directFeedback && (
-                <div className={`p-3 rounded-xl text-xs font-bold ${directFeedback.startsWith("✅") ? "bg-emerald-50 border border-emerald-200 text-emerald-800" : "bg-red-50 border border-red-200 text-red-800"}`}>
-                  {directFeedback}
-                </div>
-              )}
-
-              <form onSubmit={handleDirectActivateByAdmin} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1">
-                <div className="sm:col-span-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="WhatsApp Phone Number or Login Email (e.g. 9847012345 or usthad@gmail.com)"
-                    value={directInput}
-                    onChange={(e) => setDirectInput(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 placeholder-slate-500 focus:outline-none focus:border-emerald-400 font-mono"
-                  />
-                </div>
-                <div>
-                  <input
-                    type="text"
-                    placeholder="Madrasa Name (Optional)"
-                    value={directMadrasaName}
-                    onChange={(e) => setDirectMadrasaName(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-                <div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <button
-                    type="submit"
-                    disabled={isDirectActivating}
-                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-950/40 disabled:opacity-50"
+                    type="button"
+                    onClick={() => setMarketingTemplate("software_launch")}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer border ${
+                      marketingTemplate === "software_launch"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                    }`}
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-800" />
-                    <span>{isDirectActivating ? "Activating..." : "⚡ Activate 1-Year"}</span>
+                    സ്വാഗത സന്ദേശം
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarketingTemplate("exam_assistance")}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer border ${
+                      marketingTemplate === "exam_assistance"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    പരീക്ഷാ സഹായം
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarketingTemplate("custom")}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer border ${
+                      marketingTemplate === "custom"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    കസ്റ്റം സന്ദേശം
                   </button>
                 </div>
-              </form>
+              </div>
+              {marketingTemplate === "custom" && (
+                <textarea
+                  rows={2}
+                  value={customMarketingMessage}
+                  onChange={(e) => setCustomMarketingMessage(e.target.value)}
+                  placeholder="സന്ദേശം ടൈപ്പ് ചെയ്യുക... ({name} നൽകിയാൽ മദ്റസയുടെ പേര് തനിയെ വരും)"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              )}
             </div>
 
             {/* SEARCH & FILTERS BAR */}
@@ -5336,39 +4895,6 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                   }`}
                 >
                   All Users ({allUnifiedCrmUsers.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCrmFilter("paid")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                    crmFilter === "paid"
-                      ? "bg-emerald-600 text-white"
-                      : "bg-white text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  💳 Paid Licenses
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCrmFilter("trial")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                    crmFilter === "trial"
-                      ? "bg-amber-600 text-white"
-                      : "bg-white text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  ⏳ Free Trial
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCrmFilter("expired")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                    crmFilter === "expired"
-                      ? "bg-rose-600 text-white"
-                      : "bg-white text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  🔴 Expired
                 </button>
                 <button
                   type="button"
@@ -5439,18 +4965,18 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                   return (
                     <div 
                       key={user.id} 
-                      className="bg-white border border-slate-200 hover:border-purple-200 p-5 rounded-3xl space-y-3.5 shadow-lg transition-all duration-200 group flex flex-col justify-between min-w-0"
+                      className="bg-white border border-slate-200 hover:border-emerald-300 p-5 rounded-2xl space-y-3.5 transition-colors duration-200 group flex flex-col justify-between min-w-0"
                     >
                       {/* TOP BADGES */}
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[10px] text-purple-700 font-bold bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
+                          <span className="font-mono text-[10px] text-purple-700 font-bold bg-purple-50 px-2.5 py-0.5 rounded-md border border-purple-200">
                             {user.regNo || "REG-2026"}
                           </span>
                           
                           {/* LAST ACTIVE TIMESTAMP BADGE */}
                           <span 
-                            className="text-[10px] font-semibold text-slate-600 bg-slate-50 px-2 py-0.5 rounded-full border border-slate-200 flex items-center gap-1 shrink-0"
+                            className="text-[10px] font-semibold text-slate-600 bg-slate-50 px-2 py-0.5 rounded-md border border-slate-200 flex items-center gap-1 shrink-0 tabular-nums"
                             title={`Full timestamp: ${user.lastActiveAt || 'Unknown'}`}
                           >
                             {formatRelativeTime(user.lastActiveAt)}
@@ -5459,7 +4985,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
                         {/* NAME & CONTACT DETAILS */}
                         <div>
-                          <h4 className="font-extrabold text-base text-slate-900 leading-snug group-hover:text-purple-700 transition-colors">
+                          <h4 className="font-bold text-base text-slate-900 leading-snug group-hover:text-emerald-700 transition-colors">
                             {user.name || "Unnamed Madrasa"}
                           </h4>
                           <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
@@ -5467,7 +4993,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                             {user.phone && (
                               <>
                                 <span>•</span>
-                                <span className="font-mono text-slate-600 font-bold">{user.phone}</span>
+                                <span className="font-mono tabular-nums text-slate-600 font-bold">{user.phone}</span>
                               </>
                             )}
                           </div>
@@ -5476,15 +5002,15 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                         {/* ENGAGEMENT DETAILS & ACTION */}
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div className="p-2 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
-                            <span className="text-slate-500 text-[11px]">Students:</span>
-                            <span className="font-mono font-black text-emerald-700">
+                            <span className="text-slate-500 text-[11px]">വിദ്യാർത്ഥികൾ:</span>
+                            <span className="font-mono tabular-nums font-bold text-emerald-700">
                               {user.studentCount || 0}
                             </span>
                           </div>
 
                           <div className="p-2 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
-                            <span className="text-slate-500 text-[11px]">Halls:</span>
-                            <span className="font-mono font-black text-sky-700">
+                            <span className="text-slate-500 text-[11px]">ഹാളുകൾ:</span>
+                            <span className="font-mono tabular-nums font-bold text-sky-700">
                               {user.hallCount || 0}
                             </span>
                           </div>
@@ -5497,49 +5023,10 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                             {user.source || "Web"}
                           </span>
                         </div>
-
-                        {/* LICENSE STATUS PILL */}
-                        {(() => {
-                          const lic = getMadrasaLicense(user, licensesMap);
-                          const isPaid = lic && lic.status === "paid";
-                          const isExpired = lic && (lic.status === "expired" || (lic.expiresAt && new Date(lic.expiresAt) < new Date()));
-                          
-                          if (isExpired) {
-                            return (
-                              <div className="flex items-center justify-between p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px]">
-                                <span className="font-bold flex items-center gap-1">
-                                  <span>🔴 Expired License</span>
-                                </span>
-                                <span className="font-mono text-[10px]">
-                                  {lic?.expiresAt ? new Date(lic.expiresAt).toLocaleDateString() : "Expired"}
-                                </span>
-                              </div>
-                            );
-                          }
-                          if (isPaid) {
-                            return (
-                              <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px]">
-                                <span className="font-bold flex items-center gap-1">
-                                  <span>🟢 Paid ({lic.plan === "bundle" ? "All Apps" : lic.plan === "seating_only" ? "Seating" : lic.plan === "result_only" ? "Result" : "Tarbiyah"})</span>
-                                  {lic.amountPaid ? <span className="font-mono text-slate-900 font-black bg-emerald-50 px-1.5 py-0.2 rounded">₹{lic.amountPaid}</span> : null}
-                                </span>
-                                <span className="font-mono text-[10px]">
-                                  Till: {lic.expiresAt ? new Date(lic.expiresAt).toLocaleDateString() : `${lic.durationMonths || 12}M`}
-                                </span>
-                              </div>
-                            );
-                          }
-                          return (
-                            <div className="flex items-center justify-between p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 text-[11px]">
-                              <span className="font-bold">⏳ Free Experience (Trial)</span>
-                              <span className="text-[10px] text-amber-700/80">Unpaid</span>
-                            </div>
-                          );
-                        })()}
                       </div>
 
                       {/* ACTION BUTTONS */}
-                      <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-slate-200">
+                      <div className="pt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200">
                         {onImportMadrasaToWorkspace && (
                           <button
                             type="button"
@@ -5550,7 +5037,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                               }, false);
                               onSwitchToUserMode();
                             }}
-                            className="flex-1 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-md shadow-purple-950/40"
+                            className="flex-1 min-h-[38px] px-2.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs transition cursor-pointer text-center flex items-center justify-center gap-1.5"
                             title="Open this user's data in the main workspace"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
@@ -5558,70 +5045,26 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                           </button>
                         )}
 
-                        {/* 1-CLICK QUICK TOGGLE LICENSE BUTTON */}
-                        {(() => {
-                          const key = user.id || user.regNo || user.name;
-                          const lic = getMadrasaLicense(user, licensesMap);
-                          const isPaid = lic && lic.status === "paid" && (!lic.expiresAt || new Date(lic.expiresAt) > new Date());
-
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => handleQuickToggleLicense(user)}
-                              className={`py-2 px-2.5 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1 shadow-md ${
-                                isPaid 
-                                  ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/40"
-                                  : "bg-amber-600 hover:bg-amber-500 text-white shadow-amber-950/40"
-                              }`}
-                              title={isPaid ? "Deactivate License" : "Directly Activate License"}
-                            >
-                              {isPaid ? <Check className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5 text-amber-800" />}
-                              <span>{isPaid ? "Paid Active" : "⚡ Activate"}</span>
-                            </button>
-                          );
-                        })()}
-
-                        {/* LICENSE BUTTON */}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenLicenseModal(user)}
-                          className="py-2 px-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1 shadow-md shadow-indigo-950/40"
-                          title="Manage Dynamic License, Paid Status & Expiry"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>License</span>
-                        </button>
-
-                        {/* PERMANENT DELETE USER & DATA */}
-                        <button
-                          type="button"
-                          onClick={() => handlePermanentDeleteUser(user)}
-                          className="py-2 px-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1 shadow-md shadow-rose-950/40"
-                          title="Permanently Delete User & Database Records"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-
                         {/* 1-CLICK WHATSAPP MARKETING BUTTON */}
                         {hasValidPhone ? (
                           <a
                             href={waUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-emerald-950/40 cursor-pointer"
-                            title="Open WhatsApp Chat with Pre-filled Marketing Message"
+                            className="min-h-[38px] px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                            title="Open WhatsApp Chat with Pre-filled Message"
                           >
-                            <MessageCircle className="w-4 h-4" />
+                            <MessageCircle className="w-3.5 h-3.5" />
                             <span>WhatsApp</span>
                           </a>
                         ) : (
                           <button
                             type="button"
                             disabled
-                            className="px-3 py-2 bg-slate-100 text-slate-500 rounded-xl text-xs font-bold cursor-not-allowed flex items-center gap-1"
+                            className="min-h-[38px] px-2.5 py-2 bg-slate-100 text-slate-400 rounded-xl text-xs font-bold cursor-not-allowed flex items-center gap-1"
                             title="No valid phone number available"
                           >
-                            <MessageCircle className="w-4 h-4 text-slate-600" />
+                            <MessageCircle className="w-3.5 h-3.5" />
                             <span>No Phone</span>
                           </button>
                         )}
@@ -5630,10 +5073,20 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                         <button
                           type="button"
                           onClick={() => handleOpenEditModal(user)}
-                          className="p-2 text-slate-500 hover:text-amber-700 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+                          className="min-h-[38px] px-2 text-slate-500 hover:text-amber-700 rounded-xl hover:bg-slate-100 transition cursor-pointer flex items-center justify-center"
                           title="Edit details"
                         >
                           <Edit className="w-4 h-4" />
+                        </button>
+
+                        {/* PERMANENT DELETE USER & DATA */}
+                        <button
+                          type="button"
+                          onClick={() => handlePermanentDeleteUser(user)}
+                          className="min-h-[38px] px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center"
+                          title="Permanently Delete User & Database Records"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -5642,665 +5095,28 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
               </div>
             )}
 
-            {/* DYNAMIC LICENSE MANAGEMENT MODAL */}
-            {selectedUserForLicense && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
-                <div className="bg-white border border-purple-200 rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-5 text-slate-900 max-h-[90vh] overflow-y-auto">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 flex items-center justify-center">
-                        <ShieldCheck className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h3 className="font-extrabold text-base text-slate-900">
-                          ലൈസൻസ് മാനേജ്മെന്റ് (License Control)
-                        </h3>
-                        <p className="text-xs text-slate-500 font-mono">
-                          {selectedUserForLicense.name} ({selectedUserForLicense.regNo || "No RegNo"})
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => setSelectedUserForLicense(null)}
-                      className="text-slate-500 hover:text-slate-900 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  {licenseFeedback && (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-700 text-xs font-bold text-center">
-                      {licenseFeedback}
-                    </div>
-                  )}
-
-                  {/* 1. STATUS SELECTION */}
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-slate-600">
-                      ലൈസൻസ് സ്റ്റാറ്റസ് (Status):
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setLicenseStatus("paid")}
-                        className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
-                          licenseStatus === "paid"
-                            ? "bg-emerald-600 border-emerald-400 text-white shadow-md shadow-emerald-950/50"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <span>🟢 Paid</span>
-                        <span className="text-[10px] opacity-80">പെയ്ഡ് ആക്ടീവ്</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLicenseStatus("trial")}
-                        className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
-                          licenseStatus === "trial"
-                            ? "bg-amber-600 border-amber-400 text-white shadow-md shadow-amber-950/50"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <span>⏳ Free Trial</span>
-                        <span className="text-[10px] opacity-80">ഫ്രീ അനുഭവം</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLicenseStatus("expired")}
-                        className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer ${
-                          licenseStatus === "expired"
-                            ? "bg-rose-600 border-rose-400 text-white shadow-md shadow-rose-950/50"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <span>🔴 Expired</span>
-                        <span className="text-[10px] opacity-80">കാലഹരണപ്പെട്ടത്</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 2. PLAN SELECTION */}
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-slate-600">
-                      പ്ലാൻ (Plan / Module):
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLicensePlan("bundle");
-                          setLicenseAmountPaid(getLicensePlanAmount("bundle", licenseDurationMonths));
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          licensePlan === "bundle"
-                            ? "bg-purple-50 border-purple-400 text-slate-900"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <div className="text-xs font-black text-purple-700">🌟 All Apps Bundle</div>
-                        <div className="text-[10px] text-slate-500">
-                          സീറ്റിംഗ് + റിസൾട്ട് + തർബിയ്യത്ത് (₹{adsConfigState?.pricingPlans?.vip_1y ?? 399})
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLicensePlan("seating_only");
-                          setLicenseAmountPaid(getLicensePlanAmount("seating_only", licenseDurationMonths));
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          licensePlan === "seating_only"
-                            ? "bg-emerald-50 border-emerald-400 text-slate-900"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <div className="text-xs font-black text-emerald-700">🪑 Seating Suite Only</div>
-                        <div className="text-[10px] text-slate-500">
-                          സീറ്റിംഗ് & ഹാൾടിക്കറ്റ് (₹{adsConfigState?.pricingPlans?.seating_3m ?? 99} / ₹{adsConfigState?.pricingPlans?.seating_1y ?? 199})
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLicensePlan("result_only");
-                          setLicenseAmountPaid(getLicensePlanAmount("result_only", licenseDurationMonths));
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          licensePlan === "result_only"
-                            ? "bg-purple-50 border-purple-400 text-slate-900"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <div className="text-xs font-black text-purple-700">📊 Result Suite Only</div>
-                        <div className="text-[10px] text-slate-500">
-                          പരീക്ഷാ ഫല മാനേജ്മെന്റ് (₹{adsConfigState?.pricingPlans?.result_3m ?? 99} / ₹{adsConfigState?.pricingPlans?.result_1y ?? 199})
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLicensePlan("tarbiyah_only");
-                          setLicenseAmountPaid(getLicensePlanAmount("tarbiyah_only", licenseDurationMonths));
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                          licensePlan === "tarbiyah_only"
-                            ? "bg-teal-950/80 border-teal-400 text-white"
-                            : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                        }`}
-                      >
-                        <div className="text-xs font-black text-teal-700">🤲 Tarbiyah Suite Only</div>
-                        <div className="text-[10px] text-slate-500">
-                          നിരന്തര മൂല്യനിർണ്ണയം (₹{adsConfigState?.pricingPlans?.tarbiyah_3m ?? 99} / ₹{adsConfigState?.pricingPlans?.tarbiyah_1y ?? 199})
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 3. DYNAMIC DURATION & EXPIRY */}
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-slate-600">
-                      കാലാവധി (Dynamic License Duration):
-                    </label>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[
-                        { label: "1 Month", months: 1 },
-                        { label: "3 Months", months: 3 },
-                        { label: "6 Months", months: 6 },
-                        { label: "1 Year", months: 12 },
-                      ].map((item) => (
-                        <button
-                          key={item.months}
-                          type="button"
-                          onClick={() => {
-                            setLicenseDurationMonths(item.months);
-                            setLicenseAmountPaid(getLicensePlanAmount(licensePlan, item.months));
-                            const d = new Date();
-                            d.setMonth(d.getMonth() + item.months);
-                            setLicenseExpiresAt(d.toISOString().split("T")[0]);
-                          }}
-                          className={`p-2 rounded-xl border text-xs font-bold transition text-center cursor-pointer ${
-                            licenseDurationMonths === item.months
-                              ? "bg-indigo-600 border-indigo-400 text-white"
-                              : "bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800"
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* 4. EXPIRY DATE & AMOUNT RECEIVED */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-500">
-                        കാലാവധി തിയ്യതി (Expiry Date):
-                      </label>
-                      <input
-                        type="date"
-                        value={licenseExpiresAt}
-                        onChange={(e) => setLicenseExpiresAt(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 focus:outline-none focus:border-purple-500 font-mono"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-500">
-                        വാങ്ങിയ തുക (Amount Paid ₹):
-                      </label>
-                      <div className="relative">
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-bold">₹</span>
-                        <input
-                          type="number"
-                          value={licenseAmountPaid}
-                          onChange={(e) => setLicenseAmountPaid(Number(e.target.value))}
-                          placeholder="e.g. 99, 199, 399"
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-3 py-2.5 text-xs text-slate-900 font-mono font-bold focus:outline-none focus:border-purple-500"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 5. NOTES */}
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-500">
-                      കുറിപ്പ് (SuperAdmin Notes / Payment Reference):
-                    </label>
-                    <input
-                      type="text"
-                      value={licenseNotes}
-                      onChange={(e) => setLicenseNotes(e.target.value)}
-                      placeholder="e.g. GPay received, Special concession for new madrasa, etc."
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 focus:outline-none focus:border-purple-500"
-                    />
-                  </div>
-
-                  {/* SAVE & CANCEL BUTTONS */}
-                  <div className="pt-3 flex items-center gap-2 border-t border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedUserForLicense(null)}
-                      className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-xl text-xs transition cursor-pointer"
-                    >
-                      റദ്ദാക്കുക (Cancel)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveLicense}
-                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs transition shadow-lg shadow-emerald-950/40 cursor-pointer"
-                    >
-                      ലൈസൻസ് സേവ് ചെയ്യുക
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
-        {/* TAB: SYSTEM & WHATSAPP / GPAY SETTINGS */}
+        {/* TAB: SYSTEM, SUPPORT & ACCESS CONTROL SETTINGS */}
         {activeTab === "system_settings" && (
-          <div className="space-y-6">
-            <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-6">
-              
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                <div>
-                  <h3 className="font-extrabold text-lg text-slate-900 flex items-center gap-2">
-                    <Settings className="w-5 h-5 text-emerald-700" />
-                    <span>സിസ്റ്റം, വാട്സ്ആപ്പ് & പേയ്മെന്റ് ക്രമീകരണങ്ങൾ</span>
-                  </h3>
-                  <p className="text-xs text-slate-500 pt-0.5">
-                    SuperAdmin-ന് സോഫ്റ്റ്‌വെയറിന്റെ വാട്സ്ആപ്പ് നമ്പർ, GPay UPI ID, പേര്, വില കാണിക്കണോ വേണ്ടയോ എന്നിവ ഇവിടെ നിന്ന് തത്സമയം മാറ്റാം.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {onOpenAdminCleanup && (
-                    <button
-                      type="button"
-                      onClick={onOpenAdminCleanup}
-                      className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 active:bg-slate-900 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-2 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      <span>ഡാറ്റാ ക്ലീനപ്പ് (Cleanup)</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setIsAuditModalOpen(true)}
-                    className="px-5 py-2.5 bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-2 cursor-pointer"
-                  >
-                    <AlertCircle className="w-4 h-4" />
-                    <span>ഡാറ്റാബേസ് പരിശോധിക്കുക (Audit)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveSystemConfig()}
-                    disabled={isSavingSystemConfig}
-                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{isSavingSystemConfig ? "സേവ് ചെയ്യുന്നു..." : "സേവ് ചെയ്യുക (Save Config)"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {systemConfigFeedback && (
-                <div className={`p-3 rounded-2xl font-bold text-xs flex items-center gap-2 border ${
-                  systemConfigFeedback.startsWith("❌")
-                    ? "bg-red-50 border-red-200 text-red-800"
-                    : systemConfigFeedback.startsWith("⚠️")
-                    ? "bg-amber-50 border-amber-200 text-amber-800"
-                    : "bg-emerald-50 border-emerald-200 text-emerald-700"
-                }`}>
-                  {systemConfigFeedback.startsWith("❌") ? (
-                    <AlertCircle className="w-4 h-4 text-red-700 shrink-0" />
-                  ) : systemConfigFeedback.startsWith("⚠️") ? (
-                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                  )}
-                  <span>{systemConfigFeedback}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-6">
-                
-                {/* CONTACT & APP IDENTITY */}
-                <div className="bg-slate-50 border border-slate-200 p-5 rounded-2xl space-y-4">
-                  <h4 className="font-bold text-sm text-emerald-700 flex items-center gap-2">
-                    <PhoneCall className="w-4 h-4" />
-                    <span>Contact & Software Identity</span>
-                  </h4>
-
-                  <div className="space-y-3 text-xs">
-                    <div>
-                      <label className="block text-slate-600 font-bold mb-1 text-[11px]">
-                        Software Name (സോഫ്റ്റ്‌വെയർ പേര്):
-                      </label>
-                      <input
-                        type="text"
-                        value={systemConfig.appName}
-                        onChange={(e) => setSystemConfig({ ...systemConfig, appName: e.target.value })}
-                        className="w-full bg-white border border-slate-200 p-2.5 rounded-xl text-slate-900 font-bold outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 font-bold mb-1 text-[11px]">
-                        Official Support & Order WhatsApp Number (വാട്സ്ആപ്പ് ചാറ്റ് & ഓർഡർ നമ്പർ):
-                      </label>
-                      <input
-                        type="text"
-                        value={systemConfig.adminWhatsApp}
-                        onChange={(e) => setSystemConfig({ ...systemConfig, adminWhatsApp: e.target.value })}
-                        className="w-full bg-white border border-slate-200 p-2.5 rounded-xl text-emerald-700 font-mono font-bold outline-none focus:ring-2 focus:ring-emerald-500"
-                        placeholder="e.g. 9876543210"
-                      />
-                      <p className="text-[10px] text-slate-500 mt-1">
-                        ഹോം പേജിലെ 'വാട്സാപ്പിൽ ചാറ്റ് ചെയ്യുക' ബട്ടണിലും ഓർഡറുകളിലും ഈ നമ്പറിലേക്കാണ് ചാറ്റ് തുറക്കുക. (നമ്പർ പരസ്യമായി പേജിൽ കാണിക്കില്ല)
-                      </p>
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 font-bold mb-1 text-[11px]">
-                        Admin Calling Phone (വിളിക്കാനുള്ള നമ്പർ):
-                      </label>
-                      <input
-                        type="text"
-                        value={systemConfig.adminPhone}
-                        onChange={(e) => setSystemConfig({ ...systemConfig, adminPhone: e.target.value })}
-                        className="w-full bg-white border border-slate-200 p-2.5 rounded-xl text-slate-900 font-mono font-bold outline-none focus:ring-2 focus:ring-emerald-500"
-                        placeholder="9633465267"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* SUPER ADMIN MANAGEMENT SECTION */}
-              <div className="bg-slate-50 border border-purple-200 p-5 sm:p-6 rounded-2xl space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                  <div>
-                    <h4 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
-                      <span className="p-1.5 bg-purple-50 text-purple-700 rounded-lg border border-purple-200">
-                        <Shield className="w-4 h-4" />
-                      </span>
-                      <span>🛡️ സൂപ്പർ അഡ്മിൻ മാനേജ്മെന്റ് (Super Admin Access Control)</span>
-                    </h4>
-                    <p className="text-xs text-slate-500 pt-0.5">
-                      മറ്റ് സൂപ്പർ അഡ്മിൻമാരെ ആഡ് ചെയ്യാനും ഒഴിവാക്കാനും ഇവിടെ സാധിക്കും. (Add or remove authorized Super Admins)
-                    </p>
-                  </div>
-                  <span className="text-[11px] bg-purple-50 text-purple-700 font-bold px-2.5 py-1 rounded-full border border-purple-200 self-start sm:self-center">
-                    Authorized Admins
-                  </span>
-                </div>
-
-                {/* FEEDBACK NOTICE */}
-                {superAdminFeedback && (
-                  <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-purple-800 font-bold text-xs">
-                    {superAdminFeedback}
-                  </div>
-                )}
-
-                {/* CURRENT ACTIVE SUPER ADMINS LIST */}
-                <div className="space-y-2">
-                  <label className="block text-slate-500 font-bold text-[11px] uppercase tracking-wider">
-                    നിലവിലെ സൂപ്പർ അഡ്മിൻമാർ (CURRENT SUPER ADMINS):
-                  </label>
-
-                  <div className="grid grid-cols-1 gap-2">
-                    {(systemConfig.superAdmins && systemConfig.superAdmins.length > 0 
-                      ? systemConfig.superAdmins 
-                      : getSuperAdminList()
-                    ).map((admin) => {
-                      const isRoot = admin.isRoot || admin.email.toLowerCase() === "edavachalniyas@gmail.com";
-
-                      return (
-                        <div
-                          key={admin.email}
-                          className="bg-white border border-slate-200 p-3 rounded-xl flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
-                              isRoot 
-                                ? "bg-amber-50 text-amber-700 border border-amber-600/50" 
-                                : "bg-purple-50 text-purple-700 border border-purple-200"
-                            }`}>
-                              {isRoot ? "👑" : "SA"}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-extrabold text-slate-900 truncate">{admin.name || admin.email}</span>
-                                {isRoot ? (
-                                  <span className="text-[10px] bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full font-bold border border-amber-600/40 shrink-0">
-                                    പ്രൈമറി റൂട്ട് അഡ്മിൻ
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full font-bold border border-purple-200 shrink-0">
-                                    സൂപ്പർ അഡ്മിൻ
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-500 truncate">
-                                {admin.email}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div>
-                            {isRoot ? (
-                              <span className="text-[10px] text-slate-500 font-bold px-2 py-1 bg-slate-50 rounded-lg border border-slate-200">
-                                സുരക്ഷിതം (Protected)
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveSuperAdmin(admin.email)}
-                                className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg font-bold text-[11px] transition flex items-center gap-1 cursor-pointer"
-                              >
-                                <UserMinus className="w-3.5 h-3.5" />
-                                <span>ഒഴിവാക്കുക (Remove)</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* FORM TO ADD NEW SUPER ADMIN */}
-                <div className="bg-white border border-slate-200 p-4 rounded-xl space-y-3 pt-3">
-                  <h5 className="font-extrabold text-xs text-slate-900 flex items-center gap-1.5">
-                    <UserPlus className="w-3.5 h-3.5 text-purple-700" />
-                    <span>പുതിയ സൂപ്പർ അഡ്മിനെ ചേർക്കുക (Add New Super Admin)</span>
-                  </h5>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1 text-[11px]">
-                        ഇമെയിൽ വിലാസം (Email Address) *:
-                      </label>
-                      <input
-                        type="email"
-                        value={newAdminEmail}
-                        onChange={(e) => setNewAdminEmail(e.target.value)}
-                        placeholder="newadmin@example.com"
-                        className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-purple-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1 text-[11px]">
-                        പേര് (Name / Title):
-                      </label>
-                      <input
-                        type="text"
-                        value={newAdminName}
-                        onChange={(e) => setNewAdminName(e.target.value)}
-                        placeholder="ഉദാ: മുജീബ് ഉസ്താദ് (Admin)"
-                        className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-purple-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end pt-1">
-                    <button
-                      type="button"
-                      onClick={handleAddSuperAdmin}
-                      disabled={isAddingSuperAdmin}
-                      className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 active:bg-purple-700 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>{isAddingSuperAdmin ? "ചേർക്കുന്നു..." : "സൂപ്പർ അഡ്മിനായി ചേർക്കുക (+ Add Admin)"}</span>
-                    </button>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* ACCOUNTS TEAM MANAGEMENT SECTION */}
-              <div className="bg-slate-50 border border-emerald-200 p-5 sm:p-6 rounded-2xl space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                  <div>
-                    <h4 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
-                      <span className="p-1.5 bg-emerald-50 text-emerald-700 rounded-lg border border-emerald-200">
-                        <Users className="w-4 h-4" />
-                      </span>
-                      <span>💳 അക്കൗണ്ട്സ് ടീം മാനേജ്മെന്റ് (Accounts Team & WhatsApp Payment Approval)</span>
-                    </h4>
-                    <p className="text-xs text-slate-500 pt-0.5">
-                      യൂസർമാർ WhatsApp വഴി പണമടച്ച് അയക്കുമ്പോൾ വെരിഫൈ ചെയ്ത് ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യാൻ അക്കൗണ്ട്സ് ടീം അംഗങ്ങളെ ഇവിടെ ചുമതലപ്പെടുത്താം.
-                    </p>
-                  </div>
-                  <span className="text-[11px] bg-emerald-50 text-emerald-700 font-bold px-2.5 py-1 rounded-full border border-emerald-200 self-start sm:self-center">
-                    {(systemConfig.accountsUsers && systemConfig.accountsUsers.length) || getAccountsUsersList().length} Accounts Staff
-                  </span>
-                </div>
-
-                {/* ACCOUNTS FEEDBACK NOTICE */}
-                {accountsFeedback && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-bold text-xs">
-                    {accountsFeedback}
-                  </div>
-                )}
-
-                {/* CURRENT ACTIVE ACCOUNTS USERS LIST */}
-                <div className="space-y-2">
-                  <label className="block text-slate-500 font-bold text-[11px] uppercase tracking-wider">
-                    നിലവിലെ അക്കൗണ്ട്സ് ടീം അംഗങ്ങൾ (CURRENT ACCOUNTS TEAM):
-                  </label>
-
-                  <div className="grid grid-cols-1 gap-2">
-                    {(systemConfig.accountsUsers && systemConfig.accountsUsers.length > 0 
-                      ? systemConfig.accountsUsers 
-                      : getAccountsUsersList()
-                    ).map((acc) => (
-                      <div
-                        key={acc.email}
-                        className="bg-white border border-slate-200 p-3 rounded-xl flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center font-black text-xs shrink-0">
-                            💳
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-extrabold text-slate-900 truncate">{acc.name || acc.email}</span>
-                              <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full font-bold border border-emerald-200 shrink-0">
-                                അക്കൗണ്ട്സ് ടീം
-                              </span>
-                            </div>
-                            <div className="text-[11px] font-mono text-slate-500 truncate flex items-center gap-2">
-                              <span>{acc.email}</span>
-                              {acc.phone && <span>• 📱 {acc.phone}</span>}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveAccountsUser(acc.email)}
-                            className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg font-bold text-[11px] transition flex items-center gap-1 cursor-pointer"
-                          >
-                            <UserMinus className="w-3.5 h-3.5" />
-                            <span>ഒഴിവാക്കുക</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* FORM TO ADD NEW ACCOUNTS TEAM MEMBER */}
-                <div className="bg-white border border-slate-200 p-4 rounded-xl space-y-3 pt-3">
-                  <h5 className="font-extrabold text-xs text-slate-900 flex items-center gap-1.5">
-                    <UserPlus className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>പുതിയ അക്കൗണ്ട്സ് ടീം അംഗത്തെ ചേർക്കുക (Assign Accounts Staff)</span>
-                  </h5>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1 text-[11px]">
-                        ഇമെയിൽ വിലാസം (Email) *:
-                      </label>
-                      <input
-                        type="email"
-                        value={newAccountsEmail}
-                        onChange={(e) => setNewAccountsEmail(e.target.value)}
-                        placeholder="accounts@example.com"
-                        className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1 text-[11px]">
-                        പേര് (Staff Name):
-                      </label>
-                      <input
-                        type="text"
-                        value={newAccountsName}
-                        onChange={(e) => setNewAccountsName(e.target.value)}
-                        placeholder="ഉദാ: അർഷാദ് (Accounts)"
-                        className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1 text-[11px]">
-                        ഫോൺ / വാട്സ്ആപ്പ്:
-                      </label>
-                      <input
-                        type="text"
-                        value={newAccountsPhone}
-                        onChange={(e) => setNewAccountsPhone(e.target.value)}
-                        placeholder="9847123456"
-                        className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex justify-end pt-1">
-                    <button
-                      type="button"
-                      onClick={handleAddAccountsUser}
-                      disabled={isAddingAccountsUser}
-                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>{isAddingAccountsUser ? "ചേർക്കുന്നു..." : "+ അക്കൗണ്ട്സ് ടീമിലേക്ക് ചേർക്കുക"}</span>
-                    </button>
-                  </div>
-                </div>
-
-              </div>
-
-
-            </div>
-          </div>
+          <SystemSettingsPanel
+            systemConfig={systemConfig}
+            setSystemConfig={setSystemConfig}
+            isSavingSystemConfig={isSavingSystemConfig}
+            systemConfigFeedback={systemConfigFeedback}
+            onSaveSystemConfig={handleSaveSystemConfig}
+            onOpenAdminCleanup={onOpenAdminCleanup}
+            onOpenAuditModal={() => setIsAuditModalOpen(true)}
+            superAdminFeedback={superAdminFeedback}
+            newAdminEmail={newAdminEmail}
+            setNewAdminEmail={setNewAdminEmail}
+            newAdminName={newAdminName}
+            setNewAdminName={setNewAdminName}
+            isAddingSuperAdmin={isAddingSuperAdmin}
+            onAddSuperAdmin={handleAddSuperAdmin}
+            onRemoveSuperAdmin={handleRemoveSuperAdmin}
+          />
         )}
 
       </div>
@@ -6308,13 +5124,13 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       {/* SUPERADMIN CORRECTION / EDIT MODAL */}
       {editingItem && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-lg p-6 space-y-4 shadow-2xl relative text-slate-900 animate-in fade-in zoom-in duration-150">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl relative text-slate-900 animate-in fade-in zoom-in duration-150">
             
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-2">
                 <Edit className="w-5 h-5 text-amber-700" />
                 <h3 className="font-extrabold text-base text-slate-900">
-                  {`Edit Madrasa Record #${editingItem.id}`}
+                  {`മദ്റസ വിവരങ്ങൾ തിരുത്തുക (#${editingItem.id})`}
                 </h3>
               </div>
               <button
@@ -6327,7 +5143,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
              <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Madrasa Name (مدرسة):</label>
+                <label className="block text-slate-500 font-semibold mb-1">മദ്റസയുടെ പേര് (Madrasa Name):</label>
                 <input
                   type="text"
                   value={editForm.madrasaName || ""}
@@ -6338,7 +5154,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Registration No:</label>
+                  <label className="block text-slate-500 font-semibold mb-1">രജിസ്ട്രേഷൻ നമ്പർ:</label>
                   <input
                     type="text"
                     value={editForm.regNo || ""}
@@ -6347,7 +5163,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Place / City:</label>
+                  <label className="block text-slate-500 font-semibold mb-1">സ്ഥലം / നഗരം:</label>
                   <input
                     type="text"
                     value={editForm.place || ""}
@@ -6358,7 +5174,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Phone Number:</label>
+                <label className="block text-slate-500 font-semibold mb-1">ഫോൺ നമ്പർ:</label>
                 <input
                   type="text"
                   value={editForm.phone || ""}
@@ -6373,15 +5189,15 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 onClick={() => setEditingItem(null)}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl font-bold text-xs transition cursor-pointer"
               >
-                Cancel
+                റദ്ദാക്കുക
               </button>
 
               <button
                 onClick={handleSaveEdit}
-                className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold rounded-xl text-xs transition shadow-lg flex items-center gap-1.5 cursor-pointer"
+                className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-xl text-xs transition shadow-sm flex items-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                Save Corrections
+                മാറ്റങ്ങൾ സേവ് ചെയ്യുക
               </button>
             </div>
 
@@ -7115,7 +5931,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                       key={cls}
                       className={`p-2 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
                         isSource 
-                          ? "opacity-40 border-slate-800 bg-slate-900 text-slate-500 cursor-not-allowed"
+                          ? "opacity-60 border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed"
                           : isChecked
                           ? "bg-purple-50 border-purple-200 text-purple-800 cursor-pointer"
                           : "bg-white border-slate-200 text-slate-500 hover:text-slate-800 cursor-pointer"
@@ -7155,7 +5971,7 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                 type="button"
                 disabled={copyTargetClasses.length === 0}
                 onClick={handleApplyCopyScheduleToClasses}
-                className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg shadow-purple-900/40 flex items-center gap-2 cursor-pointer disabled:opacity-40"
+                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs transition shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-40"
               >
                 <Check className="w-4 h-4" />
                 <span>{copyTargetClasses.length} ക്ലാസുകളിലേക്ക് പകർത്തുക</span>

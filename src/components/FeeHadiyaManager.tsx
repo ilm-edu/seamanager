@@ -57,6 +57,9 @@ export interface FeeHadiyaManagerProps {
   madrasaPhone: string;
   academicYear: string;
   isSadarAuthenticated: boolean;
+  isCloudSyncPending?: boolean;
+  isCloudSyncing?: boolean;
+  onRetryCloudSync?: () => void;
   onUpdateStudentWithheldStatus?: (studentId: string, withheld: boolean, reason?: string) => void;
   onBackToHub?: () => void;
   isDark?: boolean;
@@ -88,6 +91,9 @@ export default function FeeHadiyaManager({
   madrasaPlace,
   academicYear,
   isSadarAuthenticated,
+  isCloudSyncPending = false,
+  isCloudSyncing = false,
+  onRetryCloudSync,
   onUpdateStudentWithheldStatus,
   onBackToHub,
   isDark = false,
@@ -173,6 +179,26 @@ export default function FeeHadiyaManager({
   const [paymentNotes, setPaymentNotes] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [isOnlineNet, setIsOnlineNet] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  useEffect(() => {
+    const onOn = () => setIsOnlineNet(true);
+    const onOff = () => setIsOnlineNet(false);
+    window.addEventListener("online", onOn);
+    window.addEventListener("offline", onOff);
+    return () => {
+      window.removeEventListener("online", onOn);
+      window.removeEventListener("offline", onOff);
+    };
+  }, []);
+  const isOfflineOrPending = Boolean(!isOnlineNet || isCloudSyncPending);
+  useEffect(() => {
+    if (!isOfflineOrPending && queuedNotice) {
+      setQueuedNotice(null);
+    }
+  }, [isOfflineOrPending, queuedNotice]);
   const [showStudentHistory, setShowStudentHistory] = useState<boolean>(true);
 
   const [receiptPreview, setReceiptPreview] = useState<CombinedReceiptPreview | null>(null);
@@ -702,34 +728,42 @@ export default function FeeHadiyaManager({
       setRefunds((prev) => [newRefund, ...prev]);
     }
 
-    setReceiptPreview({
-      receiptNo: baseReceiptNo,
-      date: nowIso,
-      studentName: selectedStudent.name,
-      classLevel: stCls,
-      division: stDiv,
-      paymentMode,
-      collectedByName: collectorName,
-      studentId: selectedStudent.id,
-      items: newRecords,
-      totalPaid: allocationPreview.totalApplied,
-      tenderedAmount: amountNum,
-      changeReturned:
-        changeHandling === "returned_now" ? allocationPreview.changeToReturn : 0,
-      changePending:
-        changeHandling === "pending_later" ? allocationPreview.changeToReturn : 0,
-      remainingTotalDue: allocationPreview.remainingDueAfter,
-    });
+    if (isOfflineOrPending) {
+      setSuccessMsg(null);
+      setQueuedNotice(
+        `${selectedStudent.name} · ₹${allocationPreview.totalApplied} ഫീസ് ഫോണിൽ സൂക്ഷിച്ചു. ക്ലൗഡിലേക്ക് സിങ്ക് ആകുമ്പോൾ ഔദ്യോഗിക രസീത് ഉറപ്പാകും.`
+      );
+    } else {
+      setQueuedNotice(null);
+      setReceiptPreview({
+        receiptNo: baseReceiptNo,
+        date: nowIso,
+        studentName: selectedStudent.name,
+        classLevel: stCls,
+        division: stDiv,
+        paymentMode,
+        collectedByName: collectorName,
+        studentId: selectedStudent.id,
+        items: newRecords,
+        totalPaid: allocationPreview.totalApplied,
+        tenderedAmount: amountNum,
+        changeReturned:
+          changeHandling === "returned_now" ? allocationPreview.changeToReturn : 0,
+        changePending:
+          changeHandling === "pending_later" ? allocationPreview.changeToReturn : 0,
+        remainingTotalDue: allocationPreview.remainingDueAfter,
+      });
 
-    const changeNote =
-      allocationPreview.changeToReturn > 0
-        ? changeHandling === "pending_later"
-          ? ` · പിന്നീട് തിരിച്ചു നൽകാനുള്ള ബാക്കി ₹${allocationPreview.changeToReturn}`
-          : ` · തിരിച്ചു നൽകിയ ബാക്കി ₹${allocationPreview.changeToReturn}`
-        : "";
-    setSuccessMsg(
-      `${selectedStudent.name}-ന് ₹${allocationPreview.totalApplied} സ്വീകരിച്ചു! (രസീത്: ${baseReceiptNo}${changeNote})`
-    );
+      const changeNote =
+        allocationPreview.changeToReturn > 0
+          ? changeHandling === "pending_later"
+            ? ` · പിന്നീട് തിരിച്ചു നൽകാനുള്ള ബാക്കി ₹${allocationPreview.changeToReturn}`
+            : ` · തിരിച്ചു നൽകിയ ബാക്കി ₹${allocationPreview.changeToReturn}`
+          : "";
+      setSuccessMsg(
+        `${selectedStudent.name}-ന് ₹${allocationPreview.totalApplied} സ്വീകരിച്ചു! (രസീത്: ${baseReceiptNo}${changeNote})`
+      );
+    }
     setCustomPayAmount("");
     setPaymentNotes("");
     setChangeHandling("returned_now");
@@ -1317,7 +1351,29 @@ export default function FeeHadiyaManager({
         </div>
       )}
 
-      {successMsg && (
+      {(isOfflineOrPending || queuedNotice) && (
+        <div className="print:hidden p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-extrabold">⏳ ഫീസ് വിവരങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി</p>
+              {queuedNotice && <p className="text-[11px] text-amber-800 mt-0.5">{queuedNotice}</p>}
+            </div>
+          </div>
+          {onRetryCloudSync && (
+            <button
+              type="button"
+              disabled={isCloudSyncing || !isOnlineNet}
+              onClick={onRetryCloudSync}
+              className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+            >
+              {isCloudSyncing ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {successMsg && !isOfflineOrPending && (
         <div className="print:hidden p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-between gap-2">
           <span>{successMsg}</span>
           <button
@@ -1497,10 +1553,18 @@ export default function FeeHadiyaManager({
                       </div>
                       <span
                         className={`text-xs font-mono font-bold shrink-0 tabular-nums ${
-                          bal?.isFullyPaid ? "text-emerald-600" : "text-rose-600"
+                          bal?.isFullyPaid
+                            ? isOfflineOrPending
+                              ? "text-amber-700"
+                              : "text-emerald-600"
+                            : "text-rose-600"
                         }`}
                       >
-                        {bal?.isFullyPaid ? "Paid ✓" : `Due ₹${bal?.balanceDue}`}
+                        {bal?.isFullyPaid
+                          ? isOfflineOrPending
+                            ? "⏳ സിങ്ക് ബാക്കി"
+                            : "അടച്ചു ✓"
+                          : `ബാക്കി ₹${bal?.balanceDue}`}
                       </span>
                     </button>
                   );
@@ -2480,7 +2544,11 @@ export default function FeeHadiyaManager({
                             തരാനുള്ളവർ ({pendingForRule.length})
                           </p>
                           {pendingForRule.length === 0 ? (
-                            <p className="text-emerald-600 font-bold">എല്ലാവരും അടച്ചു ✓</p>
+                            isOfflineOrPending ? (
+                              <p className="text-amber-700 font-bold">⏳ ക്ലൗഡ് സിങ്ക് ബാക്കി</p>
+                            ) : (
+                              <p className="text-emerald-600 font-bold">എല്ലാവരും അടച്ചു ✓</p>
+                            )
                           ) : (
                             <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                               {pendingForRule.map(({ student: st, due }) => (

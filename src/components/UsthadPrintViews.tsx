@@ -310,10 +310,13 @@ export function UsthadTarbiyahReportSheet({
   hasCheckpoints?: boolean;
 }) {
   return (
-    <div className="bg-white text-slate-900 border border-slate-300 rounded-2xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none">
+    <div
+      id="usthad-tarbiyah-rank-sheet"
+      className="bg-white text-slate-900 border border-slate-300 rounded-2xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none"
+    >
       <div className="text-center border-b-2 border-slate-800 pb-4 space-y-1">
-        <p className="text-[10px] font-black text-slate-600 uppercase tracking-widest">
-          TARBIYAH CLASS EVALUATION & RANK REGISTER
+        <p className="text-[11px] font-black text-emerald-800 tracking-wider">
+          ക്ലാസ് തർബിയ്യത്ത് റാങ്ക് പട്ടിക
         </p>
         <h2 className="text-xl sm:text-2xl font-black text-slate-950 font-display">
           {madrasaName}
@@ -346,20 +349,35 @@ export function UsthadTarbiyahReportSheet({
               )}
               <th className="p-2 border border-slate-300 text-center">ആകെ ടോട്ടൽ</th>
               <th className="p-2 border border-slate-300 text-center">%</th>
-              <th className="p-2 border border-slate-300 text-center">പദവി</th>
             </tr>
           </thead>
           <tbody>
-            {rankedRows.map((item, idx) => (
-              <tr key={item.student.id} className="border-b border-slate-300">
+            {(() => {
+              let lastRank = 0;
+              let prevPct = -1;
+              let prevTotal = -1;
+              return rankedRows.map((item, idx) => {
+                if (idx === 0 || item.percentage !== prevPct || item.totalScore !== prevTotal) {
+                  lastRank = idx + 1;
+                  prevPct = item.percentage;
+                  prevTotal = item.totalScore;
+                }
+                return (
+              <tr
+                key={item.student.id}
+                style={{ "--stagger-i": idx } as React.CSSProperties}
+                className="border-b border-slate-300 print:animate-none animate-stagger-item hover:bg-slate-50/70 transition-colors"
+              >
                 <td className="p-2 border border-slate-300 text-center font-mono font-black tabular-nums">
-                  #{idx + 1}
+                  #{lastRank}
                 </td>
                 <td className="p-2 border border-slate-300">
                   <div className="font-extrabold text-slate-900">{item.student.name}</div>
-                  <div className="text-[10px] text-slate-500">
-                    {item.student.fatherName || "രക്ഷിതാവ്"} · {item.parentDone ? "രക്ഷിതാവ് സമർപ്പിച്ചു" : "രക്ഷിതാവ് ബാക്കി"}
-                  </div>
+                  {item.student.fatherName && (
+                    <div className="text-[10px] text-slate-500">
+                      {item.student.fatherName}
+                    </div>
+                  )}
                 </td>
                 <td className="p-2 border border-slate-300 text-center font-mono font-bold text-emerald-700 tabular-nums">
                   {item.teacherPts} pt
@@ -383,17 +401,10 @@ export function UsthadTarbiyahReportSheet({
                 <td className="p-2 border border-slate-300 text-center font-mono font-black tabular-nums">
                   {item.percentage}%
                 </td>
-                <td className="p-2 border border-slate-300 text-center font-bold">
-                  {item.percentage >= 90
-                    ? "മുമ്താസ് (A+)"
-                    : item.percentage >= 75
-                    ? "ജയ്യിദ് ജിദ്ദൻ (A)"
-                    : item.percentage >= 50
-                    ? "ജയ്യിദ് (B)"
-                    : "ശ്രദ്ധിക്കണം"}
-                </td>
               </tr>
-            ))}
+                );
+              });
+            })()}
           </tbody>
         </table>
       </div>

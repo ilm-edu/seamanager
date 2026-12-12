@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -11,20 +12,25 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
   Student,
   StudentPinSourceType,
   TarbiyahAnswerType,
+  TarbiyahCadenceBucketKey,
+  TarbiyahCadenceSchedule,
   TarbiyahCycle,
   TarbiyahMcqOption,
+  TarbiyahNamazConfig,
   TarbiyahQuestion,
-  TarbiyahQuestionCadence,
   TarbiyahQuestionTarget,
+  TarbiyahUiStyle,
   TarbiyahWeeklyRoleWindow,
   TarbiyahWeeklyWeekOverride,
   buildDefaultClasses1To12,
+  computeTarbiyahQuestionMaxPoints,
   normalizeTarbiyahClassName,
 } from "../../types";
 import {
@@ -34,6 +40,8 @@ import {
   createQuestionDefaultsForType,
 } from "../../utils/tarbiyahEngine";
 import {
+  ALL_TARBIYAH_CADENCE_BUCKETS,
+  bucketToQuestionCadenceFields,
   computeDefaultWeekDatesForSlot,
   computeProgramPeriodSummary,
   enumerateProgramDays,
@@ -41,12 +49,32 @@ import {
   format12HourTime,
   formatQuestionDailySummaryMl,
   formatWeeklyWindowSummaryMl,
+  getCadenceLabelMl,
   getCadenceShortMl,
-  getQuestionCadence,
+  getProgramDayDisplayLabel,
+  getProgramWeekDisplayLabel,
+  getQuestionCadenceBucket,
+  isCustomIntervalBucket,
   resolveQuestionDailyWindow,
   resolveWeekEffectiveWindow,
 } from "../../utils/tarbiyahCadence";
 import DateTimeDeadlineInput from "../DateTimeDeadlineInput";
+import { SavingButtonContent } from "../SavingProgressLabel";
+import { parseDeadlineTimestampMs } from "../../utils/deadlineTime";
+import { computeTarbiyahCycleDiffs } from "../../utils/tarbiyahDiff";
+import {
+  TarbiyahValidationError,
+  validateTarbiyahCycleDeadlines,
+} from "../../utils/tarbiyahValidation";
+import CustomIntervalSlotsPanel, { SlotPrefixBar } from "./CustomIntervalSlotsPanel";
+import {
+  NamazConfigEditor,
+  createDefaultNamazConfig,
+  formatNamazConfigSummaryMl,
+  normalizeNamazConfigForForm,
+} from "./NamazConfigEditor";
+import { TarbiyahSadarNamazGuideModal } from "./TarbiyahSadarNamazGuideModal";
+import { TarbiyahUiStyleSelector } from "./TarbiyahUiStyleSelector";
 
 interface TermWizardModalProps {
   isOpen: boolean;
@@ -60,7 +88,10 @@ interface TermWizardModalProps {
   initialCloneSource?: TarbiyahCycle | null;
   initialEditDraft?: TarbiyahCycle | null;
   defaultPinSource?: StudentPinSourceType;
-  onCreateCycle: (cycle: TarbiyahCycle, options?: { openWorkspace?: boolean; replaceId?: string }) => void;
+  onCreateCycle: (
+    cycle: TarbiyahCycle,
+    options?: { openWorkspace?: boolean; replaceId?: string }
+  ) => Promise<boolean | void> | boolean | void;
   themeDark?: boolean;
 }
 
@@ -69,6 +100,7 @@ type WizardStep = 1 | 2 | 3;
 interface BuilderDraftPayload {
   step?: WizardStep;
   title: string;
+  uiStyle?: TarbiyahUiStyle;
   allClassesMode: boolean;
   selectedClasses: string[];
   questions: TarbiyahQuestion[];
@@ -80,6 +112,7 @@ interface BuilderDraftPayload {
   teacherDailyStartTime: string;
   teacherDailyEndTime: string;
   skippedDates: string[];
+  dailySlotPrefixMl?: string;
   weeklyEnabled: boolean;
   weeklyStartDay?: number;
   weeklyEndDay?: number;
@@ -93,12 +126,17 @@ interface BuilderDraftPayload {
     }
   >;
   skippedWeeks: string[];
+  weeklySlotPrefixMl?: string;
+  weeklySlotLabels?: Record<string, string>;
+  customSchedules?: Partial<Record<TarbiyahCadenceBucketKey, TarbiyahCadenceSchedule>>;
   termEnabled: boolean;
   portalMode: "immediate" | "scheduled" | "hidden";
   visibleFrom: string;
   visibleUntil: string;
   resultMode: "manual" | "scheduled" | "auto_after_deadline";
   resultScheduledAt: string;
+  allowParentEditBeforeDeadline?: boolean;
+  allowUsthadParentUnlock?: boolean;
   updatedAt: string;
 }
 
@@ -239,6 +277,11 @@ export default function TermWizardModal({
     if (initialCloneSource) return `${initialCloneSource.title} (പകർപ്പ്)`;
     return initialDraft?.title || "";
   });
+  const [uiStyle, setUiStyle] = useState<TarbiyahUiStyle>(() => {
+    if (seedSource?.uiStyle === "gamified") return "gamified";
+    if (initialDraft?.uiStyle === "gamified") return "gamified";
+    return "classic";
+  });
   const [allClassesMode, setAllClassesMode] = useState<boolean>(() => {
     if (seedSource) {
       return !seedSource.applicableClasses || seedSource.applicableClasses === "ALL";
@@ -288,6 +331,9 @@ export default function TermWizardModal({
   const [skippedDates, setSkippedDates] = useState<string[]>(
     seedDaily?.skippedDates || initialDraft?.skippedDates || []
   );
+  const [dailySlotPrefixMl, setDailySlotPrefixMl] = useState<string>(
+    seedDaily?.slotPrefixMl || initialDraft?.dailySlotPrefixMl || ""
+  );
   const [dayMonthFilter, setDayMonthFilter] = useState<string>("ALL");
 
   // Inline Question Creator state
@@ -295,11 +341,15 @@ export default function TermWizardModal({
   const [qTitleMl, setQTitleMl] = useState("");
   const [qDescMl, setQDescMl] = useState("");
   const [qTarget, setQTarget] = useState<TarbiyahQuestionTarget>("parent");
-  const [qCadence, setQCadence] = useState<TarbiyahQuestionCadence>("daily");
+  const [qCadenceBucket, setQCadenceBucket] = useState<TarbiyahCadenceBucketKey>("daily");
   const [qAnswerType, setQAnswerType] = useState<TarbiyahAnswerType>("stars");
   const [qMaxPoints, setQMaxPoints] = useState(5);
   const [qStarCount, setQStarCount] = useState(5);
   const [qOptions, setQOptions] = useState<TarbiyahMcqOption[]>([]);
+  const [qNamazConfig, setQNamazConfig] = useState<TarbiyahNamazConfig>(() =>
+    createDefaultNamazConfig("five_waqt_rawatib")
+  );
+  const [showNamazGuideModal, setShowNamazGuideModal] = useState(false);
   const [qBonusEnabled, setQBonusEnabled] = useState(false);
   const [qBonusLabelMl, setQBonusLabelMl] = useState("");
   const [qBonusPoints, setQBonusPoints] = useState(2);
@@ -308,6 +358,8 @@ export default function TermWizardModal({
   const [qParentEndTime, setQParentEndTime] = useState<string>(parentDailyEndTime);
   const [qTeacherStartTime, setQTeacherStartTime] = useState<string>(teacherDailyStartTime);
   const [qTeacherEndTime, setQTeacherEndTime] = useState<string>(teacherDailyEndTime);
+  const [showCustomQuestionTime, setShowCustomQuestionTime] = useState<boolean>(false);
+  const [questionTimeError, setQuestionTimeError] = useState<string | null>(null);
 
   // Weekly Category Schedule (Role-Gated Defaults + Per-Week Card Overrides)
   const seedWeekly = seedSource?.cadenceSchedules?.weekly;
@@ -352,6 +404,26 @@ export default function TermWizardModal({
   const [skippedWeeks, setSkippedWeeks] = useState<string[]>(
     seedWeekly?.skippedWeeks || initialDraft?.skippedWeeks || []
   );
+  const [weeklySlotPrefixMl, setWeeklySlotPrefixMl] = useState<string>(
+    seedWeekly?.slotPrefixMl || initialDraft?.weeklySlotPrefixMl || ""
+  );
+  const [weeklySlotLabels, setWeeklySlotLabels] = useState<Record<string, string>>(
+    seedWeekly?.slotLabels || initialDraft?.weeklySlotLabels || {}
+  );
+  const [customSchedules, setCustomSchedules] = useState<
+    Partial<Record<TarbiyahCadenceBucketKey, TarbiyahCadenceSchedule>>
+  >(() => {
+    if (seedSource?.cadenceSchedules) {
+      const out: Partial<Record<TarbiyahCadenceBucketKey, TarbiyahCadenceSchedule>> = {};
+      ALL_TARBIYAH_CADENCE_BUCKETS.forEach((b) => {
+        if (isCustomIntervalBucket(b) && seedSource.cadenceSchedules?.[b]) {
+          out[b] = { ...seedSource.cadenceSchedules[b] };
+        }
+      });
+      return out;
+    }
+    return initialDraft?.customSchedules || {};
+  });
 
   // Term Toggle
   const [termEnabled, setTermEnabled] = useState<boolean>(
@@ -374,11 +446,20 @@ export default function TermWizardModal({
   const [resultScheduledAt, setResultScheduledAt] = useState<string>(
     seedSource?.resultPublishConfig?.scheduledAt || initialDraft?.resultScheduledAt || ""
   );
+  const [allowParentEditBeforeDeadline, setAllowParentEditBeforeDeadline] = useState<boolean>(
+    Boolean(seedSource?.allowParentEditBeforeDeadline ?? initialDraft?.allowParentEditBeforeDeadline ?? false)
+  );
+  const [allowUsthadParentUnlock, setAllowUsthadParentUnlock] = useState<boolean>(
+    Boolean(seedSource?.allowUsthadParentUnlock ?? initialDraft?.allowUsthadParentUnlock ?? false)
+  );
 
   const [autoSavedLabel, setAutoSavedLabel] = useState<string>(
     initialDraft ? "മുൻപ് നിർത്തിയ ഡ്രാഫ്റ്റ് പുനഃസ്ഥാപിച്ചു" : ""
   );
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
+  const [validationErrors, setValidationErrors] = useState<TarbiyahValidationError[]>([]);
+  const [focusedFieldId, setFocusedFieldId] = useState<string | null>(null);
+  const [savingWizard, setSavingWizard] = useState<boolean>(false);
   const [confirmPublishCycle, setConfirmPublishCycle] = useState<TarbiyahCycle | null>(null);
 
   const classes1To12 = useMemo(
@@ -403,18 +484,21 @@ export default function TermWizardModal({
     let hasDailyTeacher = false;
     let hasWeeklyParent = false;
     let hasWeeklyTeacher = false;
+    let hasCustom = false;
     let hasTerm = false;
 
     activeQuestions.forEach((q) => {
-      const cad = getQuestionCadence(q);
-      if (cad === "daily") {
+      const bucket = getQuestionCadenceBucket(q);
+      if (bucket === "daily") {
         if (q.target === "parent" || q.target === "both") hasDailyParent = true;
         if (q.target === "teacher" || q.target === "both") hasDailyTeacher = true;
-      } else if (cad === "weekly") {
+      } else if (bucket === "weekly") {
         if (q.target === "parent" || q.target === "both") hasWeeklyParent = true;
         if (q.target === "teacher" || q.target === "both") hasWeeklyTeacher = true;
-      } else {
+      } else if (bucket === "term") {
         hasTerm = true;
+      } else {
+        hasCustom = true;
       }
     });
 
@@ -425,6 +509,7 @@ export default function TermWizardModal({
       hasWeeklyParent,
       hasWeeklyTeacher,
       hasWeekly: hasWeeklyParent || hasWeeklyTeacher,
+      hasCustom,
       hasTerm,
     };
   }, [activeQuestions]);
@@ -483,6 +568,7 @@ export default function TermWizardModal({
         dailyEnabled: cadenceRoleFlags.hasAnyDaily ? dailyEnabled : false,
         weeklyEnabled: cadenceRoleFlags.hasWeekly ? weeklyEnabled : false,
         termEnabled,
+        cadenceSchedules: customSchedules,
       }),
     [
       startDate,
@@ -495,18 +581,48 @@ export default function TermWizardModal({
       dailyEnabled,
       weeklyEnabled,
       termEnabled,
+      customSchedules,
     ]
   );
 
   const draftPreviewCycle = useMemo<Partial<TarbiyahCycle>>(
     () => ({
+      title,
+      uiStyle,
+      startDate,
+      endDate,
+      questions,
+      portalVisibility: {
+        mode: portalMode,
+        ...(portalMode === "scheduled" && visibleFrom ? { visibleFrom } : {}),
+        ...(portalMode === "scheduled" && visibleUntil ? { visibleUntil } : {}),
+      },
       cadenceSchedules: {
+        ...customSchedules,
         daily: {
           enabled: dailyEnabled,
-          ...(parentDailyStartTime ? { parentDailyStartTime } : {}),
-          ...(parentDailyEndTime ? { parentDailyEndTime } : {}),
-          ...(teacherDailyStartTime ? { teacherDailyStartTime } : {}),
-          ...(teacherDailyEndTime ? { teacherDailyEndTime } : {}),
+          ...(cadenceRoleFlags.hasDailyParent && parentDailyStartTime
+            ? { parentDailyStartTime }
+            : cadenceRoleFlags.hasDailyParent
+              ? { parentDailyStartTime: "" }
+              : {}),
+          ...(cadenceRoleFlags.hasDailyParent && parentDailyEndTime
+            ? { parentDailyEndTime }
+            : cadenceRoleFlags.hasDailyParent
+              ? { parentDailyEndTime: "" }
+              : {}),
+          ...(cadenceRoleFlags.hasDailyTeacher && teacherDailyStartTime
+            ? { teacherDailyStartTime }
+            : cadenceRoleFlags.hasDailyTeacher
+              ? { teacherDailyStartTime: "" }
+              : {}),
+          ...(cadenceRoleFlags.hasDailyTeacher && teacherDailyEndTime
+            ? { teacherDailyEndTime }
+            : cadenceRoleFlags.hasDailyTeacher
+              ? { teacherDailyEndTime: "" }
+              : {}),
+          ...(dailySlotPrefixMl ? { slotPrefixMl: dailySlotPrefixMl } : {}),
+          ...(skippedDates.length > 0 ? { skippedDates } : {}),
         },
         weekly: {
           enabled: weeklyEnabled,
@@ -515,20 +631,58 @@ export default function TermWizardModal({
           parentWeeklyWindow: sanitizeWeeklyRoleWin(parentWeeklyWindow),
           teacherWeeklyWindow: sanitizeWeeklyRoleWin(teacherWeeklyWindow),
           weekOverrides,
+          ...(weeklySlotPrefixMl ? { slotPrefixMl: weeklySlotPrefixMl } : {}),
+          ...(Object.keys(weeklySlotLabels).length > 0 ? { slotLabels: weeklySlotLabels } : {}),
+          ...(skippedWeeks.length > 0 ? { skippedWeeks } : {}),
         },
+      },
+      resultPublishConfig: {
+        mode: resultMode,
+        ...(resultMode === "scheduled" && resultScheduledAt ? { scheduledAt: resultScheduledAt } : {}),
       },
     }),
     [
+      title,
+      uiStyle,
+      startDate,
+      endDate,
+      questions,
+      portalMode,
+      visibleFrom,
+      visibleUntil,
       dailyEnabled,
+      cadenceRoleFlags.hasDailyParent,
+      cadenceRoleFlags.hasDailyTeacher,
       parentDailyStartTime,
       parentDailyEndTime,
       teacherDailyStartTime,
       teacherDailyEndTime,
+      dailySlotPrefixMl,
+      skippedDates,
       weeklyEnabled,
       parentWeeklyWindow,
       teacherWeeklyWindow,
       weekOverrides,
+      weeklySlotPrefixMl,
+      weeklySlotLabels,
+      skippedWeeks,
+      customSchedules,
+      resultMode,
+      resultScheduledAt,
     ]
+  );
+
+  const liveValidation = useMemo(
+    () => validateTarbiyahCycleDeadlines(draftPreviewCycle, { requireQuestions: false }),
+    [draftPreviewCycle]
+  );
+
+  const editDiffs = useMemo(
+    () =>
+      initialEditDraft && confirmPublishCycle
+        ? computeTarbiyahCycleDiffs(initialEditDraft, confirmPublishCycle)
+        : [],
+    [initialEditDraft, confirmPublishCycle]
   );
 
   // Keep month filter valid when program dates change
@@ -544,6 +698,7 @@ export default function TermWizardModal({
     const payload: BuilderDraftPayload = {
       step,
       title,
+      uiStyle,
       allClassesMode,
       selectedClasses,
       questions,
@@ -555,6 +710,7 @@ export default function TermWizardModal({
       teacherDailyStartTime,
       teacherDailyEndTime,
       skippedDates,
+      dailySlotPrefixMl,
       weeklyEnabled,
       weeklyStartDay: parentWeeklyWindow.startDay ?? teacherWeeklyWindow.startDay ?? 4,
       weeklyEndDay: parentWeeklyWindow.endDay ?? teacherWeeklyWindow.endDay ?? 5,
@@ -562,12 +718,17 @@ export default function TermWizardModal({
       teacherWeeklyWindow,
       weekOverrides,
       skippedWeeks,
+      weeklySlotPrefixMl,
+      weeklySlotLabels,
+      customSchedules,
       termEnabled,
       portalMode,
       visibleFrom,
       visibleUntil,
       resultMode,
       resultScheduledAt,
+      allowParentEditBeforeDeadline,
+      allowUsthadParentUnlock,
       updatedAt: new Date().toISOString(),
     };
     try {
@@ -580,6 +741,7 @@ export default function TermWizardModal({
     draftStorageKey,
     step,
     title,
+    uiStyle,
     allClassesMode,
     selectedClasses,
     questions,
@@ -591,17 +753,23 @@ export default function TermWizardModal({
     teacherDailyStartTime,
     teacherDailyEndTime,
     skippedDates,
+    dailySlotPrefixMl,
     weeklyEnabled,
     parentWeeklyWindow,
     teacherWeeklyWindow,
     weekOverrides,
     skippedWeeks,
+    weeklySlotPrefixMl,
+    weeklySlotLabels,
+    customSchedules,
     termEnabled,
     portalMode,
     visibleFrom,
     visibleUntil,
     resultMode,
     resultScheduledAt,
+    allowParentEditBeforeDeadline,
+    allowUsthadParentUnlock,
   ]);
 
   if (!isOpen) return null;
@@ -616,10 +784,59 @@ export default function TermWizardModal({
     scrollBodyRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const focusCls = (id: string) =>
+    focusedFieldId === id ? "ring-2 ring-rose-500 border-rose-500" : "";
+
+  const jumpToError = (err: TarbiyahValidationError) => {
+    if (err.wizardStep !== step) {
+      setStep(err.wizardStep);
+    }
+    setFocusedFieldId(err.targetId);
+    setTimeout(() => {
+      const el = document.getElementById(err.targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 90);
+    setTimeout(() => {
+      setFocusedFieldId((cur) => (cur === err.targetId ? null : cur));
+    }, 2600);
+  };
+
+  const renderInlineFieldErrors = (fields: string[], targetId?: string) => {
+    const matched = liveValidation.errors.filter(
+      (err) => fields.includes(err.field) && (!targetId || err.targetId === targetId)
+    );
+    if (matched.length === 0) return null;
+    return (
+      <div className="space-y-1.5 pt-1">
+        {matched.map((err, i) => (
+          <div
+            key={`${err.targetId}_${i}`}
+            className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 text-xs space-y-1"
+          >
+            <div className="flex items-start gap-1.5 font-bold text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <span>കാരണം: {err.messageMl}</span>
+            </div>
+            <div className="flex items-start gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 pl-5">
+              <Wrench className="w-3 h-3 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                <strong className="text-emerald-700 dark:text-emerald-400">പരിഹാരം: </strong>
+                {err.resolutionMl}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   const handleResetFresh = () => {
     clearLocalDraft();
     setStep(1);
     setTitle("");
+    setUiStyle("classic");
     setAllClassesMode(true);
     setSelectedClasses([]);
     setQuestions([]);
@@ -633,35 +850,52 @@ export default function TermWizardModal({
     setQParentEndTime("");
     setQTeacherStartTime("");
     setQTeacherEndTime("");
+    setShowCustomQuestionTime(false);
+    setQuestionTimeError(null);
     setSkippedDates([]);
+    setDailySlotPrefixMl("");
     setParentWeeklyWindow({ startDay: 4, endDay: 5, startTime: "", endTime: "" });
     setTeacherWeeklyWindow({ startDay: 4, endDay: 5, startTime: "", endTime: "" });
     setWeekOverrides({});
     setSkippedWeeks([]);
+    setWeeklySlotPrefixMl("");
+    setWeeklySlotLabels({});
+    setCustomSchedules({});
+    setPortalMode("immediate");
+    setVisibleFrom("");
+    setVisibleUntil("");
+    setResultMode("manual");
+    setResultScheduledAt("");
+    setAllowParentEditBeforeDeadline(false);
+    setAllowUsthadParentUnlock(false);
     setDayMonthFilter("ALL");
     setValidationMsg(null);
+    setValidationErrors([]);
+    setFocusedFieldId(null);
     setAutoSavedLabel("പുതിയ ഫോം തുടങ്ങി");
   };
 
   const validateStep1 = (): boolean => {
-    if (!title.trim()) {
-      setValidationMsg("പ്രോഗ്രാമിന്റെ പേര് നൽകുക.");
-      return false;
-    }
-    if (programDays.length === 0) {
-      setValidationMsg("അവസാന തീയതി ആരംഭ തീയതിക്ക് ശേഷമായിരിക്കണം.");
+    const step1Errs = liveValidation.errors.filter((e) => e.wizardStep === 1);
+    if (step1Errs.length > 0) {
+      setValidationErrors(step1Errs);
+      setValidationMsg(null);
+      jumpToError(step1Errs[0]);
       return false;
     }
     if (!allClassesMode && selectedClasses.length === 0) {
+      setValidationErrors([]);
       setValidationMsg("കുറഞ്ഞത് ഒരു ക്ലാസ് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ 'എല്ലാ ക്ലാസുകളും' ഓൺ ആക്കുക.");
       return false;
     }
+    setValidationErrors([]);
     setValidationMsg(null);
     return true;
   };
 
   const validateStep2 = (): boolean => {
     if (activeQuestions.length === 0) {
+      setValidationErrors([]);
       setValidationMsg(
         qTitleMl.trim()
           ? "മുകളിലെ ചോദ്യം '+ ചോദ്യം ലിസ്റ്റിലേക്ക് ചേർക്കുക' അമർത്തി ലിസ്റ്റിൽ ചേർക്കുക."
@@ -669,6 +903,14 @@ export default function TermWizardModal({
       );
       return false;
     }
+    const step2Errs = liveValidation.errors.filter((e) => e.wizardStep === 2);
+    if (step2Errs.length > 0) {
+      setValidationErrors(step2Errs);
+      setValidationMsg(null);
+      jumpToError(step2Errs[0]);
+      return false;
+    }
+    setValidationErrors([]);
     setValidationMsg(null);
     return true;
   };
@@ -677,6 +919,7 @@ export default function TermWizardModal({
     if (targetStep === step) return;
     if (targetStep < step) {
       setValidationMsg(null);
+      setValidationErrors([]);
       setStep(targetStep);
       scrollBodyToTop();
       return;
@@ -684,6 +927,7 @@ export default function TermWizardModal({
     if (step === 1 && !validateStep1()) return;
     if (targetStep === 3 && !validateStep2()) return;
     setValidationMsg(null);
+    setValidationErrors([]);
     setStep(targetStep);
     scrollBodyToTop();
   };
@@ -704,11 +948,12 @@ export default function TermWizardModal({
     setQTitleMl("");
     setQDescMl("");
     setQTarget("parent");
-    setQCadence("daily");
+    setQCadenceBucket("daily");
     setQAnswerType("stars");
     setQMaxPoints(5);
     setQStarCount(5);
     setQOptions([]);
+    setQNamazConfig(createDefaultNamazConfig("five_waqt_rawatib"));
     setQBonusEnabled(false);
     setQBonusLabelMl("");
     setQBonusPoints(2);
@@ -717,14 +962,17 @@ export default function TermWizardModal({
     setQParentEndTime(overrideDefaults?.pEnd ?? parentDailyEndTime);
     setQTeacherStartTime(overrideDefaults?.tStart ?? teacherDailyStartTime);
     setQTeacherEndTime(overrideDefaults?.tEnd ?? teacherDailyEndTime);
+    setShowCustomQuestionTime(false);
+    setQuestionTimeError(null);
   };
 
   const handleQTypeChange = (nextType: TarbiyahAnswerType) => {
     setQAnswerType(nextType);
     const defs = createQuestionDefaultsForType(nextType);
     if (defs.cadence) {
-      setQCadence(defs.cadence);
-      if (defs.cadence === "daily") {
+      const nextB = getQuestionCadenceBucket({ cadence: defs.cadence, intervalDays: defs.intervalDays });
+      setQCadenceBucket(nextB);
+      if (nextB === "daily") {
         if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
         if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
         if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
@@ -734,6 +982,10 @@ export default function TermWizardModal({
     if (defs.maxPoints !== undefined) setQMaxPoints(defs.maxPoints);
     if (defs.starCount !== undefined) setQStarCount(defs.starCount);
     setQOptions(defs.options ? defs.options.map((o) => ({ ...o })) : []);
+    if (nextType === "namaz_options") {
+      setQNamazConfig(normalizeNamazConfigForForm(defs.namazConfig, "five_waqt_rawatib"));
+      setQBonusEnabled(false);
+    }
   };
 
   const handleAddOrUpdateQuestion = () => {
@@ -741,65 +993,117 @@ export default function TermWizardModal({
       setValidationMsg("ചോദ്യത്തിന്റെ പേര് നൽകുക.");
       return;
     }
-    setValidationMsg(null);
-    const computedMax =
-      qAnswerType === "stars"
-        ? Math.max(1, Number(qMaxPoints) || 5)
-        : qOptions.length > 0 &&
-            (qAnswerType === "namaz_options" ||
-              qAnswerType === "mcq_points" ||
-              qAnswerType === "grade_pills" ||
-              qAnswerType === "yes_no")
-          ? Math.max(...qOptions.map((o) => Number(o.points) || 0), 1)
-          : Math.max(1, Number(qMaxPoints) || 5);
-
-    let nextDefPStart = parentDailyStartTime;
-    let nextDefPEnd = parentDailyEndTime;
-    let nextDefTStart = teacherDailyStartTime;
-    let nextDefTEnd = teacherDailyEndTime;
 
     const dailyTimeBySide: TarbiyahQuestion["dailyTimeBySide"] = {};
-    if (qCadence === "daily") {
-      if ((qTarget === "parent" || qTarget === "both") && qParentStartTime && qParentEndTime) {
-        if (!nextDefPStart || !nextDefPEnd) {
-          nextDefPStart = qParentStartTime;
-          nextDefPEnd = qParentEndTime;
-          setParentDailyStartTime(qParentStartTime);
-          setParentDailyEndTime(qParentEndTime);
-        } else if (qParentStartTime !== nextDefPStart || qParentEndTime !== nextDefPEnd) {
-          dailyTimeBySide.parent = { startTime: qParentStartTime, endTime: qParentEndTime };
+    if (qCadenceBucket === "daily" && showCustomQuestionTime) {
+      if (qTarget === "parent" || qTarget === "both") {
+        const ps = qParentStartTime.trim();
+        const pe = qParentEndTime.trim();
+        if ((ps && !pe) || (!ps && pe)) {
+          setQuestionTimeError("രക്ഷിതാവിന്റെ പ്രത്യേക സമയത്തിൽ തുടക്കവും അവസാനവും രണ്ടും നൽകുക.");
+          return;
+        }
+        if (ps && pe && ps === pe) {
+          setQuestionTimeError("രക്ഷിതാവിന്റെ ആരംഭ സമയവും അവസാന സമയവും ഒന്നാകാൻ പാടില്ല.");
+          return;
+        }
+        if (ps && pe) {
+          dailyTimeBySide.parent = { startTime: ps, endTime: pe };
         }
       }
-      if ((qTarget === "teacher" || qTarget === "both") && qTeacherStartTime && qTeacherEndTime) {
-        if (!nextDefTStart || !nextDefTEnd) {
-          nextDefTStart = qTeacherStartTime;
-          nextDefTEnd = qTeacherEndTime;
-          setTeacherDailyStartTime(qTeacherStartTime);
-          setTeacherDailyEndTime(qTeacherEndTime);
-        } else if (qTeacherStartTime !== nextDefTStart || qTeacherEndTime !== nextDefTEnd) {
-          dailyTimeBySide.teacher = { startTime: qTeacherStartTime, endTime: qTeacherEndTime };
+      if (qTarget === "teacher" || qTarget === "both") {
+        const ts = qTeacherStartTime.trim();
+        const te = qTeacherEndTime.trim();
+        if ((ts && !te) || (!ts && te)) {
+          setQuestionTimeError("ഉസ്താദിന്റെ പ്രത്യേക സമയത്തിൽ തുടക്കവും അവസാനവും രണ്ടും നൽകുക.");
+          return;
+        }
+        if (ts && te && ts === te) {
+          setQuestionTimeError("ഉസ്താദിന്റെ ആരംഭ സമയവും അവസാന സമയവും ഒന്നാകാൻ പാടില്ല.");
+          return;
+        }
+        if (ts && te) {
+          dailyTimeBySide.teacher = { startTime: ts, endTime: te };
         }
       }
     }
 
+    setQuestionTimeError(null);
+    setValidationMsg(null);
+    setValidationErrors([]);
+
+    const sanitizedNamazConfig: TarbiyahNamazConfig | undefined =
+      qAnswerType === "namaz_options"
+        ? {
+            ...qNamazConfig,
+            extraWaqtItems:
+              qNamazConfig.mode === "five_waqt_rawatib"
+                ? (qNamazConfig.extraWaqtItems || [])
+                    .map((it) => ({
+                      ...it,
+                      labelMl: String(it.labelMl || "").trim(),
+                      points: Math.max(0.5, Number(it.points) || 1),
+                      waqts: Array.isArray(it.waqts) ? it.waqts : [],
+                    }))
+                    .filter((it) => it.labelMl.length > 0 && it.waqts.length > 0)
+                : [],
+          }
+        : undefined;
+
+    const effectiveQOptions: TarbiyahMcqOption[] =
+      qAnswerType === "namaz_options" && sanitizedNamazConfig?.mode === "simple"
+        ? [
+            {
+              label: "yes",
+              labelMl: "നിസ്കരിച്ചു",
+              points: Math.max(0, Number(sanitizedNamazConfig.simplePoints?.yes ?? 10)),
+            },
+            {
+              label: "no",
+              labelMl: "ഇല്ല",
+              points: Math.max(0, Number(sanitizedNamazConfig.simplePoints?.no ?? 0)),
+            },
+          ]
+        : qOptions;
+
+    const computedMax =
+      qAnswerType === "namaz_options"
+        ? computeTarbiyahQuestionMaxPoints({
+            answerType: "namaz_options",
+            namazConfig: sanitizedNamazConfig,
+            options: effectiveQOptions,
+            maxPoints: qMaxPoints,
+          })
+        : qAnswerType === "stars"
+          ? Math.max(1, Number(qMaxPoints) || 5)
+          : effectiveQOptions.length > 0 &&
+              (qAnswerType === "mcq_points" ||
+                qAnswerType === "grade_pills" ||
+                qAnswerType === "yes_no")
+            ? Math.max(...effectiveQOptions.map((o) => Number(o.points) || 0), 1)
+            : Math.max(1, Number(qMaxPoints) || 5);
+
     const hasDailySideOverride = Boolean(dailyTimeBySide.parent || dailyTimeBySide.teacher);
     const prevQ = editingQId ? questions.find((x) => x.id === editingQId) : undefined;
 
+    const cadFields = bucketToQuestionCadenceFields(qCadenceBucket);
     const nextQ: TarbiyahQuestion = {
       id: editingQId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       title: qTitleMl.trim(),
       titleMl: qTitleMl.trim(),
       ...(qDescMl.trim() ? { descriptionMl: qDescMl.trim() } : {}),
       target: qTarget,
-      cadence: qCadence,
+      cadence: cadFields.cadence,
+      ...(cadFields.intervalDays ? { intervalDays: cadFields.intervalDays } : {}),
       ...(prevQ?.category ? { category: prevQ.category } : {}),
       ...(hasDailySideOverride ? { dailyTimeBySide } : {}),
       answerType: qAnswerType,
       maxPoints: computedMax,
       pinned: qPinned,
       ...(qAnswerType === "stars" ? { starCount: qStarCount } : {}),
-      ...(qOptions.length > 0 ? { options: qOptions } : {}),
-      ...(qBonusEnabled && qBonusPoints > 0
+      ...(effectiveQOptions.length > 0 ? { options: effectiveQOptions } : {}),
+      ...(qAnswerType === "namaz_options" && sanitizedNamazConfig ? { namazConfig: sanitizedNamazConfig } : {}),
+      ...(qAnswerType !== "namaz_options" && qBonusEnabled && qBonusPoints > 0
         ? {
             bonusConfig: {
               enabled: true,
@@ -818,18 +1122,18 @@ export default function TermWizardModal({
         : [...prev, nextQ];
       return updated.map((q, i) => ({ ...q, order: i + 1 }));
     });
-    resetQuestionCreator({
-      pStart: nextDefPStart,
-      pEnd: nextDefPEnd,
-      tStart: nextDefTStart,
-      tEnd: nextDefTEnd,
-    });
+    resetQuestionCreator();
   };
 
   const editQuestion = (q: TarbiyahQuestion) => {
-    const cad = getQuestionCadence(q);
-    const pw = resolveQuestionDailyWindow(draftPreviewCycle, q, "parent");
-    const tw = resolveQuestionDailyWindow(draftPreviewCycle, q, "teacher");
+    const bucket = getQuestionCadenceBucket(q);
+    const hasOverride = Boolean(q.dailyTimeBySide?.parent || q.dailyTimeBySide?.teacher);
+    const pw = hasOverride
+      ? q.dailyTimeBySide?.parent
+      : resolveQuestionDailyWindow(draftPreviewCycle, q, "parent");
+    const tw = hasOverride
+      ? q.dailyTimeBySide?.teacher
+      : resolveQuestionDailyWindow(draftPreviewCycle, q, "teacher");
     const effMax =
       q.answerType === "stars"
         ? Number(q.maxPoints) > 0
@@ -840,19 +1144,28 @@ export default function TermWizardModal({
     setQTitleMl(q.titleMl || "");
     setQDescMl(q.descriptionMl || "");
     setQTarget(q.target);
-    setQCadence(cad);
+    setQCadenceBucket(bucket);
     setQAnswerType(q.answerType);
     setQMaxPoints(effMax);
     setQStarCount(q.starCount || 5);
     setQOptions(q.options ? q.options.map((o) => ({ ...o })) : []);
-    setQBonusEnabled(Boolean(q.bonusConfig?.enabled));
+    setQNamazConfig(
+      normalizeNamazConfigForForm(
+        q.namazConfig,
+        q.answerType === "namaz_options" ? "five_waqt" : "five_waqt_rawatib",
+        q.options
+      )
+    );
+    setQBonusEnabled(q.answerType !== "namaz_options" && Boolean(q.bonusConfig?.enabled));
     setQBonusLabelMl(q.bonusConfig?.labelMl || "");
     setQBonusPoints(q.bonusConfig?.points || 2);
     setQPinned(Boolean(q.pinned));
-    setQParentStartTime(pw.startTime || "");
-    setQParentEndTime(pw.endTime || "");
-    setQTeacherStartTime(tw.startTime || "");
-    setQTeacherEndTime(tw.endTime || "");
+    setShowCustomQuestionTime(hasOverride);
+    setQuestionTimeError(null);
+    setQParentStartTime(pw?.startTime || parentDailyStartTime || "");
+    setQParentEndTime(pw?.endTime || parentDailyEndTime || "");
+    setQTeacherStartTime(tw?.startTime || teacherDailyStartTime || "");
+    setQTeacherEndTime(tw?.endTime || teacherDailyEndTime || "");
   };
 
   const moveQuestion = (idx: number, dir: -1 | 1) => {
@@ -879,31 +1192,20 @@ export default function TermWizardModal({
 
   const buildCycleObject = (asDraft: boolean): TarbiyahCycle | null => {
     const cleanTitle = title.trim();
-    if (!asDraft && !cleanTitle) {
-      setValidationMsg("പ്രോഗ്രാമിന്റെ പേര് നൽകുക.");
-      return null;
-    }
-    if (!asDraft && programDays.length === 0) {
-      setValidationMsg("അവസാന തീയതി ആരംഭ തീയതിക്ക് ശേഷമായിരിക്കണം.");
-      return null;
-    }
-    if (!asDraft && activeQuestions.length === 0) {
-      setValidationMsg("ചുരുങ്ങിയത് ഒരു ചോദ്യമെങ്കിലും നിർമ്മിക്കുക.");
-      return null;
-    }
-    setValidationMsg(null);
-
     const applicable: string[] | "ALL" =
       allClassesMode || selectedClasses.length === 0 ? "ALL" : selectedClasses;
 
     const finalQuestions =
       questions.length > 0 ? questions : asDraft ? [] : cloneTarbiyahQuestions(DEFAULT_TARBIYAH_QUESTIONS);
 
+    const startTs = parseDeadlineTimestampMs(startDate);
+    const isFutureStart = startTs !== null && Date.now() < startTs;
+
     const created = createBlankTarbiyahCycle({
       madrasaId,
       madrasaName,
       academicYear,
-      title: cleanTitle || "ഡ്രാഫ്റ്റ് തർബിയ്യത്ത്",
+      title: cleanTitle || (asDraft ? "ഡ്രാഫ്റ്റ് തർബിയ്യത്ത്" : ""),
       frequency: "term_based",
       startDate,
       endDate,
@@ -919,11 +1221,12 @@ export default function TermWizardModal({
       parentSecurityEnabled: (initialEditDraft?.parentPinSource || defaultPinSource) !== "open_access",
       questions: [],
       sortOrder: existingCycles.length + 1,
+      uiStyle,
       status: asDraft
         ? "draft"
         : initialEditDraft?.isArchived
           ? "archived"
-          : portalMode === "scheduled" && visibleFrom
+          : isFutureStart || (portalMode === "scheduled" && visibleFrom)
             ? "scheduled"
             : "active",
     });
@@ -962,6 +1265,9 @@ export default function TermWizardModal({
       created.unlockedParentStudentIds = initialEditDraft.unlockedParentStudentIds || {};
     }
 
+    created.allowParentEditBeforeDeadline = Boolean(allowParentEditBeforeDeadline);
+    created.allowUsthadParentUnlock = Boolean(allowUsthadParentUnlock);
+
     created.questions = cloneTarbiyahQuestions(finalQuestions);
 
     const hasParentDef =
@@ -978,15 +1284,21 @@ export default function TermWizardModal({
     const cleanTeacherWeekly = sanitizeWeeklyRoleWin(teacherWeeklyWindow);
 
     created.cadenceSchedules = {
+      ...customSchedules,
       daily: {
         enabled: cadenceRoleFlags.hasAnyDaily ? dailyEnabled : true,
-        ...(hasParentDef ? { parentDailyStartTime, parentDailyEndTime } : {}),
-        ...(hasTeacherDef ? { teacherDailyStartTime, teacherDailyEndTime } : {}),
+        ...(cadenceRoleFlags.hasDailyParent
+          ? { parentDailyStartTime, parentDailyEndTime }
+          : {}),
+        ...(cadenceRoleFlags.hasDailyTeacher
+          ? { teacherDailyStartTime, teacherDailyEndTime }
+          : {}),
         ...(hasParentDef
           ? { dailyStartTime: parentDailyStartTime, dailyEndTime: parentDailyEndTime }
           : hasTeacherDef
             ? { dailyStartTime: teacherDailyStartTime, dailyEndTime: teacherDailyEndTime }
             : {}),
+        ...(dailySlotPrefixMl.trim() ? { slotPrefixMl: dailySlotPrefixMl.trim() } : {}),
         ...(cadenceRoleFlags.hasAnyDaily && skippedDates.length > 0 ? { skippedDates } : {}),
       },
       weekly: {
@@ -1008,6 +1320,8 @@ export default function TermWizardModal({
         ...(cadenceRoleFlags.hasWeekly && cleanedWeekOverrides
           ? { weekOverrides: cleanedWeekOverrides }
           : {}),
+        ...(weeklySlotPrefixMl.trim() ? { slotPrefixMl: weeklySlotPrefixMl.trim() } : {}),
+        ...(Object.keys(weeklySlotLabels).length > 0 ? { slotLabels: weeklySlotLabels } : {}),
         ...(cadenceRoleFlags.hasWeekly && skippedWeeks.length > 0 ? { skippedWeeks } : {}),
       },
       term: {
@@ -1016,13 +1330,12 @@ export default function TermWizardModal({
         endDate,
       },
     };
-    if (hasParentDef) {
-      created.dailyTimeWindow = {
-        enabled: true,
-        startTime: parentDailyStartTime,
-        endTime: parentDailyEndTime,
-      };
-    }
+    created.dailyTimeWindow = {
+      enabled: Boolean(hasParentDef),
+      startTime: hasParentDef ? parentDailyStartTime : "",
+      endTime: hasParentDef ? parentDailyEndTime : "",
+    };
+
     const basePublishCfg: NonNullable<TarbiyahCycle["resultPublishConfig"]> =
       initialEditDraft?.resultPublishConfig || created.resultPublishConfig || { mode: resultMode };
     const { scheduledAt: _prevScheduledAt, ...cleanBasePublishCfg } = basePublishCfg;
@@ -1032,15 +1345,38 @@ export default function TermWizardModal({
       ...(resultMode === "scheduled" && resultScheduledAt ? { scheduledAt: resultScheduledAt } : {}),
     };
 
+    if (!asDraft) {
+      const valRes = validateTarbiyahCycleDeadlines(created, { requireQuestions: true });
+      if (!valRes.isValid) {
+        setValidationErrors(valRes.errors);
+        setValidationMsg(null);
+        return null;
+      }
+      if (!allClassesMode && selectedClasses.length === 0) {
+        setValidationErrors([]);
+        setValidationMsg("കുറഞ്ഞത് ഒരു ക്ലാസ് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ 'എല്ലാ ക്ലാസുകളും' ഓൺ ആക്കുക.");
+        return null;
+      }
+    }
+
+    setValidationErrors([]);
+    setValidationMsg(null);
     return created;
   };
 
-  const handleSaveAsDraftCycle = () => {
+  const handleSaveAsDraftCycle = async () => {
     const obj = buildCycleObject(true);
-    if (!obj) return;
-    clearLocalDraft();
-    onCreateCycle(obj, { openWorkspace: false, replaceId: initialEditDraft?.id });
-    onClose();
+    if (!obj || savingWizard) return;
+    setSavingWizard(true);
+    try {
+      const ok = await onCreateCycle(obj, { openWorkspace: false, replaceId: initialEditDraft?.id });
+      if (ok !== false) {
+        clearLocalDraft();
+        onClose();
+      }
+    } finally {
+      setSavingWizard(false);
+    }
   };
 
   const handlePublishAndOpen = () => {
@@ -1049,12 +1385,24 @@ export default function TermWizardModal({
     setConfirmPublishCycle(obj);
   };
 
-  const handleConfirmPublish = () => {
-    if (!confirmPublishCycle) return;
-    clearLocalDraft();
-    onCreateCycle(confirmPublishCycle, { openWorkspace: true, replaceId: initialEditDraft?.id });
-    setConfirmPublishCycle(null);
-    onClose();
+  const handleConfirmPublish = async () => {
+    if (!confirmPublishCycle || savingWizard) return;
+    setSavingWizard(true);
+    try {
+      const ok = await onCreateCycle(confirmPublishCycle, {
+        openWorkspace: true,
+        replaceId: initialEditDraft?.id,
+      });
+      if (ok !== false) {
+        clearLocalDraft();
+        setConfirmPublishCycle(null);
+        onClose();
+      } else {
+        setConfirmPublishCycle(null);
+      }
+    } finally {
+      setSavingWizard(false);
+    }
   };
 
   const modalBg = themeDark
@@ -1158,7 +1506,10 @@ export default function TermWizardModal({
                 </span>
               </div>
 
-              <div className="space-y-1.5">
+              <div
+                id="tarbiyah-field-title"
+                className={`space-y-1.5 rounded-xl p-1 -m-1 transition ${focusCls("tarbiyah-field-title")}`}
+              >
                 <label className="block text-xs font-bold">തർബിയ്യത്ത് പ്രോഗ്രാമിന്റെ പേര് *</label>
                 <input
                   type="text"
@@ -1167,9 +1518,13 @@ export default function TermWizardModal({
                   placeholder="ഉദാ: 3 മാസ തർബിയ്യത്ത് പ്രോഗ്രാം / റമളാൻ തർബിയ്യത്ത്"
                   className={`w-full min-h-[44px] px-3.5 rounded-xl border text-sm font-bold outline-none ${inputCls}`}
                 />
+                {renderInlineFieldErrors(["title"], "tarbiyah-field-title")}
               </div>
 
-              <div className="space-y-2">
+              <div
+                id="tarbiyah-field-programDates"
+                className={`space-y-2 rounded-xl p-1 -m-1 transition ${focusCls("tarbiyah-field-programDates")}`}
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <DateTimeDeadlineInput
                     label="പ്രോഗ്രാം ആരംഭ തീയതി"
@@ -1191,6 +1546,7 @@ export default function TermWizardModal({
                     ? `തിരഞ്ഞെടുത്ത കാലാവധി: ${programDays.length} ദിവസം · ${programWeeks.length} ആഴ്ച`
                     : "അവസാന തീയതി ആരംഭ തീയതിക്ക് ശേഷമായിരിക്കണം."}
                 </div>
+                {renderInlineFieldErrors(["programDates"], "tarbiyah-field-programDates")}
               </div>
 
               <div className="space-y-2.5 pt-1">
@@ -1239,12 +1595,18 @@ export default function TermWizardModal({
                       : "കുറഞ്ഞത് ഒരു ക്ലാസ് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ 'എല്ലാ ക്ലാസുകളും' ഓൺ ആക്കുക."}
                 </p>
               </div>
+
+              <TarbiyahUiStyleSelector
+                value={uiStyle}
+                onChange={setUiStyle}
+                themeDark={themeDark}
+              />
             </div>
           )}
 
           {/* STEP 2: ചോദ്യങ്ങൾ നിർമ്മിക്കുക */}
           {step === 2 && (
-            <div className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${sectionBg}`}>
+            <div id="tarbiyah-field-questions" className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${sectionBg}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-sm sm:text-base font-black">
@@ -1321,13 +1683,13 @@ export default function TermWizardModal({
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">സമയ വിഭാഗം</label>
+                    <label className="block text-[11px] font-bold">ആവർത്തന ഇടവേള</label>
                     <select
-                      value={qCadence}
+                      value={qCadenceBucket}
                       onChange={(e) => {
-                        const nextCad = e.target.value as TarbiyahQuestionCadence;
-                        setQCadence(nextCad);
-                        if (nextCad === "daily") {
+                        const nextBucket = e.target.value as TarbiyahCadenceBucketKey;
+                        setQCadenceBucket(nextBucket);
+                        if (nextBucket === "daily") {
                           if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
                           if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
                           if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
@@ -1336,9 +1698,11 @@ export default function TermWizardModal({
                       }}
                       className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
                     >
-                      <option value="daily">പ്രതിദിനം</option>
-                      <option value="weekly">ആഴ്ചതോറും</option>
-                      <option value="term">ടേം അടിസ്ഥാനം</option>
+                      {ALL_TARBIYAH_CADENCE_BUCKETS.map((b) => (
+                        <option key={b} value={b}>
+                          {getCadenceLabelMl(b)}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="space-y-1">
@@ -1359,128 +1723,124 @@ export default function TermWizardModal({
                   </div>
                 </div>
 
-                {/* Role-specific Daily Time Inputs — strictly for selected target */}
-                {qCadence === "daily" && (
+                {/* Optional Daily Custom Time Override (Schedule is configured centrally in Step 3) */}
+                {qCadenceBucket === "daily" && (
                   <div className={`p-3 rounded-xl border space-y-2.5 ${sectionBg}`}>
-                    <div className={`grid grid-cols-1 ${qTarget === "both" ? "sm:grid-cols-2" : ""} gap-3`}>
-                      {(qTarget === "parent" || qTarget === "both") && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[11px] font-bold">രക്ഷിതാവിന്റെ സമയം</label>
-                            {!parentDailyStartTime || !parentDailyEndTime ? (
-                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                                ആദ്യ സമയം സ്വയം ഡിഫോൾട്ടാകും
-                              </span>
-                            ) : qParentStartTime &&
-                              qParentEndTime &&
-                              (qParentStartTime !== parentDailyStartTime || qParentEndTime !== parentDailyEndTime) ? (
-                              <div className="flex items-center gap-2 text-[10px] font-bold">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setParentDailyStartTime(qParentStartTime);
-                                    setParentDailyEndTime(qParentEndTime);
-                                  }}
-                                  className="text-emerald-600 dark:text-emerald-400 underline cursor-pointer"
-                                >
-                                  ഡിഫോൾട്ടാക്കുക
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setQParentStartTime(parentDailyStartTime);
-                                    setQParentEndTime(parentDailyEndTime);
-                                  }}
-                                  className="text-slate-500 underline cursor-pointer"
-                                >
-                                  ഡിഫോൾട്ട് ({format12HourTime(parentDailyStartTime)})
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 font-bold">ഡിഫോൾട്ട് സമയം</span>
-                            )}
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="time"
-                              value={qParentStartTime}
-                              onChange={(e) => setQParentStartTime(e.target.value)}
-                              aria-label="രക്ഷിതാവിന്റെ ആരംഭ സമയം"
-                              className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                            />
-                            <input
-                              type="time"
-                              value={qParentEndTime}
-                              onChange={(e) => setQParentEndTime(e.target.value)}
-                              aria-label="രക്ഷിതാവിന്റെ അവസാന സമയം"
-                              className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                            />
-                          </div>
-                        </div>
-                      )}
+                    <label className="flex items-start sm:items-center justify-between gap-2 cursor-pointer">
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <input
+                          type="checkbox"
+                          checked={showCustomQuestionTime}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setShowCustomQuestionTime(next);
+                            setQuestionTimeError(null);
+                            if (next) {
+                              if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
+                              if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
+                              if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
+                              if (!qTeacherEndTime && teacherDailyEndTime) setQTeacherEndTime(teacherDailyEndTime);
+                            }
+                          }}
+                          className="w-4 h-4 accent-emerald-600 shrink-0"
+                        />
+                        <span>ഈ ചോദ്യത്തിന് മാത്രം പ്രത്യേക സമയം നൽകണോ? (ഓപ്ഷണൽ)</span>
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                        {showCustomQuestionTime ? "പ്രത്യേക സമയം" : "ഡിഫോൾട്ട് സമയം"}
+                      </span>
+                    </label>
 
-                      {(qTarget === "teacher" || qTarget === "both") && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[11px] font-bold">ഉസ്താദിന്റെ സമയം</label>
-                            {!teacherDailyStartTime || !teacherDailyEndTime ? (
-                              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                                ആദ്യ സമയം സ്വയം ഡിഫോൾട്ടാകും
-                              </span>
-                            ) : qTeacherStartTime &&
-                              qTeacherEndTime &&
-                              (qTeacherStartTime !== teacherDailyStartTime || qTeacherEndTime !== teacherDailyEndTime) ? (
-                              <div className="flex items-center gap-2 text-[10px] font-bold">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setTeacherDailyStartTime(qTeacherStartTime);
-                                    setTeacherDailyEndTime(qTeacherEndTime);
-                                  }}
-                                  className="text-emerald-600 dark:text-emerald-400 underline cursor-pointer"
-                                >
-                                  ഡിഫോൾട്ടാക്കുക
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setQTeacherStartTime(teacherDailyStartTime);
-                                    setQTeacherEndTime(teacherDailyEndTime);
-                                  }}
-                                  className="text-slate-500 underline cursor-pointer"
-                                >
-                                  ഡിഫോൾട്ട് ({format12HourTime(teacherDailyStartTime)})
-                                </button>
+                    {!showCustomQuestionTime ? (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6">
+                        പ്രതിദിന ഡിഫോൾട്ട് സമയം ഘട്ടം 3-ൽ ('പൂർത്തിയാക്കൽ') ക്രമീകരിക്കാം. വ്യത്യസ്ത സമയം വേണമെങ്കിൽ മാത്രം മുകളിൽ ടിക്ക് ചെയ്യുക.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5 pt-1">
+                        <div className={`grid grid-cols-1 ${qTarget === "both" ? "sm:grid-cols-2" : ""} gap-3`}>
+                          {(qTarget === "parent" || qTarget === "both") && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-[11px] font-bold">രക്ഷിതാവിന്റെ സമയം</label>
+                                {parentDailyStartTime && parentDailyEndTime && (
+                                  <span className="text-[10px] text-slate-500 font-mono">
+                                    ഡിഫോൾട്ട്: {format12HourTime(parentDailyStartTime)}
+                                  </span>
+                                )}
                               </div>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 font-bold">ഡിഫോൾട്ട് സമയം</span>
-                            )}
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="time"
-                              value={qTeacherStartTime}
-                              onChange={(e) => setQTeacherStartTime(e.target.value)}
-                              aria-label="ഉസ്താദിന്റെ ആരംഭ സമയം"
-                              className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                            />
-                            <input
-                              type="time"
-                              value={qTeacherEndTime}
-                              onChange={(e) => setQTeacherEndTime(e.target.value)}
-                              aria-label="ഉസ്താദിന്റെ അവസാന സമയം"
-                              className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                            />
-                          </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="time"
+                                  value={qParentStartTime}
+                                  onChange={(e) => {
+                                    setQParentStartTime(e.target.value);
+                                    setQuestionTimeError(null);
+                                  }}
+                                  aria-label="രക്ഷിതാവിന്റെ ആരംഭ സമയം"
+                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                                />
+                                <input
+                                  type="time"
+                                  value={qParentEndTime}
+                                  onChange={(e) => {
+                                    setQParentEndTime(e.target.value);
+                                    setQuestionTimeError(null);
+                                  }}
+                                  aria-label="രക്ഷിതാവിന്റെ അവസാന സമയം"
+                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {(qTarget === "teacher" || qTarget === "both") && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-[11px] font-bold">ഉസ്താദിന്റെ സമയം</label>
+                                {teacherDailyStartTime && teacherDailyEndTime && (
+                                  <span className="text-[10px] text-slate-500 font-mono">
+                                    ഡിഫോൾട്ട്: {format12HourTime(teacherDailyStartTime)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="time"
+                                  value={qTeacherStartTime}
+                                  onChange={(e) => {
+                                    setQTeacherStartTime(e.target.value);
+                                    setQuestionTimeError(null);
+                                  }}
+                                  aria-label="ഉസ്താദിന്റെ ആരംഭ സമയം"
+                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                                />
+                                <input
+                                  type="time"
+                                  value={qTeacherEndTime}
+                                  onChange={(e) => {
+                                    setQTeacherEndTime(e.target.value);
+                                    setQuestionTimeError(null);
+                                  }}
+                                  aria-label="ഉസ്താദിന്റെ അവസാന സമയം"
+                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                        {questionTimeError && (
+                          <div className="p-2.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                            {questionTimeError}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {qCadence === "weekly" && (
+                {(qCadenceBucket === "weekly" || isCustomIntervalBucket(qCadenceBucket)) && (
                   <div className={`px-3 py-2.5 rounded-xl border text-[11px] font-bold text-emerald-700 dark:text-emerald-300 ${sectionBg}`}>
-                    ആഴ്ചതോറുമുള്ള ചോദ്യങ്ങളുടെ തീയതിയും സമയവും അടുത്ത ഘട്ടമായ '3. പൂർത്തിയാക്കൽ'-ൽ ആഴ്ച 1, ആഴ്ച 2 കാർഡുകളിൽ നേരിട്ട് ക്രമീകരിക്കാം.
+                    {getCadenceLabelMl(qCadenceBucket)} ചോദ്യങ്ങൾക്കുള്ള സ്ലോട്ടുകൾ (Task 1, Task 2...) അടുത്ത ഘട്ടമായ '3. പൂർത്തിയാക്കൽ'-ൽ സ്വയം വരും — അവിടെ പേരും തീയതിയും നേരിട്ട് മാറ്റാം.
                   </div>
                 )}
 
@@ -1525,7 +1885,17 @@ export default function TermWizardModal({
                   </div>
                 )}
 
-                {qOptions.length > 0 && (
+                {qAnswerType === "namaz_options" && (
+                  <NamazConfigEditor
+                    value={qNamazConfig}
+                    onChange={setQNamazConfig}
+                    options={qOptions}
+                    themeDark={themeDark}
+                    onOpenGuide={() => setShowNamazGuideModal(true)}
+                  />
+                )}
+
+                {qOptions.length > 0 && qAnswerType !== "namaz_options" && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-bold">ഓപ്ഷനുകൾ & പോയിന്റ്</label>
@@ -1582,16 +1952,18 @@ export default function TermWizardModal({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={qBonusEnabled}
-                      onChange={(e) => setQBonusEnabled(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-600"
-                    />
-                    <span>ബോണസ് പോയിന്റ് ചേർക്കുക</span>
-                  </label>
+                <div className={`flex flex-wrap items-center ${qAnswerType !== "namaz_options" ? "justify-between" : "justify-end"} gap-2 pt-1`}>
+                  {qAnswerType !== "namaz_options" && (
+                    <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={qBonusEnabled}
+                        onChange={(e) => setQBonusEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-emerald-600"
+                      />
+                      <span>ബോണസ് പോയിന്റ് ചേർക്കുക</span>
+                    </label>
+                  )}
 
                   <div className="flex items-center gap-2">
                     {editingQId && (
@@ -1614,7 +1986,7 @@ export default function TermWizardModal({
                   </div>
                 </div>
 
-                {qBonusEnabled && (
+                {qAnswerType !== "namaz_options" && qBonusEnabled && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       type="text"
@@ -1642,10 +2014,16 @@ export default function TermWizardModal({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {questions.map((q, idx) => (
+                  {questions.map((q, idx) => {
+                    const qCardId = `tarbiyah-field-question-${q.id}`;
+                    const effMaxPts = computeTarbiyahQuestionMaxPoints(q);
+                    return (
                     <div
                       key={q.id}
-                      className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                      id={qCardId}
+                      className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition ${
+                        focusCls(qCardId)
+                      } ${
                         themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
                       }`}
                     >
@@ -1658,12 +2036,13 @@ export default function TermWizardModal({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                           {q.target === "parent" ? "രക്ഷിതാവ്" : q.target === "teacher" ? "ഉസ്താദ്" : "ഇരുവരും"} ·{" "}
-                          {getCadenceShortMl(getQuestionCadence(q))} · {q.maxPoints} pt
+                          {getCadenceShortMl(getQuestionCadenceBucket(q))} · {effMaxPts} pt
+                          {q.answerType === "namaz_options" ? ` · ${formatNamazConfigSummaryMl(q.namazConfig)}` : ""}
                           {(() => {
                             const summary = formatQuestionDailySummaryMl(draftPreviewCycle, q);
                             return summary ? ` · ${summary}` : "";
                           })()}
-                          {q.bonusConfig?.enabled ? ` (+${q.bonusConfig.points} ബോണസ്)` : ""}
+                          {q.answerType !== "namaz_options" && q.bonusConfig?.enabled ? ` (+${q.bonusConfig.points} ബോണസ്)` : ""}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1690,7 +2069,7 @@ export default function TermWizardModal({
                           onClick={() => editQuestion(q)}
                           className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
                         >
-                          തിരുത്തുക
+                          {q.answerType === "namaz_options" ? "ക്രമീകരിക്കുക / എഡിറ്റ്" : "തിരുത്തുക"}
                         </button>
                         <button
                           type="button"
@@ -1721,9 +2100,11 @@ export default function TermWizardModal({
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
+              {renderInlineFieldErrors(["questionDailyTime"])}
             </div>
           )}
 
@@ -1775,7 +2156,10 @@ export default function TermWizardModal({
                     } gap-3`}
                   >
                     {cadenceRoleFlags.hasDailyParent && (
-                      <div className="space-y-1.5">
+                      <div
+                        id="tarbiyah-field-parentDailyTime"
+                        className={`space-y-1.5 rounded-xl p-2 border border-transparent transition ${focusCls("tarbiyah-field-parentDailyTime")}`}
+                      >
                         <label className="block text-[11px] font-bold">രക്ഷിതാവിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
                         <div className="grid grid-cols-2 gap-2">
                           <input
@@ -1805,11 +2189,15 @@ export default function TermWizardModal({
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
                           />
                         </div>
+                        {renderInlineFieldErrors(["parentDailyTime"], "tarbiyah-field-parentDailyTime")}
                       </div>
                     )}
 
                     {cadenceRoleFlags.hasDailyTeacher && (
-                      <div className="space-y-1.5">
+                      <div
+                        id="tarbiyah-field-teacherDailyTime"
+                        className={`space-y-1.5 rounded-xl p-2 border border-transparent transition ${focusCls("tarbiyah-field-teacherDailyTime")}`}
+                      >
                         <label className="block text-[11px] font-bold">ഉസ്താദിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
                         <div className="grid grid-cols-2 gap-2">
                           <input
@@ -1839,13 +2227,17 @@ export default function TermWizardModal({
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
                           />
                         </div>
+                        {renderInlineFieldErrors(["teacherDailyTime"], "tarbiyah-field-teacherDailyTime")}
                       </div>
                     )}
                   </div>
 
                   {/* Dated Day Cards Grid (Delete / Restore) */}
                   {programDays.length > 0 && (
-                    <div className="space-y-2.5 pt-1">
+                    <div
+                      id="tarbiyah-field-dailySkippedDates"
+                      className={`space-y-2.5 pt-1 rounded-xl transition ${focusCls("tarbiyah-field-dailySkippedDates")}`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="text-[11px] font-bold tabular-nums">
                           സജീവ ദിവസ കാർഡുകൾ ({activeDaysList.length} / {programDays.length})
@@ -1870,6 +2262,16 @@ export default function TermWizardModal({
                         )}
                       </div>
 
+                      <SlotPrefixBar
+                        labelMl="ദിവസ കാർഡ് പേര്"
+                        currentPrefix={dailySlotPrefixMl}
+                        defaultPrefix="ദിവസം"
+                        presets={["ദിവസം", "Task", "Day"]}
+                        onChangePrefix={setDailySlotPrefixMl}
+                        surfaceCls={themeDark ? "bg-slate-900 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900"}
+                        inputCls={inputCls}
+                      />
+
                       {activeDaysList.length === 0 ? (
                         <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
                           എല്ലാ ദിവസങ്ങളും ഒഴിവാക്കിയിരിക്കുന്നു. താഴെ നിന്ന് ആവശ്യമുള്ള ദിവസങ്ങൾ തിരിച്ചെടുക്കാം.
@@ -1880,7 +2282,9 @@ export default function TermWizardModal({
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
-                          {visibleActiveDaysList.map((d) => (
+                          {visibleActiveDaysList.map((d) => {
+                            const dispLbl = getProgramDayDisplayLabel(draftPreviewCycle, d);
+                            return (
                             <div
                               key={d.ymd}
                               className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
@@ -1888,7 +2292,7 @@ export default function TermWizardModal({
                               }`}
                             >
                               <div className="min-w-0">
-                                <div className="text-xs font-black truncate tabular-nums">{d.labelMl}</div>
+                                <div className="text-xs font-black truncate tabular-nums">{dispLbl}</div>
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                                   {d.dateLabel} · {d.weekdayMl}
                                 </div>
@@ -1896,14 +2300,15 @@ export default function TermWizardModal({
                               <button
                                 type="button"
                                 onClick={() => toggleSkippedDate(d.ymd)}
-                                title={`${d.labelMl} (${d.dateLabel}) അവധിയായി ഒഴിവാക്കുക`}
-                                aria-label={`${d.labelMl} (${d.dateLabel}) നീക്കം ചെയ്യുക`}
+                                title={`${dispLbl} (${d.dateLabel}) അവധിയായി ഒഴിവാക്കുക`}
+                                aria-label={`${dispLbl} (${d.dateLabel}) നീക്കം ചെയ്യുക`}
                                 className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer shrink-0 transition"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
 
@@ -1940,6 +2345,7 @@ export default function TermWizardModal({
                           </div>
                         </div>
                       )}
+                      {renderInlineFieldErrors(["dailySkippedDates"], "tarbiyah-field-dailySkippedDates")}
                     </div>
                   )}
                 </div>
@@ -1971,7 +2377,8 @@ export default function TermWizardModal({
                   >
                     {cadenceRoleFlags.hasWeeklyParent && (
                       <div
-                        className={`p-3 rounded-2xl border space-y-2 ${
+                        id="tarbiyah-field-parentWeeklyDefault"
+                        className={`p-3 rounded-2xl border space-y-2 transition ${focusCls("tarbiyah-field-parentWeeklyDefault")} ${
                           themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
                         }`}
                       >
@@ -2048,12 +2455,14 @@ export default function TermWizardModal({
                             />
                           </div>
                         </div>
+                        {renderInlineFieldErrors(["parentWeeklyDefault"], "tarbiyah-field-parentWeeklyDefault")}
                       </div>
                     )}
 
                     {cadenceRoleFlags.hasWeeklyTeacher && (
                       <div
-                        className={`p-3 rounded-2xl border space-y-2 ${
+                        id="tarbiyah-field-teacherWeeklyDefault"
+                        className={`p-3 rounded-2xl border space-y-2 transition ${focusCls("tarbiyah-field-teacherWeeklyDefault")} ${
                           themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
                         }`}
                       >
@@ -2130,20 +2539,34 @@ export default function TermWizardModal({
                             />
                           </div>
                         </div>
+                        {renderInlineFieldErrors(["teacherWeeklyDefault"], "tarbiyah-field-teacherWeeklyDefault")}
                       </div>
                     )}
                   </div>
 
                   {programWeeks.length > 0 && (
-                    <div className="space-y-2 pt-1">
+                    <div
+                      id="tarbiyah-field-weeklySkippedWeeks"
+                      className={`space-y-2 pt-1 rounded-xl transition ${focusCls("tarbiyah-field-weeklySkippedWeeks")}`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold tabular-nums">
                         <span>
                           ആഴ്ച കാർഡുകൾ ({activeWeeksList.length} / {programWeeks.length})
                         </span>
                         <span className="text-slate-500 dark:text-slate-400 font-medium">
-                          ഓരോ ആഴ്ച കാർഡിലും തീയതിയും സമയവും നേരിട്ട് മാറ്റാം
+                          ഓരോ കാർഡിലും പേരും തീയതിയും സമയവും നേരിട്ട് മാറ്റാം
                         </span>
                       </div>
+
+                      <SlotPrefixBar
+                        labelMl="ആഴ്ച കാർഡ് പേര്"
+                        currentPrefix={weeklySlotPrefixMl}
+                        defaultPrefix="ആഴ്ച"
+                        presets={["ആഴ്ച", "Task", "ഘട്ടം", "Week"]}
+                        onChangePrefix={setWeeklySlotPrefixMl}
+                        surfaceCls={themeDark ? "bg-slate-900 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900"}
+                        inputCls={inputCls}
+                      />
 
                       {activeWeeksList.length === 0 ? (
                         <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
@@ -2203,10 +2626,14 @@ export default function TermWizardModal({
                               });
                             };
 
+                            const wkCardId = `tarbiyah-field-weeklyCard-${wk.weekKey}`;
                             return (
                               <div
                                 key={wk.weekKey}
-                                className={`p-3.5 rounded-2xl border space-y-3 ${
+                                id={wkCardId}
+                                className={`p-3.5 rounded-2xl border space-y-3 transition ${
+                                  focusCls(wkCardId)
+                                } ${
                                   hasCustom
                                     ? themeDark
                                       ? "bg-slate-900 border-amber-700/70"
@@ -2219,9 +2646,21 @@ export default function TermWizardModal({
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
-                                      <span className="text-xs sm:text-sm font-black tabular-nums">
-                                        {wk.labelMl}
-                                      </span>
+                                      <input
+                                        type="text"
+                                        value={weeklySlotLabels[wk.weekKey] ?? getProgramWeekDisplayLabel(draftPreviewCycle, wk)}
+                                        onChange={(e) => {
+                                          const nextVal = e.target.value;
+                                          setWeeklySlotLabels((prev) => {
+                                            const copy = { ...prev };
+                                            if (!nextVal.trim()) delete copy[wk.weekKey];
+                                            else copy[wk.weekKey] = nextVal;
+                                            return copy;
+                                          });
+                                        }}
+                                        aria-label={`${wk.labelMl} പേര്`}
+                                        className={`w-36 sm:w-44 min-h-[34px] px-2.5 rounded-xl border text-xs font-black ${inputCls}`}
+                                      />
                                       <span className="text-[11px] text-slate-500 dark:text-slate-400 font-bold tabular-nums">
                                         {wk.rangeLabel}
                                       </span>
@@ -2423,6 +2862,7 @@ export default function TermWizardModal({
                                     </div>
                                   )}
                                 </div>
+                                {renderInlineFieldErrors(["weeklyCard"], `tarbiyah-field-weeklyCard-${wk.weekKey}`)}
                               </div>
                             );
                           })}
@@ -2451,13 +2891,33 @@ export default function TermWizardModal({
                           </div>
                         </div>
                       )}
+                      {renderInlineFieldErrors(["weeklySkippedWeeks"], "tarbiyah-field-weeklySkippedWeeks")}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Quiet Term-only Confirmation when neither Daily nor Weekly exist */}
-              {!cadenceRoleFlags.hasAnyDaily && !cadenceRoleFlags.hasWeekly && (
+              {/* Custom Interval Slots (2-6 Days, Biweekly, Monthly) */}
+              {cadenceRoleFlags.hasCustom && (
+                <CustomIntervalSlotsPanel
+                  cycle={draftPreviewCycle}
+                  onPatchBucketSched={(bucket, patch) => {
+                    setCustomSchedules((prev) => ({
+                      ...prev,
+                      [bucket]: {
+                        ...(prev[bucket] || {}),
+                        ...patch,
+                      },
+                    }));
+                  }}
+                  focusedFieldId={focusedFieldId}
+                  validationErrors={liveValidation.errors}
+                  themeDark={themeDark}
+                />
+              )}
+
+              {/* Quiet Term-only Confirmation when neither Daily, Weekly, nor Custom exist */}
+              {!cadenceRoleFlags.hasAnyDaily && !cadenceRoleFlags.hasWeekly && !cadenceRoleFlags.hasCustom && (
                 <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${sectionBg}`}>
                   <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
                     ഈ പ്രോഗ്രാമിൽ Term ചോദ്യങ്ങൾ മാത്രമാണുള്ളത് · ഘട്ടം 1-ൽ നൽകിയ പ്രോഗ്രാം തീയതികളിൽ ഇവ ലഭ്യമാകും.
@@ -2474,69 +2934,163 @@ export default function TermWizardModal({
                 </div>
               )}
 
-              {/* Compact Portal Visibility & Result Publishing Strip above Submit Actions */}
-              <div className={`p-3.5 rounded-2xl border space-y-3 ${sectionBg}`}>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">പോർട്ടൽ ദൃശ്യത</label>
-                    <select
-                      value={portalMode}
-                      onChange={(e) => setPortalMode(e.target.value as "immediate" | "scheduled" | "hidden")}
-                      className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
-                    >
-                      <option value="immediate">ഉടൻ തുറക്കുക</option>
-                      <option value="scheduled">നിശ്ചിത സമയത്ത് തുറക്കുക</option>
-                      <option value="hidden">താൽക്കാലികമായി മറയ്ക്കുക</option>
-                    </select>
+              {/* Simplified Portal Visibility & Result Publishing */}
+              <div className={`p-3.5 rounded-2xl border space-y-3.5 ${sectionBg}`}>
+                <div
+                  id="tarbiyah-field-portalVisibility"
+                  className={`space-y-2 rounded-xl transition ${focusCls("tarbiyah-field-portalVisibility")}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-[11px] font-bold">രക്ഷിതാക്കളുടെ പോർട്ടൽ ദൃശ്യത</label>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      ഘട്ടം 1-ലെ തീയതി അനുസരിച്ച് സ്വയം പ്രവർത്തിക്കും
+                    </span>
                   </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ഫലം പ്രസിദ്ധീകരിക്കുന്ന രീതി</label>
-                    <select
-                      value={resultMode}
-                      onChange={(e) =>
-                        setResultMode(e.target.value as "manual" | "scheduled" | "auto_after_deadline")
-                      }
-                      className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
-                    >
-                      <option value="manual">സദർ നേരിട്ട് പബ്ലിഷ് ചെയ്യുക</option>
-                      <option value="auto_after_deadline">സമയപരിധിക്ക് ശേഷം സ്വയം</option>
-                      <option value="scheduled">നിശ്ചിത തീയതിയിൽ</option>
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[
+                      { id: "immediate", label: "പ്രോഗ്രാം സമയത്ത് തുറക്കുക" },
+                      { id: "hidden", label: "താൽക്കാലികമായി മറയ്ക്കുക" },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setPortalMode(m.id as "immediate" | "hidden");
+                          setVisibleFrom("");
+                          setVisibleUntil("");
+                        }}
+                        className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                          portalMode === m.id
+                            ? "bg-emerald-600 text-white border-emerald-500"
+                            : inputCls
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    ആരംഭ തീയതി ഭാവിയിലാണെങ്കിൽ അതുവരെ രക്ഷിതാക്കൾക്ക് സ്വയം കൗണ്ട്ഡൗൺ കാണിക്കും.
+                  </p>
+                  {portalMode === "scheduled" && (
+                    <div className="p-2.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-amber-900 dark:text-amber-300">
+                        പഴയ പ്രത്യേക പോർട്ടൽ സമയം സജീവമാണ് — പ്രോഗ്രാം തീയതിയിലേക്ക് ഏകീകരിക്കാം.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPortalMode("immediate");
+                          setVisibleFrom("");
+                          setVisibleUntil("");
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold cursor-pointer"
+                      >
+                        പ്രോഗ്രാം തീയതിയിലേക്ക് ഏകീകരിക്കുക
+                      </button>
+                    </div>
+                  )}
+                  {renderInlineFieldErrors(["portalVisibility"], "tarbiyah-field-portalVisibility")}
                 </div>
 
-                {portalMode === "scheduled" && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <DateTimeDeadlineInput
-                      label="പോർട്ടലിൽ ദൃശ്യമാകുന്നത് മുതൽ"
-                      value={visibleFrom}
-                      onChange={setVisibleFrom}
-                      defaultTime="00:00"
-                      isDark={themeDark}
-                      allowClear
-                    />
-                    <DateTimeDeadlineInput
-                      label="പോർട്ടലിൽ ദൃശ്യമാകുന്നത് വരെ"
-                      value={visibleUntil}
-                      onChange={setVisibleUntil}
-                      defaultTime="23:59"
-                      isDark={themeDark}
-                      allowClear
-                    />
-                  </div>
-                )}
+                <div
+                  id="tarbiyah-field-resultPublish"
+                  className={`space-y-2 pt-2.5 border-t border-slate-200/70 dark:border-slate-800 rounded-xl transition ${focusCls("tarbiyah-field-resultPublish")}`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold">ഫലം പ്രസിദ്ധീകരിക്കുന്ന രീതി</label>
+                      <select
+                        value={resultMode}
+                        onChange={(e) =>
+                          setResultMode(e.target.value as "manual" | "scheduled" | "auto_after_deadline")
+                        }
+                        className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
+                      >
+                        <option value="manual">സദർ നേരിട്ട് പബ്ലിഷ് ചെയ്യുക</option>
+                        <option value="auto_after_deadline">സമയപരിധിക്ക് ശേഷം സ്വയം</option>
+                        <option value="scheduled">നിശ്ചിത തീയതിയിൽ</option>
+                      </select>
+                    </div>
 
-                {resultMode === "scheduled" && (
-                  <DateTimeDeadlineInput
-                    label="ഫലം പബ്ലിഷ് ആകുന്ന സമയം"
-                    value={resultScheduledAt}
-                    onChange={setResultScheduledAt}
-                    defaultTime="10:00"
-                    isDark={themeDark}
-                    allowClear
-                  />
-                )}
+                    {resultMode === "scheduled" && (
+                      <DateTimeDeadlineInput
+                        label="ഫലം പബ്ലിഷ് ആകുന്ന സമയം"
+                        value={resultScheduledAt}
+                        onChange={setResultScheduledAt}
+                        defaultTime="10:00"
+                        isDark={themeDark}
+                        allowClear
+                      />
+                    )}
+                  </div>
+                  {renderInlineFieldErrors(["resultPublish"], "tarbiyah-field-resultPublish")}
+                </div>
+
+                <div className="space-y-2.5 pt-2.5 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="text-[11px] font-bold">രക്ഷിതാക്കളുടെ സമർപ്പണ ലോക്ക് & ഉസ്താദ് അനുമതി</div>
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowParentEditBeforeDeadline}
+                        onChange={(e) => setAllowParentEditBeforeDeadline(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <div>
+                        <span>അവസാന തീയതിക്ക് മുമ്പ് രക്ഷിതാക്കൾക്ക് തിരുത്താൻ അനുവദിക്കുക</span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          ഓഫ് ആണെങ്കിൽ (ഡിഫോൾട്ട്) രക്ഷിതാവ് സമർപ്പിച്ച ഉടൻ ആ വിഭാഗം ലോക്കാവും.
+                        </span>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowUsthadParentUnlock}
+                        onChange={(e) => setAllowUsthadParentUnlock(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <div>
+                        <span>ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ ക്ലാസ് ഉസ്താദിന് അനുമതി നൽകുക</span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          സദർ ഇത് ഓൺ ചെയ്താൽ മാത്രമേ ക്ലാസ് ഉസ്താദുമാർക്ക് ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ സാധിക്കൂ.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {validationErrors.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-rose-50/85 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-800 space-y-2.5">
+              <div className="text-xs font-black text-rose-800 dark:text-rose-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>സേവ് ചെയ്യുന്നതിന് മുമ്പ് താഴെ പറയുന്ന {validationErrors.length} കാര്യങ്ങൾ തിരുത്തുക:</span>
+              </div>
+              <div className="space-y-2">
+                {validationErrors.map((err, i) => (
+                  <div
+                    key={`${err.targetId}_${i}`}
+                    className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-rose-200 dark:border-rose-900/60 text-xs space-y-1"
+                  >
+                    <div className="font-black text-rose-800 dark:text-rose-300">{err.fieldLabelMl}</div>
+                    <div className="text-rose-700 dark:text-rose-400 font-semibold">കാരണം: {err.messageMl}</div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
+                      <strong className="text-emerald-700 dark:text-emerald-400">പരിഹാരം: </strong>
+                      {err.resolutionMl}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => jumpToError(err)}
+                      className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 underline cursor-pointer pt-0.5"
+                    >
+                      തിരുത്താൻ ഈ ഭാഗത്തേക്ക് പോവുക →
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -2577,15 +3131,20 @@ export default function TermWizardModal({
             {step >= 2 && (!initialEditDraft || initialEditDraft.status === "draft") && (
               <button
                 type="button"
+                disabled={savingWizard}
                 onClick={handleSaveAsDraftCycle}
-                className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70 ${
                   themeDark
                     ? "border-slate-700 text-slate-200 hover:bg-slate-800"
                     : "border-slate-300 text-slate-800 hover:bg-slate-50"
                 }`}
               >
-                <Save className="w-4 h-4" />
-                <span>ഡ്രാഫ്റ്റായി സേവ് ചെയ്യുക</span>
+                <SavingButtonContent
+                  isSaving={savingWizard}
+                  savingLabel="സേവ് ചെയ്യുന്നു..."
+                  idleLabel="ഡ്രാഫ്റ്റായി സേവ് ചെയ്യുക"
+                  icon={<Save className="w-4 h-4 shrink-0" />}
+                />
               </button>
             )}
 
@@ -2601,8 +3160,9 @@ export default function TermWizardModal({
             ) : (
               <button
                 type="button"
+                disabled={savingWizard}
                 onClick={handlePublishAndOpen}
-                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
@@ -2615,10 +3175,10 @@ export default function TermWizardModal({
           </div>
         </div>
 
-        {/* Pre-Publish Confirmation Overlay */}
+        {/* Pre-Publish Confirmation Overlay with Before -> After Highlight */}
         {confirmPublishCycle && (
           <div className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className={`w-full max-w-lg rounded-2xl border p-5 sm:p-6 space-y-4 shadow-xl ${modalBg}`}>
+            <div className={`w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border p-5 sm:p-6 space-y-4 shadow-xl ${modalBg}`}>
               <div className="space-y-1">
                 <h4 className="text-base sm:text-lg font-black">
                   {initialEditDraft && initialEditDraft.status !== "draft"
@@ -2629,6 +3189,48 @@ export default function TermWizardModal({
                   {confirmPublishCycle.title} · {periodSummary.startYmd} – {periodSummary.endYmd}
                 </p>
               </div>
+
+              {initialEditDraft && (
+                <div className={`p-3.5 rounded-2xl border space-y-2.5 ${sectionBg}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-amber-700 dark:text-amber-400">
+                      വരുത്തിയ മാറ്റങ്ങൾ (പഴയത് → പുതിയത്)
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums">
+                      {editDiffs.length} മാറ്റം
+                    </span>
+                  </div>
+                  {editDiffs.length === 0 ? (
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      സമയത്തിലോ വിവരങ്ങളിലോ പ്രത്യേക മാറ്റങ്ങളൊന്നും വരുത്തിയിട്ടില്ല.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                      {editDiffs.map((diff) => (
+                        <div
+                          key={diff.key}
+                          className={`p-2.5 rounded-xl border text-xs space-y-1 ${
+                            themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
+                          }`}
+                        >
+                          <div className="font-extrabold text-slate-800 dark:text-slate-200">
+                            {diff.labelMl}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                            <span className="line-through text-slate-400 dark:text-slate-500">
+                              {diff.oldValueMl}
+                            </span>
+                            <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                              {diff.newValueMl}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className={`grid ${cadenceRoleFlags.hasWeekly ? "grid-cols-2" : "grid-cols-1"} gap-3 tabular-nums`}>
                 <div className={`p-3.5 rounded-2xl border ${sectionBg}`}>
@@ -2669,7 +3271,8 @@ export default function TermWizardModal({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Daily {periodSummary.parent.dailyQuestions} · Weekly {periodSummary.parent.weeklyQuestions} · Term{" "}
+                        Daily {periodSummary.parent.dailyQuestions} · Weekly {periodSummary.parent.weeklyQuestions}
+                        {periodSummary.parent.customQuestions > 0 ? ` · ഇടവേള ${periodSummary.parent.customQuestions}` : ""} · Term{" "}
                         {periodSummary.parent.termQuestions}
                       </div>
                     </>
@@ -2691,7 +3294,8 @@ export default function TermWizardModal({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Daily {periodSummary.teacher.dailyQuestions} · Weekly {periodSummary.teacher.weeklyQuestions} · Term{" "}
+                        Daily {periodSummary.teacher.dailyQuestions} · Weekly {periodSummary.teacher.weeklyQuestions}
+                        {periodSummary.teacher.customQuestions > 0 ? ` · ഇടവേള ${periodSummary.teacher.customQuestions}` : ""} · Term{" "}
                         {periodSummary.teacher.termQuestions}
                       </div>
                     </>
@@ -2706,8 +3310,9 @@ export default function TermWizardModal({
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={savingWizard}
                   onClick={() => setConfirmPublishCycle(null)}
-                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold cursor-pointer ${
+                  className={`min-h-[44px] px-4 rounded-xl border text-xs font-bold cursor-pointer disabled:opacity-50 ${
                     themeDark ? "border-slate-700 text-slate-300" : "border-slate-300 text-slate-700"
                   }`}
                 >
@@ -2715,20 +3320,33 @@ export default function TermWizardModal({
                 </button>
                 <button
                   type="button"
+                  disabled={savingWizard}
                   onClick={handleConfirmPublish}
-                  className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  className={`min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-80 ${
+                    savingWizard ? "btn-saving-active" : ""
+                  }`}
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>
-                    {initialEditDraft && initialEditDraft.status !== "draft"
-                      ? "ഉറപ്പാക്കി സേവ് ചെയ്യുക"
-                      : "ഉറപ്പാക്കി പ്രസിദ്ധീകരിക്കുക"}
-                  </span>
+                  <SavingButtonContent
+                    isSaving={savingWizard}
+                    savingLabel="സേവ് ചെയ്യുന്നു..."
+                    idleLabel={
+                      initialEditDraft && initialEditDraft.status !== "draft"
+                        ? "ഉറപ്പാക്കി സേവ് ചെയ്യുക"
+                        : "ഉറപ്പാക്കി പ്രസിദ്ധീകരിക്കുക"
+                    }
+                    icon={<CheckCircle2 className="w-4 h-4 shrink-0" />}
+                  />
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        <TarbiyahSadarNamazGuideModal
+          isOpen={showNamazGuideModal}
+          onClose={() => setShowNamazGuideModal(false)}
+          lang="ml"
+        />
       </div>
     </div>
   );

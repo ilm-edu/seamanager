@@ -10,7 +10,6 @@ import {
   BookOpen,
   Globe,
   ShieldCheck,
-  Lock,
   Trash2,
   Settings as SettingsIcon,
   CheckCircle2,
@@ -37,8 +36,6 @@ interface SettingsTabProps {
   lang: "en" | "ml";
   setLang: (lang: "en" | "ml") => void;
   currentUser: any;
-  isUserLicenseActive: boolean;
-  onOpenLicenseModal: () => void;
   onRefreshFromCloud: () => void;
   onOpenFactoryResetModal: () => void;
   onSaveCloudBackup: () => void;
@@ -78,8 +75,6 @@ export default function SettingsTab({
   lang,
   setLang,
   currentUser,
-  isUserLicenseActive,
-  onOpenLicenseModal,
   onRefreshFromCloud,
   onOpenFactoryResetModal,
   onSaveCloudBackup,
@@ -120,8 +115,8 @@ export default function SettingsTab({
         title={lang === "ml" ? "മദ്റസ ക്രമീകരണങ്ങൾ" : "Madrasa Settings"}
         subtitle={
           lang === "ml"
-            ? "പരീക്ഷാ ഷിഫ്റ്റുകൾ, ടൈംടേബിൾ, ഗൂഗിൾ ക്ലൗഡ് സിങ്ക്, ഭാഷ, പ്രിന്റ് ലൈസൻസ് എന്നിവ ഇവിടെ നിന്ന് നിയന്ത്രിക്കാം."
-            : "Manage exam shifts, timetable, Google Cloud sync, language, and print licensing."
+            ? "പരീക്ഷാ ഷിഫ്റ്റുകൾ, ടൈംടേബിൾ, ഗൂഗിൾ ക്ലൗഡ് സിങ്ക്, ഭാഷ എന്നിവ ഇവിടെ നിന്ന് നിയന്ത്രിക്കാം."
+            : "Manage exam shifts, timetable, Google Cloud sync, and language."
         }
         icon={<SettingsIcon className="w-5 h-5" />}
         meta={
@@ -643,7 +638,7 @@ export default function SettingsTab({
             )}
           </section>
 
-          {/* 5. LANGUAGE & PRINT LICENSING */}
+          {/* 5. LANGUAGE & FREE ACCESS */}
           <section className="bg-white rounded-2xl p-5 border border-slate-200 space-y-4">
             <div className="flex items-center gap-3 border-b border-slate-100 pb-3.5">
               <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
@@ -652,13 +647,13 @@ export default function SettingsTab({
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
                   {lang === "ml"
-                    ? "ഭാഷയും പ്രിന്റ് ലൈസൻസും"
-                    : "Language & Print License"}
+                    ? "ഭാഷയും സൗജന്യ ആക്സസും"
+                    : "Language & Free Access"}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {lang === "ml"
-                    ? "ആപ്പ് ഭാഷയും പ്രിന്റിംഗ് അനുമതിയും"
-                    : "Display language and print unlock status"}
+                    ? "ആപ്പ് ഭാഷയും സൗജന്യ പ്രിന്റിംഗ് സൗകര്യവും"
+                    : "Display language and unrestricted access status"}
                 </p>
               </div>
             </div>
@@ -693,41 +688,20 @@ export default function SettingsTab({
               </div>
             </div>
 
-            <div className="pt-3.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                {isUserLicenseActive ? (
-                  <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                ) : (
-                  <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                )}
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-bold text-slate-900">
-                    {isUserLicenseActive
-                      ? lang === "ml"
-                        ? "പ്രിന്റ് ലൈസൻസ് സജീവമാണ്"
-                        : "Print License Active"
-                      : lang === "ml"
-                      ? "ഫ്രീ പ്രിവ്യൂ മോഡ്"
-                      : "Free Preview Mode"}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {isUserLicenseActive
-                      ? lang === "ml"
-                        ? "എല്ലാ PDF, മാർക്ക്‌ലിസ്റ്റ് പ്രിന്റുകളും അൺലോക്ക് ആണ്"
-                        : "All PDF sheets and marklists are unlocked"
-                      : lang === "ml"
-                      ? "പ്രിന്റുകളിൽ വാട്ടർമാർക്ക് ഉണ്ടാകും"
-                      : "Prints include a preview watermark"}
-                  </div>
+            <div className="pt-3.5 border-t border-slate-100 flex items-start gap-2.5 min-w-0">
+              <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold text-slate-900">
+                  {lang === "ml"
+                    ? "എല്ലാ ഫീച്ചറുകളും പൂർണ്ണ സൗജന്യം (100% Free)"
+                    : "All Features 100% Free"}
+                </div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {lang === "ml"
+                    ? "എല്ലാ ആപ്പുകളും PDF, മാർക്ക്‌ലിസ്റ്റ് പ്രിന്റുകളും വാട്ടർമാർക്കില്ലാതെ എല്ലാവർക്കും അൺലോക്ക് ആണ്"
+                    : "All apps, PDF sheets, and marklists are unlocked for everyone without watermarks"}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onOpenLicenseModal}
-                className="min-h-[42px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
-              >
-                {lang === "ml" ? "ലൈസൻസ് പരിശോധിക്കുക" : "View License"}
-              </button>
             </div>
           </section>
 

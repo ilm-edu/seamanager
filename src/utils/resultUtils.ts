@@ -745,3 +745,109 @@ export function assignClassRanks(students: StudentResultEntry[]): StudentResultE
   }));
 }
 
+const LOCAL_RESULTS_KEY = "madrasa_exam_results_store";
+
+export function getExamTermLabelMl(term: ExamTermType): string {
+  switch (term) {
+    case "quarterly": return "പാദവാർഷിക പരീക്ഷ";
+    case "half_yearly": return "അർദ്ധവാർഷിക പരീക്ഷ";
+    case "annual": return "വാർഷിക പൊതുപരീക്ഷ";
+    case "model": return "മോഡൽ പരീക്ഷ";
+    default: return "പരീക്ഷ";
+  }
+}
+
+export function getLocalMadrasaResults(madrasaId: string, timetableId?: string, requestedTerm?: ExamTermType): MadrasaExamResult {
+  try {
+    const storageKey = timetableId ? `${LOCAL_RESULTS_KEY}_${madrasaId}_${timetableId}` : `${LOCAL_RESULTS_KEY}_${madrasaId}`;
+    const saved = localStorage.getItem(storageKey);
+    if (saved) {
+      const parsed: MadrasaExamResult = JSON.parse(saved);
+      if (!parsed.settings) {
+        parsed.settings = DEFAULT_EXAM_SETTINGS;
+      }
+      if (!parsed.resultsByTerm) {
+        parsed.resultsByTerm = {};
+      }
+      // Migrate legacy results to resultsByTerm
+      const currentStoredTerm = parsed.term || "quarterly";
+      if (!parsed.resultsByTerm[currentStoredTerm] && parsed.classes && Object.keys(parsed.classes).length > 0) {
+        parsed.resultsByTerm[currentStoredTerm] = {
+          examTitle: parsed.examTitle,
+          classes: parsed.classes,
+          classSubmissions: parsed.classSubmissions,
+          updatedAt: parsed.updatedAt || new Date().toISOString()
+        };
+      }
+      if (requestedTerm && requestedTerm !== parsed.term) {
+        parsed.term = requestedTerm;
+        const snapshot = parsed.resultsByTerm[requestedTerm];
+        parsed.classes = snapshot?.classes || {};
+        parsed.classSubmissions = snapshot?.classSubmissions || {};
+        if (snapshot?.examTitle) {
+          parsed.examTitle = snapshot.examTitle;
+        } else {
+          parsed.examTitle = `${getExamTermLabelMl(requestedTerm)} ഫലം ${parsed.academicYear ? parsed.academicYear.split("-")[1] || "" : "2026"}`.trim();
+        }
+      }
+      return parsed;
+    }
+  } catch (e) {}
+
+  const initialTerm = requestedTerm || "quarterly";
+  const defaultTitle = `${getExamTermLabelMl(initialTerm)} ഫലം 2026`;
+
+  return {
+    id: `${madrasaId}_${timetableId || 'default'}_2026`,
+    madrasaId: madrasaId || "my_madrasa",
+    madrasaName: "മദ്റസ പരീക്ഷാ റിസൾട്ട്",
+    examTitle: defaultTitle,
+    academicYear: "2025-2026",
+    term: initialTerm,
+    timetableId: timetableId,
+    settings: DEFAULT_EXAM_SETTINGS,
+    classes: {},
+    classSubmissions: {},
+    resultsByTerm: {
+      [initialTerm]: {
+        examTitle: defaultTitle,
+        classes: {},
+        classSubmissions: {},
+        isPublishedToParents: false,
+        updatedAt: new Date().toISOString()
+      }
+    },
+    isPubliclyPublished: false,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+export function saveLocalMadrasaResults(data: MadrasaExamResult): void {
+  try {
+    const term = data.term || "quarterly";
+    if (!data.resultsByTerm) {
+      data.resultsByTerm = {};
+    }
+    const prevSnap = data.resultsByTerm[term];
+    const isTermPub =
+      prevSnap?.isPublishedToParents ??
+      data.settings?.publishedTerms?.[term] ??
+      data.isPubliclyPublished ??
+      false;
+    // Update isolated snapshot for current active term
+    data.resultsByTerm[term] = {
+      examTitle: data.examTitle,
+      classes: data.classes,
+      classSubmissions: data.classSubmissions,
+      isPublishedToParents: Boolean(isTermPub),
+      publishedAt: prevSnap?.publishedAt || (isTermPub ? data.publishedAt : undefined),
+      updatedAt: new Date().toISOString()
+    };
+
+    const storageKey = data.timetableId ? `${LOCAL_RESULTS_KEY}_${data.madrasaId}_${data.timetableId}` : `${LOCAL_RESULTS_KEY}_${data.madrasaId}`;
+    localStorage.setItem(storageKey, JSON.stringify(data));
+    localStorage.setItem(LOCAL_RESULTS_KEY, JSON.stringify(data));
+  } catch (e) {}
+}
+
+

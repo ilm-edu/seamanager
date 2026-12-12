@@ -64,11 +64,15 @@ export default function PublicInfoPages({
     EDUCATIONAL_GUIDES.find((g) => g.id === selectedGuideId || g.slug === selectedGuideId) ||
     EDUCATIONAL_GUIDES[0];
 
-  const cleanAdminWa = (systemConfig.adminWhatsApp || "9633465267").replace(/\D/g, "");
+  const cleanAdminWa = (systemConfig.adminWhatsApp || systemConfig.adminPhone || "").replace(/\D/g, "");
   const formattedWa =
     cleanAdminWa.startsWith("91") && cleanAdminWa.length > 10
       ? cleanAdminWa
-      : `91${cleanAdminWa}`;
+      : cleanAdminWa
+      ? `91${cleanAdminWa}`
+      : "";
+  const supportEmail = (systemConfig.supportEmail || "").trim();
+  const displayPhone = (systemConfig.adminPhone || systemConfig.adminWhatsApp || "").trim();
 
   const handleLinkClick = (
     e: React.MouseEvent<HTMLAnchorElement>,
@@ -487,10 +491,15 @@ export default function PublicInfoPages({
                 <h2 className="text-lg font-extrabold text-slate-900">4. ഡാറ്റ നീക്കം ചെയ്യാനുള്ള അവകാശം (Data Deletion & Contact)</h2>
                 <p>
                   നിങ്ങളുടെ മദ്റസയുമായി ബന്ധപ്പെട്ട ക്ലൗഡ് ഡാറ്റയോ അക്കൗണ്ടോ പൂർണ്ണമായി നീക്കം ചെയ്യാൻ ആഗ്രഹിക്കുന്നുവെങ്കിൽ{" "}
-                  <a href="mailto:edavachalniyas@gmail.com" className="text-emerald-700 font-bold underline">
-                    edavachalniyas@gmail.com
-                  </a>{" "}
-                  എന്ന ഇമെയിൽ വിലാസത്തിൽ ബന്ധപ്പെടാവുന്നതാണ്.
+                  {supportEmail ? (
+                    <>
+                      <a href={`mailto:${supportEmail}`} className="text-emerald-700 font-bold underline">
+                        {supportEmail}
+                      </a>{" "}
+                      എന്ന ഇമെയിൽ വിലാസത്തിലോ{" "}
+                    </>
+                  ) : null}
+                  ബന്ധപ്പെടാവുന്ന പേജ് വഴിയോ ഞങ്ങളെ അറിയിക്കാവുന്നതാണ്.
                 </p>
               </div>
             </section>
@@ -530,9 +539,9 @@ export default function PublicInfoPages({
               </div>
 
               <div>
-                <h2 className="text-base font-extrabold text-slate-900">3. അക്കൗണ്ട് സുരക്ഷയും ലൈസൻസും (Accounts & Licenses)</h2>
+                <h2 className="text-base font-extrabold text-slate-900">3. സൗജന്യ സേവനവും അക്കൗണ്ട് സുരക്ഷയും (Free Service &amp; Security)</h2>
                 <p className="mt-1">
-                  പരസ്യരഹിത പ്രിന്റിംഗ്, അൺലിമിറ്റഡ് ക്ലൗഡ് സൗകര്യങ്ങൾ എന്നിവയ്ക്കായി മദ്റസകൾക്ക് ആക്റ്റീവ് പ്രിന്റ് പാസ് / ലൈസൻസ് തിരഞ്ഞെടുക്കാവുന്നതാണ്. അനധികൃതമായി മറ്റൊരാളുടെ സ്ഥാപന ഡാറ്റയിൽ പ്രവേശിക്കാൻ ശ്രമിക്കുന്നത് അനുവദനീയമല്ല.
+                  നിലവിൽ ഈ പ്ലാറ്റ്‌ഫോമിലെ സീറ്റിംഗ്, ഹാൾടിക്കറ്റ്, റിസൾട്ട് മാനേജ്മെന്റ്, തർബിയ്യത്ത്, ഫീസ് കൗണ്ടർ, മീലാദ് ഫെസ്റ്റ്, PDF പ്രിന്റിംഗ് ഉൾപ്പെടെ എല്ലാ സൗകര്യങ്ങളും എല്ലാവർക്കും 100% സൗജന്യമായി നൽകുന്നു. അനധികൃതമായി മറ്റൊരാളുടെ സ്ഥാപന ഡാറ്റയിൽ പ്രവേശിക്കാൻ ശ്രമിക്കുന്നത് കർശനമായി നിരോധിച്ചിരിക്കുന്നു.
                 </p>
               </div>
 
@@ -561,45 +570,51 @@ export default function PublicInfoPages({
               </div>
 
               <div className="space-y-4 pt-2 border-t border-stone-100 text-xs sm:text-sm">
-                <div className="flex items-start gap-3">
-                  <Mail className="w-4 h-4 text-emerald-700 shrink-0 mt-1" />
-                  <div>
-                    <div className="font-bold text-slate-900">ഇമെയിൽ സപ്പോർട്ട് (Email)</div>
+                {supportEmail && (
+                  <div className="flex items-start gap-3">
+                    <Mail className="w-4 h-4 text-emerald-700 shrink-0 mt-1" />
+                    <div>
+                      <div className="font-bold text-slate-900">ഇമെയിൽ സപ്പോർട്ട് (Email)</div>
+                      <a
+                        href={`mailto:${supportEmail}`}
+                        className="text-emerald-700 font-semibold hover:underline"
+                      >
+                        {supportEmail}
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {displayPhone && (
+                  <div className="flex items-start gap-3">
+                    <Phone className="w-4 h-4 text-emerald-700 shrink-0 mt-1" />
+                    <div>
+                      <div className="font-bold text-slate-900">ഫോൺ &amp; വാട്സ്ആപ്പ് ഹെൽപ്പ്‌ലൈൻ</div>
+                      <div className="font-mono text-slate-700 font-semibold tabular-nums">
+                        +91 {displayPhone}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {systemConfig.supportHours || "രാവിലെ 9:00 മുതൽ രാത്രി 9:00 വരെ"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {formattedWa && (
+                  <div className="pt-2">
                     <a
-                      href="mailto:edavachalniyas@gmail.com"
-                      className="text-emerald-700 font-semibold hover:underline"
+                      href={`https://wa.me/${formattedWa}?text=${encodeURIComponent(
+                        "അസ്സലാമു അലൈക്കും, Seat Manager പ്ലാറ്റ്‌ഫോമിനെക്കുറിച്ച് അന്വേഷിക്കാൻ ആഗ്രഹിക്കുന്നു."
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs transition inline-flex items-center justify-center gap-2"
                     >
-                      edavachalniyas@gmail.com
+                      <MessageCircle className="w-4 h-4" />
+                      <span>WhatsApp വഴി നേരിട്ട് ബന്ധപ്പെടുക</span>
                     </a>
                   </div>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <Phone className="w-4 h-4 text-emerald-700 shrink-0 mt-1" />
-                  <div>
-                    <div className="font-bold text-slate-900">ഫോൺ & വാട്സ്ആപ്പ് ഹെൽപ്പ്‌ലൈൻ</div>
-                    <div className="font-mono text-slate-700 font-semibold">
-                      +91 {systemConfig.adminPhone || "9633465267"}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      {systemConfig.supportHours || "രാവിലെ 9:00 മുതൽ രാത്രി 9:00 വരെ"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  <a
-                    href={`https://wa.me/${formattedWa}?text=${encodeURIComponent(
-                      "അസ്സലാമു അലൈക്കും, Seat Manager പ്ലാറ്റ്‌ഫോമിനെക്കുറിച്ച് അന്വേഷിക്കാൻ ആഗ്രഹിക്കുന്നു."
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs transition inline-flex items-center justify-center gap-2"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>WhatsApp വഴി നേരിട്ട് ബന്ധപ്പെടുക</span>
-                  </a>
-                </div>
+                )}
               </div>
             </div>
 
@@ -627,28 +642,32 @@ export default function PublicInfoPages({
                     വേഗത്തിലുള്ള മറുപടിക്കായി താഴെ കാണുന്ന ബട്ടൺ ക്ലിക്ക് ചെയ്ത് WhatsApp അല്ലെങ്കിൽ Email വഴി സന്ദേശം അയക്കാം.
                   </p>
                   <div className="flex flex-wrap gap-2.5 pt-1">
-                    <a
-                      href={`https://wa.me/${formattedWa}?text=${encodeURIComponent(
-                        `പേര്: ${contactName}\nമദ്റസ: ${contactMadrasa || "-"}\nഫോൺ/ഇമെയിൽ: ${contactEmailOrPhone}\nസന്ദേശം: ${contactMessage}`
-                      )}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>WhatsApp-ൽ അയക്കുക</span>
-                    </a>
-                    <a
-                      href={`mailto:edavachalniyas@gmail.com?subject=${encodeURIComponent(
-                        `Seat Manager Support: ${contactName}`
-                      )}&body=${encodeURIComponent(
-                        `Name: ${contactName}\nMadrasa: ${contactMadrasa}\nContact: ${contactEmailOrPhone}\n\n${contactMessage}`
-                      )}`}
-                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>Email അയക്കുക</span>
-                    </a>
+                    {formattedWa && (
+                      <a
+                        href={`https://wa.me/${formattedWa}?text=${encodeURIComponent(
+                          `പേര്: ${contactName}\nമദ്റസ: ${contactMadrasa || "-"}\nഫോൺ/ഇമെയിൽ: ${contactEmailOrPhone}\nസന്ദേശം: ${contactMessage}`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>WhatsApp-ൽ അയക്കുക</span>
+                      </a>
+                    )}
+                    {supportEmail && (
+                      <a
+                        href={`mailto:${supportEmail}?subject=${encodeURIComponent(
+                          `Seat Manager Support: ${contactName}`
+                        )}&body=${encodeURIComponent(
+                          `Name: ${contactName}\nMadrasa: ${contactMadrasa}\nContact: ${contactEmailOrPhone}\n\n${contactMessage}`
+                        )}`}
+                        className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Email അയക്കുക</span>
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

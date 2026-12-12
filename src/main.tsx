@@ -7,12 +7,29 @@ import { MobileViewportGuard } from './components/MobileViewportGuard.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined') {
+  const hadControllerAtBoot = Boolean(
+    'serviceWorker' in navigator && navigator.serviceWorker.controller
+  );
+  let hasReloadedForSwUpdate = false;
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadControllerAtBoot || hasReloadedForSwUpdate) return;
+      hasReloadedForSwUpdate = true;
+      window.location.reload();
+    });
+  }
+
   registerSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
-      if (registration) {
-        registration.update().catch(() => {});
-      }
+      if (!registration) return;
+      registration.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          registration.update().catch(() => {});
+        }
+      });
     },
   });
 

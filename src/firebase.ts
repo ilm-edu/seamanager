@@ -8,33 +8,48 @@ import {
   type Auth,
 } from "firebase/auth";
 import {
-  initializeFirestore,
   getFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   setLogLevel,
   doc,
   getDocFromServer,
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
+import {
+  isFirestoreQuotaError,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./utils/firestoreQuotaGuard";
 
 // Configure Firestore SDK log level to prevent connection retry warnings from spamming the console
 try {
   setLogLevel("error");
 } catch {}
 
-// Ignore transient background IndexedDB "Database is closing/hidden" and offline fallback warnings in preview iframes
+// Ignore transient background IndexedDB/offline notices and guard against daily free-tier write quota retry loops
 if (typeof window !== "undefined") {
   const isTransientFirestoreOfflineNotice = (text: string): boolean =>
     text.includes("Could not reach Cloud Firestore backend") ||
     text.includes("client will operate in offline mode") ||
     (text.includes("@firebase/firestore") && text.includes("code=unavailable"));
 
+  const isFirestoreQuotaOrBackoffNotice = (text: string): boolean =>
+    isFirestoreQuotaError(text) ||
+    (text.includes("@firebase/firestore") &&
+      text.includes("Using maximum backoff delay to prevent overloading the backend"));
+
+  let loggedQuotaWarnOnce = false;
   const origConsoleError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
     const joined = args
       .map((a) => (typeof a === "string" ? a : a instanceof Error ? a.message : ""))
       .join(" ");
+    if (isFirestoreQuotaOrBackoffNotice(joined)) {
+      tripFirestoreQuotaCircuitBreaker(joined);
+      if (!loggedQuotaWarnOnce) {
+        loggedQuotaWarnOnce = true;
+        console.warn("Firestore free-tier write quota reached; cloud writes paused until reset:", joined);
+      }
+      return;
+    }
     if (isTransientFirestoreOfflineNotice(joined)) {
       console.warn("Handled transient Firestore offline/reconnect notice:", joined);
       return;
@@ -44,6 +59,11 @@ if (typeof window !== "undefined") {
 
   window.addEventListener("unhandledrejection", (event) => {
     const reasonStr = event?.reason?.message || event?.reason?.toString?.() || "";
+    if (isFirestoreQuotaOrBackoffNotice(reasonStr)) {
+      event.preventDefault();
+      tripFirestoreQuotaCircuitBreaker(reasonStr);
+      return;
+    }
     if (
       reasonStr.includes("Database is closing/hidden") ||
       reasonStr.includes("IndexedDB") ||
@@ -59,6 +79,11 @@ if (typeof window !== "undefined") {
 
   window.addEventListener("error", (event) => {
     const errorMsg = event?.message || "";
+    if (isFirestoreQuotaOrBackoffNotice(errorMsg)) {
+      event.preventDefault();
+      tripFirestoreQuotaCircuitBreaker(errorMsg);
+      return;
+    }
     if (
       errorMsg.includes("Database is closing/hidden") ||
       errorMsg.includes("Could not reach Cloud Firestore backend") ||
@@ -88,24 +113,7 @@ try {
 
 export { auth };
 
-// Initialize Firestore with robust local offline cache and auto-detected long polling for reliable iframe & proxy streaming
-let firestoreDb;
-try {
-  firestoreDb = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-      experimentalAutoDetectLongPolling: true,
-    },
-    firebaseConfig.firestoreDatabaseId || undefined
-  );
-} catch (err) {
-  firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId || undefined);
-}
-
-export const db = firestoreDb;
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = "create",
@@ -167,13 +175,28 @@ export async function testConnection(): Promise<void> {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
     if (error instanceof Error && error.message.includes("the client is offline")) {
-      console.error("Please check your Firebase configuration.");
+      // Retry once after connection settles to avoid false positives during initial iframe / proxy handshake
+      try {
+        await new Promise((res) => setTimeout(res, 1500));
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        await getDocFromServer(doc(db, "test", "connection"));
+      } catch (retryError) {
+        if (
+          retryError instanceof Error &&
+          retryError.message.includes("the client is offline") &&
+          navigator.onLine !== false
+        ) {
+          console.error("Please check your Firebase configuration.");
+        }
+      }
     }
   }
 }
 
 if (typeof window !== "undefined") {
-  void testConnection();
+  setTimeout(() => {
+    void testConnection();
+  }, 1000);
 }
 
 export default app;

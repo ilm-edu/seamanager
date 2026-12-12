@@ -42,7 +42,6 @@ import {
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { getLocalMadrasaResults } from "./ResultManager";
-import { LicenseActivationModal } from "./LicenseActivationModal";
 import { parseDeadlineTimestampMs, formatDeadlineDisplayMl } from "../utils/deadlineTime";
 import PrivacyPolicyModal from "./PrivacyPolicyModal";
 import { 
@@ -182,6 +181,7 @@ export default function StudentResultPortal({
   // Countdown & Scheduling State
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
   const [bypassCountdown, setBypassCountdown] = useState<boolean>(false);
+  const [isRefreshingSchedule, setIsRefreshingSchedule] = useState<boolean>(false);
 
   // Security & Captcha State
   const [enteredPassword, setEnteredPassword] = useState<string>("");
@@ -327,6 +327,46 @@ export default function StudentResultPortal({
 
     loadRemoteResult();
   }, [madrasaId, timetableId, initialResultData]);
+
+  const handleRefreshScheduledResult = useCallback(async () => {
+    if (isRefreshingSchedule) return;
+    setIsRefreshingSchedule(true);
+    setCurrentTime(Date.now());
+    const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
+    const apiPath = timetableId ? `/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(timetableId)}` : `/api/results/${encodeURIComponent(madrasaId)}`;
+    const docPath = timetableId ? `madrasa_results_${madrasaId}_${timetableId}` : `madrasa_results_${madrasaId}`;
+    try {
+      try { sessionStorage.removeItem(cacheKey); } catch {}
+      const apiCandidates = timetableId ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`] : [apiPath];
+      for (const candidateUrl of apiCandidates) {
+        try {
+          const apiRes = await fetch(candidateUrl);
+          if (apiRes.ok) {
+            const json = await apiRes.json();
+            if (json.success && json.data && json.data.classes) {
+              const data = json.data as MadrasaExamResult;
+              setResultData(data);
+              try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
+              setCurrentTime(Date.now());
+              return;
+            }
+          }
+        } catch {}
+      }
+      let snap = await getDoc(doc(db, "madrasa_results", madrasaId));
+      if (!snap.exists() && docPath !== madrasaId) {
+        snap = await getDoc(doc(db, "madrasa_results", docPath));
+      }
+      if (snap.exists()) {
+        const data = snap.data() as MadrasaExamResult;
+        setResultData(data);
+        try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
+      }
+    } catch {} finally {
+      setCurrentTime(Date.now());
+      setTimeout(() => setIsRefreshingSchedule(false), 350);
+    }
+  }, [isRefreshingSchedule, madrasaId, timetableId]);
 
 
   // Classes available with published results, sorted numerically ascending (Class 1, Class 2, ... Class 12)
@@ -593,9 +633,14 @@ export default function StudentResultPortal({
       }
     }
 
-    // Verify Individual Student Personal PIN (Strictly ONLY the configured studentPinSource — no fallbacks or custom PIN overrides)
+    // Verify Individual Student Personal PIN (honor approved custom PIN over global setting)
     if (accessMode === "student_pin") {
-      const pinSource = settings?.studentPinSource || "dob";
+      const configuredPinSource = settings?.studentPinSource || "dob";
+      const hasStudentCustomPin = Boolean(
+        activeStudent.customPin ||
+        (activeStudent.accessPin && String(activeStudent.accessPin).trim() !== "1234")
+      );
+      const pinSource = hasStudentCustomPin ? "custom_pin" : configuredPinSource;
       const isMatch = verifyStudentPin(activeStudent, enteredPassword, pinSource);
 
       if (!isMatch) {
@@ -612,7 +657,7 @@ export default function StudentResultPortal({
             : pinSource === "adm_no"
             ? "അഡ്മിഷൻ നമ്പർ"
             : pinSource === "custom_pin"
-            ? "മദ്റസ നൽകിയ കസ്റ്റം PIN"
+            ? "പുതിയതായി സെറ്റ് ചെയ്ത സുരക്ഷാ PIN"
             : "ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കങ്ങൾ";
           setAuthError(`നൽകിയ വിവരം ശരിയല്ല! ദയവായി ${pinLabel} മാത്രം കൃത്യമായി നൽകുക.`);
         }
@@ -683,38 +728,18 @@ export default function StudentResultPortal({
     }, 450);
   };
 
-  const isAdFree = useMemo(() => {
-    try {
-      const raw = localStorage.getItem("madrasa_licenses_map");
-      if (!raw) return false;
-      const map = JSON.parse(raw);
-      const key = resultData?.madrasaId || resultData?.madrasaName || resultData?.regNo || "";
-      const lic = map[key] || Object.values(map).find((l: any) => l?.madrasaName === resultData?.madrasaName);
-      if (!lic || lic.status !== "paid") return false;
-      if (lic.plan === "vip" || lic.plan === "bundle") return true;
-      if (lic.appPlans?.result?.status === "paid" || lic.appPlans?.vip?.status === "paid") return true;
-      return false;
-    } catch {
-      return false;
-    }
-  }, [resultData]);
-
-  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
-  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [privacyModalTab, setPrivacyModalTab] = useState<"privacy" | "terms" | "adsense" | null>(null);
 
   const handlePrintResult = () => {
-    if (!isAdFree) {
-      setIsPrintModalOpen(true);
-    } else {
-      window.print();
-    }
+    window.print();
   };
 
-  const officePhone = resultData.phone || "9633465267";
-  const whatsappOfficeUrl = `https://wa.me/91${officePhone.replace(/\D/g, "")}?text=${encodeURIComponent(
-    `അസ്സലാമു അലൈക്കും, ${resultData.madrasaName}-ലെ ${activeStudent?.name || "കുട്ടിയുടെ"} പരീക്ഷാ ഫലവുമായി ബന്ധപ്പെട്ട് സംസാരിക്കാൻ ആഗ്രഹിക്കുന്നു.`
-  )}`;
+  const officePhone = (resultData.phone || "").trim();
+  const whatsappOfficeUrl = officePhone
+    ? `https://wa.me/91${officePhone.replace(/\D/g, "")}?text=${encodeURIComponent(
+        `അസ്സലാമു അലൈക്കും, ${resultData.madrasaName}-ലെ ${activeStudent?.name || "കുട്ടിയുടെ"} പരീക്ഷാ ഫലവുമായി ബന്ധപ്പെട്ട് സംസാരിക്കാൻ ആഗ്രഹിക്കുന്നു.`
+      )}`
+    : "#";
 
   // Attendance string formatter
   const getFormattedAttendance = (student: StudentResultEntry) => {
@@ -786,7 +811,7 @@ export default function StudentResultPortal({
             </div>
           )}
 
-          <div className="p-4 rounded-2xl text-left space-y-1.5 max-w-md mx-auto border border-slate-200 bg-slate-50">
+          <div className="p-4 rounded-2xl text-left space-y-2 max-w-md mx-auto border border-slate-200 bg-slate-50">
             <div className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
               <span>പ്രഖ്യാപന സമയം:</span>
@@ -795,8 +820,17 @@ export default function StudentResultPortal({
               {publishDateFormatted}
             </p>
             <p className="text-[11px] leading-relaxed text-slate-600">
-              നിശ്ചിത സമയത്ത് പരീക്ഷാ ഫലം ഇവിടെ തത്സമയം ലഭ്യമാകുന്നതാണ്. പേജ് റീഫ്രഷ് ചെയ്യേണ്ടതില്ല.
+              നിശ്ചിത സമയത്ത് പരീക്ഷാ ഫലം ഇവിടെ തത്സമയം ലഭ്യമാകുന്നതാണ്. സമയം ആയാൽ താഴെയുള്ള റീഫ്രഷ് ബട്ടൺ അമർത്താം.
             </p>
+            <button
+              type="button"
+              onClick={handleRefreshScheduledResult}
+              disabled={isRefreshingSchedule}
+              className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-75 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-xs whitespace-nowrap"
+            >
+              <RefreshCw className={`w-4 h-4 shrink-0 ${isRefreshingSchedule ? "animate-spin" : ""}`} />
+              <span>{isRefreshingSchedule ? "ഫലം അപ്ഡേറ്റ് ചെയ്യുന്നു..." : "ഇപ്പോൾ റീഫ്രഷ് ചെയ്യുക"}</span>
+            </button>
           </div>
 
           {isAdminPreview && (
@@ -1171,12 +1205,17 @@ export default function StudentResultPortal({
               
               {/* CASE: INDIVIDUAL STUDENT PIN */}
               {accessMode === "student_pin" && (() => {
-                const pinSource = settings?.studentPinSource || "dob";
+                const configuredPinSource = settings?.studentPinSource || "dob";
+                const hasStudentCustomPin = Boolean(
+                  activeStudent.customPin ||
+                  (activeStudent.accessPin && String(activeStudent.accessPin).trim() !== "1234")
+                );
+                const pinSource = hasStudentCustomPin ? "custom_pin" : configuredPinSource;
                 const pinInfo = getEffectiveStudentPinInfo(activeStudent, pinSource);
                 const isCustomMode = pinSource === "custom_pin";
                 const isDobMode = pinSource === "dob" && !isCustomMode;
                 const labelText = isCustomMode
-                  ? "കുട്ടിയുടെ വ്യക്തിഗത കസ്റ്റം PIN (Custom PIN):"
+                  ? "കുട്ടിയുടെ പുതിയ സുരക്ഷാ PIN (Custom PIN):"
                   : pinSource === "aadhaar_last6"
                   ? "കുട്ടിയുടെ വ്യക്തിഗത PIN (ആധാർ അവസാന 6 അക്കം):"
                   : isDobMode
@@ -1185,7 +1224,7 @@ export default function StudentResultPortal({
                   ? "കുട്ടിയുടെ പാസ്‌വേഡ് (അഡ്മിഷൻ നമ്പർ):"
                   : "കുട്ടിയുടെ വ്യക്തിഗത PIN (ആധാർ അവസാന 4 അക്കം):";
                 const placeholderText = isCustomMode
-                  ? "മദ്റസ നൽകിയ കസ്റ്റം PIN നൽകുക..."
+                  ? "സെറ്റ് ചെയ്ത കസ്റ്റം PIN നൽകുക..."
                   : pinSource === "aadhaar_last6"
                   ? "ആധാറിന്റെ അവസാന 6 അക്കം നൽകുക..."
                   : pinSource === "adm_no"
@@ -1803,16 +1842,6 @@ export default function StudentResultPortal({
         ) : null}
 
 
-
-        {/* LICENSE / VIP PLAN ACTIVATION MODAL */}
-        <LicenseActivationModal
-          isOpen={isUpgradeModalOpen}
-          onClose={() => setIsUpgradeModalOpen(false)}
-          madrasaName={resultData.madrasaName}
-          madrasaId={resultData.madrasaId || madrasaId}
-          adminWhatsApp={officePhone}
-          onActivated={() => setIsUpgradeModalOpen(false)}
-        />
 
         {/* COMPLIANCE FOOTER & PRIVACY POLICY (GOOGLE ADSENSE REQUIREMENT) */}
         <div className="no-print pt-6 pb-2 text-center text-xs text-slate-500 space-y-2 border-t border-slate-200 mt-6">

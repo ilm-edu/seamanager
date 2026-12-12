@@ -7,9 +7,11 @@ import {
   Ruler,
   FileText,
   ClipboardList,
-  Lock,
   CheckCircle2,
   X,
+  RotateCcw,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import { ExamHall } from "../types";
 import { LabelMeasurementGuide } from "./LabelMeasurementGuide";
@@ -42,8 +44,9 @@ export interface Step5PrintControlsProps {
   madrasaWhatsapp: string;
   showMadrasaIdentityEdit: boolean;
   setShowMadrasaIdentityEdit: React.Dispatch<React.SetStateAction<boolean>>;
-  isUserLicenseActive: boolean;
-  onOpenLicenseModal: () => void;
+  isSeatingStale?: boolean;
+  unallocatedStudentsCount?: number;
+  onRefreshSeating?: () => void;
   onPrintDocument: () => void;
   onOpenWhatsAppShareModal: () => void;
   workshopOrderRouting: any | null;
@@ -158,6 +161,12 @@ export interface Step5PrintControlsProps {
     type?: "success" | "info" | "warning" | "error",
     title?: string
   ) => void;
+  classSignatureLabel?: string;
+  headSignatureLabel?: string;
+  signatureLabelsCustomized?: boolean;
+  onClassSignatureChange?: (val: string) => void;
+  onHeadSignatureChange?: (val: string) => void;
+  onResetSignatureDefaults?: () => void;
 }
 
 const PRINT_DOCUMENTS: {
@@ -278,8 +287,9 @@ export default function Step5PrintControls({
   madrasaWhatsapp,
   showMadrasaIdentityEdit,
   setShowMadrasaIdentityEdit,
-  isUserLicenseActive,
-  onOpenLicenseModal,
+  isSeatingStale = false,
+  unallocatedStudentsCount = 0,
+  onRefreshSeating,
   onPrintDocument,
   onOpenWhatsAppShareModal,
   workshopOrderRouting,
@@ -363,6 +373,12 @@ export default function Step5PrintControls({
   attendanceGroupBy,
   setAttendanceGroupBy,
   onShowToast,
+  classSignatureLabel = "Class Usthad Signature",
+  headSignatureLabel = "Sadar Muallim (Seal)",
+  signatureLabelsCustomized = false,
+  onClassSignatureChange,
+  onHeadSignatureChange,
+  onResetSignatureDefaults,
 }: Step5PrintControlsProps) {
   const uniqueSelectedTargets = Array.from(new Set(selectedPrintTargets));
 
@@ -392,23 +408,10 @@ export default function Step5PrintControls({
             <span aria-hidden="true">·</span>
             <span>{halls.length} {lang === "ml" ? "ഹാളുകൾ" : "Halls"}</span>
             <span aria-hidden="true">·</span>
-            {isUserLicenseActive ? (
-              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{lang === "ml" ? "പ്രിന്റ് ആക്ടീവ്" : "Print Active"}</span>
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenLicenseModal}
-                className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-800 font-bold underline cursor-pointer"
-              >
-                <Lock className="w-3 h-3" />
-                <span>
-                  {lang === "ml" ? "ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യുക" : "Unlock Print Access"}
-                </span>
-              </button>
-            )}
+            <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{lang === "ml" ? "എല്ലാ പ്രിന്റുകളും സൗജന്യം" : "Free Unlimited Prints"}</span>
+            </span>
           </>
         }
         actions={
@@ -516,6 +519,43 @@ export default function Step5PrintControls({
               <span>Print Complete Package</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* STALE SEATING AUTO-DETECT BANNER IN PRINTING CENTER */}
+      {isSeatingStale && onRefreshSeating && (
+        <div className="p-4 sm:p-5 rounded-3xl bg-amber-50 border border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="text-sm font-bold text-amber-950">
+                {lang === "ml"
+                  ? unallocatedStudentsCount > 0
+                    ? `ശ്രദ്ധിക്കുക: ${unallocatedStudentsCount} കുട്ടികൾ സീറ്റിംഗിലും പ്രിന്റൗട്ടുകളിലും ഉൾപ്പെട്ടിട്ടില്ല!`
+                    : "കുട്ടികളുടെ ലിസ്റ്റിൽ മാറ്റം വന്നിട്ടുണ്ട് — പ്രിന്റ് എടുക്കുന്നതിനു മുമ്പ് റീഫ്രഷ് ചെയ്യുക!"
+                  : unallocatedStudentsCount > 0
+                  ? `Heads Up: ${unallocatedStudentsCount} student(s) are not yet seated and won't appear in printouts!`
+                  : "Student list changed — refresh seating before printing!"}
+              </h3>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {lang === "ml"
+                  ? "സ്റ്റുഡന്റ് ലിസ്റ്റിൽ പുതിയ കുട്ടികളെയോ ഡിവിഷനുകളെയോ ചേർത്ത ശേഷം സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യാത്തതിനാലാണ് പ്രിന്റൗട്ടുകളിൽ വരാത്തത്. ഒറ്റ ക്ലിക്കിൽ ശരിയാക്കാൻ 'സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യുക' അമർത്തുക."
+                  : "Hall Tickets, Desk Labels, Attendance Sheets, and Door Notices use seated allocations. Click Refresh Seating to include all latest students before printing."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshSeating}
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className="w-4 h-4 shrink-0" />
+            <span>
+              {lang === "ml" ? "സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യുക" : "Refresh Seating"}
+            </span>
+          </button>
         </div>
       )}
 
@@ -1679,6 +1719,67 @@ export default function Step5PrintControls({
               </div>
             </div>
           )}
+
+          {/* 6. SIGNATURE LABELS (HALL TICKET, MARKLIST, ATTENDANCE, VERIFICATION, DOOR NOTICE) */}
+          {(onClassSignatureChange || onHeadSignatureChange) &&
+            ["hallTickets", "marklist", "attendance", "studentVerification", "doorNotice", "masterList", "visualSeatingMap"].includes(
+              printTarget
+            ) && (
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/80 pb-2.5">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                      {lang === "ml"
+                        ? "ഒപ്പ് ലേബലുകൾ (Signature Labels)"
+                        : "Signature & Seal Labels"}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {signatureLabelsCustomized
+                        ? lang === "ml"
+                          ? "മാനുവൽ ആയി എഡിറ്റ് ചെയ്തത് · ഹാൾ ടിക്കറ്റ്, മാർക്ക്ലിസ്റ്റ്, അറ്റൻഡൻസ് ഷീറ്റ് എന്നിവയിലെല്ലാം ഒരുപോലെ മാറും."
+                          : "Custom edited · Applies across Hall Tickets, Marklists & Attendance sheets."
+                        : lang === "ml"
+                        ? "സ്ഥാപനത്തിന്റെ പേര് അനുസരിച്ച് ഓട്ടോ-സെറ്റ് ചെയ്തത് · ആവശ്യമെങ്കിൽ താഴെ മാനുവലായി മാറ്റാം."
+                        : "Auto-detected from institution name · Edit directly below if needed."}
+                    </p>
+                  </div>
+                  {signatureLabelsCustomized && onResetSignatureDefaults && (
+                    <button
+                      type="button"
+                      onClick={onResetSignatureDefaults}
+                      className="self-start sm:self-auto px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{lang === "ml" ? "ഓട്ടോ ഡിഫോൾട്ട് ആക്കുക" : "Reset to Auto"}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      {lang === "ml" ? "ക്ലാസ് ഒപ്പ് ലേബൽ" : "Class Teacher / Usthad Signature Label"}
+                    </label>
+                    <input
+                      type="text"
+                      value={classSignatureLabel}
+                      onChange={(e) => onClassSignatureChange?.(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      {lang === "ml" ? "സ്ഥാപന മേധാവി ഒപ്പ് ലേബൽ" : "Principal / Headmaster / Sadar Label"}
+                    </label>
+                    <input
+                      type="text"
+                      value={headSignatureLabel}
+                      onChange={(e) => onHeadSignatureChange?.(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
         </div>
       )}
     </div>

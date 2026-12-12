@@ -17,13 +17,24 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 200 && !id.matches('.*[/\\\\].*');
     }
 
+    function adminDocPath(id) {
+      return /databases/$(database)/documents/admins/$(id);
+    }
+
+    function isAdminDocSuperAdmin(id) {
+      return exists(adminDocPath(id)) && (
+        !('role' in get(adminDocPath(id)).data) ||
+        get(adminDocPath(id)).data.role == 'superadmin'
+      );
+    }
+
     function isSuperAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email_verified == true && request.auth.token.email != null && request.auth.token.email.lower() in [
-          "edavachalniyas@gmail.com",
-          "accounts@madrasaseating.com"
-        ]) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        (request.auth.token.email_verified == true && request.auth.token.email != null && (
+          request.auth.token.email.lower() == "edavachalniyas@gmail.com" ||
+          isAdminDocSuperAdmin(request.auth.token.email.lower().replace('[^a-zA-Z0-9_.-]', '_'))
+        )) ||
+        isAdminDocSuperAdmin(request.auth.uid)
       );
     }
 
@@ -65,7 +76,7 @@ service cloud.firestore {
           'resultPublishConfig', 'publishHistory', 'applicableClasses', 'dailyTimeWindow',
           'allowUsthadParentUnlock', 'classParentOverrides',
           'unlockedParentStudentIds', 'includeExamMarksInBestStudent', 'teamSpiritEnabled',
-          'parentSecurityEnabled', 'parentPinSource', 'questions',
+          'parentSecurityEnabled', 'parentPinSource', 'uiStyle', 'questions',
           'records', 'ownerUid', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 200
@@ -104,6 +115,7 @@ service cloud.firestore {
         && (!('teamSpiritEnabled' in data) || data.teamSpiritEnabled is bool)
         && (!('parentSecurityEnabled' in data) || data.parentSecurityEnabled is bool)
         && (!('parentPinSource' in data) || (data.parentPinSource is string && data.parentPinSource.size() <= 40))
+        && (!('uiStyle' in data) || (data.uiStyle is string && data.uiStyle in ['classic', 'gamified']))
         && data.questions is list && data.questions.size() <= 100
         && data.records is map
         && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)))
@@ -145,14 +157,22 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
+
     match /admins/{adminId} {
-      allow get: if isSignedIn() && (request.auth.uid == adminId || isSuperAdmin());
+      allow get: if isSignedIn() && (
+        request.auth.uid == adminId ||
+        (request.auth.token.email_verified == true && request.auth.token.email != null && request.auth.token.email.lower().replace('[^a-zA-Z0-9_.-]', '_') == adminId) ||
+        isSuperAdmin()
+      );
       allow list: if isSuperAdmin();
       allow write: if isSuperAdmin();
     }
 
     match /institutions/{institutionId} {
-      allow get: if isValidId(institutionId);
+      allow get: if isSignedIn() && isValidId(institutionId) && (
+        request.auth.uid == institutionId ||
+        isSuperAdmin()
+      );
       allow list: if isSuperAdmin();
       allow create: if isSignedIn() && isValidId(institutionId) && (
         request.auth.uid == institutionId ||
@@ -165,7 +185,10 @@ service cloud.firestore {
     }
 
     match /institutions/{institutionId}/data/{docId} {
-      allow get: if isValidId(institutionId) && isValidId(docId);
+      allow get: if isValidId(institutionId) && isValidId(docId) && (
+        (isSignedIn() && (request.auth.uid == institutionId || isSuperAdmin())) ||
+        docId == "examMaster"
+      );
       allow list: if isSignedIn() && (request.auth.uid == institutionId || isSuperAdmin());
       allow write: if isSignedIn() && isValidId(institutionId) && isValidId(docId) && (
         request.auth.uid == institutionId ||
@@ -179,7 +202,8 @@ service cloud.firestore {
     }
 
     match /system_settings/{docId} {
-      allow read: if true;
+      allow get: if docId in ['global_config', 'official_timetables', 'subject_directory', 'hifz_syllabus', 'ads_config'] || isSuperAdmin();
+      allow list: if isSuperAdmin();
       allow write: if isSuperAdmin();
     }
 
@@ -212,18 +236,6 @@ service cloud.firestore {
 
     match /suggestions/{docId} {
       allow read, write: if isSuperAdmin();
-    }
-
-    match /madrasa_licenses/{licenseId} {
-      allow read: if true;
-      allow write: if isSuperAdmin();
-    }
-
-    match /licenseRequests/{requestId} {
-      allow get: if isSignedIn() && (request.auth.uid == requestId || isSuperAdmin());
-      allow list: if isSuperAdmin();
-      allow create, update: if isSignedIn() && isValidId(requestId) && (request.auth.uid == requestId || isSuperAdmin());
-      allow delete: if isSuperAdmin();
     }
   }
 }

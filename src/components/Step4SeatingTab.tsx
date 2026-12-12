@@ -95,6 +95,9 @@ export interface Step4SeatingTabProps {
   halls: ExamHall[];
   seatingResult: SeatingResult | null;
   setSeatingResult: React.Dispatch<React.SetStateAction<SeatingResult | null>>;
+  isSeatingStale?: boolean;
+  unallocatedStudentsCount?: number;
+  onRefreshSeating?: () => void;
   activeShift: "Shift 1" | "Shift 2" | "Shift 3";
   setActiveShift: React.Dispatch<
     React.SetStateAction<"Shift 1" | "Shift 2" | "Shift 3">
@@ -213,6 +216,9 @@ export default function Step4SeatingTab({
   halls,
   seatingResult,
   setSeatingResult,
+  isSeatingStale = false,
+  unallocatedStudentsCount = 0,
+  onRefreshSeating,
   activeShift,
   setActiveShift,
   shiftsCount,
@@ -508,6 +514,43 @@ export default function Step4SeatingTab({
           </div>
         </div>
       </section>
+
+      {/* STALE SEATING AUTO-DETECT BANNER (STUDENT LIST UPDATED AFTER SEATING GENERATION) */}
+      {isSeatingStale && onRefreshSeating && (
+        <div className="p-4 sm:p-5 rounded-3xl bg-amber-50 border border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 no-print">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="text-sm font-bold text-amber-950">
+                {lang === "ml"
+                  ? unallocatedStudentsCount > 0
+                    ? `പുതിയ/മാറ്റിയ ${unallocatedStudentsCount} കുട്ടികൾ നിലവിലെ സീറ്റിംഗിൽ ഉൾപ്പെട്ടിട്ടില്ല!`
+                    : "കുട്ടികളുടെ ലിസ്റ്റിൽ മാറ്റം വന്നിട്ടുണ്ട് — സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യുക!"
+                  : unallocatedStudentsCount > 0
+                  ? `${unallocatedStudentsCount} updated or newly added student(s) are missing from current seating!`
+                  : "Student list changed — refresh seating to sync printouts!"}
+              </h3>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {lang === "ml"
+                  ? "ഹാൾടിക്കറ്റ്, ലേബൽ, ഹാജർ പട്ടിക തുടങ്ങിയ പ്രിന്റൗട്ടുകളിൽ ഈ കുട്ടികളുടെ വിവരങ്ങൾ വരാൻ വലതുവശത്തുള്ള ബട്ടൺ ക്ലിക്ക് ചെയ്ത് സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യുക."
+                  : "Click Refresh Seating so newly added or updated students appear in seating maps and all Step 5 printouts."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshSeating}
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className="w-4 h-4 shrink-0" />
+            <span>
+              {lang === "ml" ? "സീറ്റിംഗ് റീഫ്രഷ് ചെയ്യുക" : "Refresh Seating"}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* GUIDED SHUFFLE MODE CHOICE MODAL (WITH SMART PRE-SHUFFLE TIMETABLE GATE) */}
       {showShuffleChoiceModal && (
@@ -982,8 +1025,8 @@ export default function Step4SeatingTab({
                     </div>
                     <p className="text-xs text-rose-800 mt-1 leading-relaxed">
                       {lang === "ml"
-                        ? "ഹാളുകളുടെ ശേഷി തികയാത്തത് കാരണം താഴെ പറയുന്ന കുട്ടികൾക്ക് സീറ്റ് അലോക്കേറ്റ് ചെയ്യാൻ കഴിഞ്ഞിട്ടില്ല. ദയവായി ഹാളുകളുടെ എണ്ണമോ ബെഞ്ചുകളുടെ എണ്ണമോ വർദ്ധിപ്പിക്കുക."
-                        : "Due to insufficient hall capacity or bench limits, the following students could not be seated. Please increase hall capacity or add more benches."}
+                        ? "ഹാളുകളുടെ ശേഷി തികയാത്തതോ, Step 3-ൽ ഹാളുകൾക്ക് ക്ലാസ്/ഡിവിഷൻ നിയന്ത്രണങ്ങൾ നൽകിയിട്ടുള്ളതോ കാരണം താഴെ പറയുന്ന കുട്ടികൾക്ക് സീറ്റ് അലോക്കേറ്റ് ചെയ്യാൻ കഴിഞ്ഞിട്ടില്ല. അതിനാൽ ഇവർ പ്രിന്റൗട്ടുകളിൽ വരില്ല — ഹാളുകളുടെ ബെഞ്ചുകൾ കൂട്ടുകയോ ഹാൾ ക്ലാസ് നിയന്ത്രണങ്ങൾ പരിശോധിക്കുകയോ ചെയ്യുക."
+                        : "Due to insufficient hall capacity or hall class/division restrictions in Step 3, these students could not be seated and will not appear in printouts. Please increase benches or review hall class/division restrictions."}
                     </p>
                     <div className="flex flex-wrap gap-1.5 mt-3 pt-2.5 border-t border-rose-200/80">
                       {seatingResult.unallocatedStudents.map((st, sIdx) => (

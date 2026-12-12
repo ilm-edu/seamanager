@@ -110,6 +110,7 @@ export default function QuickStudentAddSheet({
     initialStudentToEdit ? "single" : initialMode
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isSavedConfirmation, setIsSavedConfirmation] = useState<boolean>(false);
   const [showPolicySelector, setShowPolicySelector] = useState<boolean>(false);
   const [showPolicyBanner, setShowPolicyBanner] = useState<boolean>(false);
   const [showCustomPinReset, setShowCustomPinReset] = useState<boolean>(
@@ -158,6 +159,7 @@ export default function QuickStudentAddSheet({
   useEffect(() => {
     if (!isOpen) return;
     setStatusMsg(null);
+    setIsSavedConfirmation(false);
     const freshTeams = getStoredMadrasaTeams();
     const freshRules = getStoredMeeladRuleConfig();
     const freshSpirit = getStoredTeamSpiritConfig();
@@ -395,6 +397,7 @@ export default function QuickStudentAddSheet({
     });
 
     onUpsertStudents(upsertedList);
+    setIsSavedConfirmation(true);
     setStatusMsg(
       `✅ ${batchClass} (Div ${cleanDiv} · ${batchGender === "Male" ? "ആൺ" : "പെൺ"}) — ${upsertedList.length} കുട്ടികളെ എല്ലാ ആപ്പുകളിലേക്കും സേവ് & സിങ്ക് ചെയ്തു!`
     );
@@ -459,6 +462,7 @@ export default function QuickStudentAddSheet({
     );
 
     onUpsertStudents([record]);
+    setIsSavedConfirmation(true);
     setStatusMsg(`✅ ${record.name} (${record.classLevel} · Div ${record.division}) എല്ലാ ആപ്പുകളിലേക്കും സിങ്ക് ചെയ്തു!`);
     if (!editingId) {
       setFormName("");
@@ -478,6 +482,7 @@ export default function QuickStudentAddSheet({
   const handleGenerateRandomPin = () => {
     const pin = String(Math.floor(1000 + Math.random() * 9000));
     setFormCustomPin(pin);
+    setIsSavedConfirmation(false);
   };
 
   const handleShareStudentPinWhatsApp = () => {
@@ -608,6 +613,7 @@ export default function QuickStudentAddSheet({
               type="button"
               onClick={() => {
                 setEditingId(null);
+                setIsSavedConfirmation(false);
                 setActiveTab("batch_names");
               }}
               className={`min-h-[42px] px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
@@ -624,7 +630,10 @@ export default function QuickStudentAddSheet({
 
             <button
               type="button"
-              onClick={() => setActiveTab("single")}
+              onClick={() => {
+                setIsSavedConfirmation(false);
+                setActiveTab("single");
+              }}
               className={`min-h-[42px] px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 activeTab === "single"
                   ? "bg-emerald-600 text-white shadow-xs"
@@ -639,7 +648,10 @@ export default function QuickStudentAddSheet({
 
             <button
               type="button"
-              onClick={() => setActiveTab("excel_csv")}
+              onClick={() => {
+                setIsSavedConfirmation(false);
+                setActiveTab("excel_csv");
+              }}
               className={`min-h-[42px] px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 activeTab === "excel_csv"
                   ? "bg-emerald-600 text-white shadow-xs"
@@ -746,7 +758,14 @@ export default function QuickStudentAddSheet({
 
           {/* TAB 1: EXACT LINE-BY-LINE COHORT ENTRY (1-COL MOBILE -> 2-COL LAPTOP 0-SCROLL) */}
           {activeTab === "batch_names" && (
-            <form id="quick-student-batch-form" onSubmit={handleSaveBatchNames} className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 items-start text-xs">
+            <form
+              id="quick-student-batch-form"
+              onSubmit={handleSaveBatchNames}
+              onChangeCapture={() => {
+                if (isSavedConfirmation) setIsSavedConfirmation(false);
+              }}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 lg:gap-4 items-start text-xs"
+            >
               <div className="lg:col-span-5 space-y-3">
                 <div>
                   <label className="block font-bold mb-1 text-slate-600 dark:text-slate-300">
@@ -868,7 +887,14 @@ export default function QuickStudentAddSheet({
 
           {/* TAB 2: SINGLE ADD / FULL EDIT / PARENT PIN RESET (1-COL MOBILE -> 3/4-COL LAPTOP 0-SCROLL) */}
           {activeTab === "single" && (
-            <form id="quick-student-single-form" onSubmit={handleSaveSingleStudent} className="space-y-2.5 text-xs">
+            <form
+              id="quick-student-single-form"
+              onSubmit={handleSaveSingleStudent}
+              onChangeCapture={() => {
+                if (isSavedConfirmation) setIsSavedConfirmation(false);
+              }}
+              className="space-y-2.5 text-xs"
+            >
               {/* Row 1: Name + Class + Division */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 <div className="sm:col-span-2 lg:col-span-2">
@@ -1335,14 +1361,23 @@ export default function QuickStudentAddSheet({
             isDark ? "border-slate-800 bg-slate-900" : "border-slate-200 bg-slate-50"
           }`}
         >
-          <span className="text-[11px] text-slate-500 font-medium">
-            ആകെ വിദ്യാർത്ഥികൾ: <strong className="font-mono tabular-nums">{students.filter((s) => s.isActive !== false).length}</strong>
-          </span>
+          <div className="min-w-0">
+            {isSavedConfirmation ? (
+              <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>മാറ്റങ്ങൾ സേവ് ചെയ്തു — തുടർന്ന് എഡിറ്റ് ചെയ്യാം അല്ലെങ്കിൽ അടയ്ക്കുക</span>
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-500 font-medium">
+                ആകെ വിദ്യാർത്ഥികൾ: <strong className="font-mono tabular-nums">{students.filter((s) => s.isActive !== false).length}</strong>
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className={`min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer ${
+              className={`min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
                 isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-200" : "bg-slate-200 hover:bg-slate-300 text-slate-800"
               }`}
             >
@@ -1352,11 +1387,19 @@ export default function QuickStudentAddSheet({
               <button
                 type="submit"
                 form="quick-student-batch-form"
-                className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer whitespace-nowrap"
+                className={`min-h-[44px] px-5 font-extrabold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer whitespace-nowrap transition-colors ${
+                  isSavedConfirmation
+                    ? "bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/50"
+                    : isDark
+                    ? "bg-sky-600 hover:bg-sky-500 text-white"
+                    : "bg-slate-900 hover:bg-slate-800 text-white"
+                }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  {batchClass} (Div {batchDivision} · {batchGender === "Male" ? "ആൺ" : "പെൺ"}) സേവ്
+                  {isSavedConfirmation
+                    ? "സേവ് ചെയ്തു ✓"
+                    : `${batchClass} (Div ${batchDivision} · ${batchGender === "Male" ? "ആൺ" : "പെൺ"}) സേവ്`}
                 </span>
               </button>
             )}
@@ -1364,10 +1407,22 @@ export default function QuickStudentAddSheet({
               <button
                 type="submit"
                 form="quick-student-single-form"
-                className="min-h-[44px] px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer whitespace-nowrap"
+                className={`min-h-[44px] px-5 font-extrabold rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer whitespace-nowrap transition-colors ${
+                  isSavedConfirmation
+                    ? "bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-400/50"
+                    : isDark
+                    ? "bg-sky-600 hover:bg-sky-500 text-white"
+                    : "bg-slate-900 hover:bg-slate-800 text-white"
+                }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{editingId ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക" : "വിദ്യാർത്ഥിയെ ചേർക്കുക"}</span>
+                <span>
+                  {isSavedConfirmation
+                    ? "സേവ് ചെയ്തു ✓"
+                    : editingId
+                    ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക"
+                    : "വിദ്യാർത്ഥിയെ ചേർക്കുക"}
+                </span>
               </button>
             )}
           </div>

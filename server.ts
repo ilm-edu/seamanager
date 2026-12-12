@@ -9,7 +9,7 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 app.use(express.json({ limit: "10mb" }));
 
@@ -19,26 +19,32 @@ const TIMETABLES_FILE = path.join(process.cwd(), "timetables.json");
 const SYSTEM_CONFIG_FILE = path.join(process.cwd(), "system_config.json");
 const SUBJECT_DIRECTORY_FILE = path.join(process.cwd(), "subject_directory.json");
 const HIFZ_SYLLABUS_FILE = path.join(process.cwd(), "hifz_syllabus.json");
+const LINKED_DEVICES_FILE = path.join(process.cwd(), "linked_devices.json");
+const WORKSPACE_SYNC_FILE = path.join(process.cwd(), "workspace_sync.json");
 
-function isAuthorizedAdminOrAccounts(email: string | undefined): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  if (clean === "edavachalniyas@gmail.com" || clean === "accounts@madrasaseating.com") return true;
-
+function readServerSystemConfigSafe(): any {
   try {
     if (fs.existsSync(SYSTEM_CONFIG_FILE)) {
-      const cfg = JSON.parse(fs.readFileSync(SYSTEM_CONFIG_FILE, "utf-8"));
-      if (Array.isArray(cfg.superAdmins)) {
-        if (cfg.superAdmins.some((a: any) => a.email && a.email.toLowerCase() === clean)) return true;
-      }
-      if (Array.isArray(cfg.accountsUsers)) {
-        if (cfg.accountsUsers.some((u: any) => u.email && u.email.toLowerCase() === clean)) return true;
-      }
+      return JSON.parse(fs.readFileSync(SYSTEM_CONFIG_FILE, "utf-8"));
     }
-  } catch (e) {}
+  } catch {}
+  return null;
+}
 
+function isAuthorizedSuperAdmin(email: string | undefined): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  if (clean === "edavachalniyas@gmail.com") return true;
+
+  const cfg = readServerSystemConfigSafe();
+  if (cfg && Array.isArray(cfg.superAdmins)) {
+    if (cfg.superAdmins.some((a: any) => a?.email && String(a.email).trim().toLowerCase() === clean)) {
+      return true;
+    }
+  }
   return false;
 }
+
 
 const FIREBASE_APPLET_CONFIG_FILE = path.join(process.cwd(), "firebase-applet-config.json");
 let cachedFirebaseConfig: { projectId: string; apiKey: string; firestoreDatabaseId: string } | null = null;
@@ -297,6 +303,12 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
 
 const verifiedTokenCache = new Map<string, { uid: string; email: string; expiresAt: number }>();
 const verifiedSessionCache = new Map<string, { uid: string; email: string; emailVerified: boolean; expiresAt: number }>();
+const AUTH_CACHE_TTL_MS = 30 * 1000;
+
+function clearServerAuthCaches() {
+  verifiedTokenCache.clear();
+  verifiedSessionCache.clear();
+}
 
 async function verifyFirebaseSessionToken(
   idToken: string
@@ -329,7 +341,7 @@ async function verifyFirebaseSessionToken(
       email: user.email ? String(user.email).toLowerCase() : "",
       emailVerified: Boolean(user.emailVerified),
     };
-    verifiedSessionCache.set(idToken, { ...info, expiresAt: now + 2 * 60 * 1000 });
+    verifiedSessionCache.set(idToken, { ...info, expiresAt: now + AUTH_CACHE_TTL_MS });
     if (verifiedSessionCache.size > 300) {
       const firstKey = verifiedSessionCache.keys().next().value;
       if (firstKey) verifiedSessionCache.delete(firstKey);
@@ -351,7 +363,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
   const session = await verifyFirebaseSessionToken(idToken);
   if (!session || !session.email || !session.emailVerified) return null;
   const info = { uid: session.uid, email: session.email };
-  verifiedTokenCache.set(idToken, { ...info, expiresAt: now + 2 * 60 * 1000 });
+  verifiedTokenCache.set(idToken, { ...info, expiresAt: now + AUTH_CACHE_TTL_MS });
   if (verifiedTokenCache.size > 200) {
     const firstKey = verifiedTokenCache.keys().next().value;
     if (firstKey) verifiedTokenCache.delete(firstKey);
@@ -393,13 +405,155 @@ function doesUsthadStoreMatchOwner(uid: string, rawKey: string, normKey: string)
   return false;
 }
 
+// ==========================================
+// PERSISTENT LINKED DEVICES & DEVICE SESSION VERIFICATION
+// ==========================================
+interface LinkedDeviceRecord {
+  deviceId: string;
+  tokenHash: string;
+  ownerUid: string;
+  ownerEmail: string;
+  ownerDisplayName: string;
+  institutionProfile?: any;
+  authMethod: "google_primary" | "qr_link";
+  deviceName: string;
+  deviceType: "mobile" | "tablet" | "desktop";
+  browser: string;
+  os: string;
+  ipSummary: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: number;
+  revoked: boolean;
+  revokedAt?: string;
+  approvedByDeviceId?: string;
+}
+
+let linkedDevicesCache: Record<string, LinkedDeviceRecord> | null = null;
+let lastDevicesFlushAt = 0;
+
+function loadLinkedDevices(): Record<string, LinkedDeviceRecord> {
+  if (linkedDevicesCache) return linkedDevicesCache;
+  try {
+    if (fs.existsSync(LINKED_DEVICES_FILE)) {
+      linkedDevicesCache = JSON.parse(fs.readFileSync(LINKED_DEVICES_FILE, "utf-8")) || {};
+      return linkedDevicesCache!;
+    }
+  } catch (e) {
+    console.error("Failed to read linked_devices.json:", e);
+  }
+  linkedDevicesCache = {};
+  return linkedDevicesCache;
+}
+
+function saveLinkedDevices(devices: Record<string, LinkedDeviceRecord>) {
+  linkedDevicesCache = devices;
+  try {
+    fs.writeFileSync(LINKED_DEVICES_FILE, JSON.stringify(devices, null, 2), "utf-8");
+    lastDevicesFlushAt = Date.now();
+  } catch (e) {
+    console.error("Failed to write linked_devices.json:", e);
+  }
+}
+
+let workspaceSyncCache: Record<string, any> | null = null;
+function loadWorkspaceSyncStore(): Record<string, any> {
+  if (workspaceSyncCache) return workspaceSyncCache;
+  try {
+    if (fs.existsSync(WORKSPACE_SYNC_FILE)) {
+      workspaceSyncCache = JSON.parse(fs.readFileSync(WORKSPACE_SYNC_FILE, "utf-8")) || {};
+      return workspaceSyncCache!;
+    }
+  } catch (e) {
+    console.error("Failed to read workspace_sync.json:", e);
+  }
+  workspaceSyncCache = {};
+  return workspaceSyncCache;
+}
+
+function saveWorkspaceSyncStore(store: Record<string, any>) {
+  workspaceSyncCache = store;
+  try {
+    fs.writeFileSync(WORKSPACE_SYNC_FILE, JSON.stringify(store, null, 2), "utf-8");
+  } catch (e) {
+    console.error("Failed to write workspace_sync.json:", e);
+  }
+}
+
+function verifyDeviceTokenDirect(rawToken: string): {
+  valid: boolean;
+  revoked?: boolean;
+  expired?: boolean;
+  device?: LinkedDeviceRecord;
+} {
+  const clean = String(rawToken || "").trim();
+  if (!clean || !clean.startsWith("ds_") || clean.length < 24) {
+    return { valid: false };
+  }
+  const hash = serverSha256Hex(clean);
+  const devices = loadLinkedDevices();
+  const matched = Object.values(devices).find((d) => d && d.tokenHash === hash);
+  if (!matched) {
+    return { valid: false, revoked: true };
+  }
+  if (matched.revoked) {
+    return { valid: false, revoked: true, device: matched };
+  }
+  const now = Date.now();
+  if (matched.expiresAt && matched.expiresAt < now) {
+    return { valid: false, expired: true, device: matched };
+  }
+  // Sliding activity update (30-day window)
+  matched.lastActiveAt = new Date(now).toISOString();
+  matched.expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+  if (now - lastDevicesFlushAt > 30_000) {
+    saveLinkedDevices(devices);
+  }
+  return { valid: true, device: matched };
+}
+
 async function getBearerSessionFromRequest(
   req: express.Request
-): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
+): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  authType?: "firebase" | "device";
+  deviceId?: string;
+  deviceName?: string;
+} | null> {
   const authHeader = (req.headers["authorization"] as string) || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!token) return null;
-  return verifyFirebaseSessionToken(token);
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+
+  if (bearerToken && !bearerToken.startsWith("ds_")) {
+    const fb = await verifyFirebaseSessionToken(bearerToken);
+    if (fb) {
+      return { ...fb, authType: "firebase" };
+    }
+  }
+
+  const deviceToken =
+    (typeof req.headers["x-device-session"] === "string" ? req.headers["x-device-session"].trim() : "") ||
+    (bearerToken.startsWith("ds_") ? bearerToken : "");
+
+  if (deviceToken) {
+    const devCheck = verifyDeviceTokenDirect(deviceToken);
+    if (devCheck.valid && devCheck.device) {
+      return {
+        uid: devCheck.device.ownerUid,
+        email: devCheck.device.ownerEmail || "",
+        emailVerified: false, // QR-linked sessions never elevate to Google-verified SuperAdmin routes
+        authType: "device",
+        deviceId: devCheck.device.deviceId,
+        deviceName: devCheck.device.deviceName,
+      };
+    }
+    if (devCheck.revoked || devCheck.expired) {
+      (req as any).deviceSessionRevoked = true;
+    }
+  }
+
+  return null;
 }
 
 async function requireSuperAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -410,13 +564,14 @@ async function requireSuperAdmin(req: express.Request, res: express.Response, ne
     return;
   }
   const verified = await verifyFirebaseIdToken(token);
-  if (!verified || !isAuthorizedAdminOrAccounts(verified.email)) {
+  if (!verified || !isAuthorizedSuperAdmin(verified.email)) {
     res.status(403).json({ error: "Forbidden: Verified SuperAdmin authorization required." });
     return;
   }
   (req as any).verifiedAdminEmail = verified.email;
   next();
 }
+
 
 // Clean Slate: No hardcoded default board timetables
 const defaultOfficialTimetables: any[] = [];
@@ -661,128 +816,19 @@ app.post("/api/official-timetables/restore", requireSuperAdmin, (req, res) => {
   }
 });
 
-// Seed mock submitted Madrasas if not existing
-const seedSubmissions = [
-  {
-    id: "sub-1",
-    name: "Darul Huda Madrasa",
-    regNo: "SK-2015",
-    place: "Valanchery",
-    phone: "9845112233",
-    submittedAt: new Date().toISOString(),
-    hasExcel: true,
-    students: [
-      {
-        id: "sub-s-1",
-        admissionNumber: "1501",
-        name: "Muhammed Ameen",
-        arabicName: "محمد أمين",
-        gender: "Male",
-        dob: "2015-04-10",
-        fatherName: "Mujeeb Rahman",
-        phone: "9845112233",
-        address: "Valanchery, Malappuram",
-        classLevel: "Class 5",
-        division: "A",
-        shift: "Shift 1"
-      },
-      {
-        id: "sub-s-2",
-        admissionNumber: "1502",
-        name: "Fathima Rifa",
-        arabicName: "فاطمة ريفا",
-        gender: "Female",
-        dob: "2015-08-14",
-        fatherName: "Mujeeb Rahman",
-        phone: "9845112233",
-        address: "Valanchery, Malappuram",
-        classLevel: "Class 5",
-        division: "A",
-        shift: "Shift 1"
-      },
-      {
-        id: "sub-s-3",
-        admissionNumber: "1503",
-        name: "Ahmad Kabir",
-        arabicName: "أحمد كبير",
-        gender: "Male",
-        dob: "2014-02-19",
-        fatherName: "Kabeer",
-        phone: "9845112233",
-        address: "Valanchery, Malappuram",
-        classLevel: "Class 6",
-        division: "B",
-        shift: "Shift 2"
-      },
-      {
-        id: "sub-s-3b",
-        admissionNumber: "1504",
-        name: "Safa Fathima",
-        arabicName: "صفا فاطمة",
-        gender: "Female",
-        dob: "2014-05-12",
-        fatherName: "Siddique",
-        phone: "9845112233",
-        address: "Valanchery, Malappuram",
-        classLevel: "Class 6",
-        division: "A",
-        shift: "Shift 2"
-      }
-    ]
-  },
-  {
-    id: "sub-2",
-    name: "Noorul Islam Madrasa",
-    regNo: "SK-4409",
-    place: "Perinthalmanna",
-    phone: "9447334455",
-    submittedAt: new Date().toISOString(),
-    hasExcel: false,
-    students: [
-      {
-        id: "sub-s-4",
-        admissionNumber: "4401",
-        name: "Aisha Minha",
-        arabicName: "عائشة منها",
-        gender: "Female",
-        dob: "2015-05-12",
-        fatherName: "Rasheed",
-        phone: "9447334455",
-        address: "Perinthalmanna, Malappuram",
-        classLevel: "Class 5",
-        division: "B",
-        shift: "Shift 1"
-      },
-      {
-        id: "sub-s-5",
-        admissionNumber: "4402",
-        name: "Ibrahim Kutty",
-        arabicName: "إبراهيم كتي",
-        gender: "Male",
-        dob: "2014-11-22",
-        fatherName: "Saidu",
-        phone: "9447334455",
-        address: "Perinthalmanna, Malappuram",
-        classLevel: "Class 6",
-        division: "A",
-        shift: "Shift 2"
-      }
-    ]
-  }
-];
-
 function loadSubmissions(): any[] {
   try {
     if (fs.existsSync(SUBMISSIONS_FILE)) {
       const data = fs.readFileSync(SUBMISSIONS_FILE, "utf8");
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
     } else {
-      fs.writeFileSync(SUBMISSIONS_FILE, JSON.stringify(seedSubmissions, null, 2), "utf8");
-      return seedSubmissions;
+      fs.writeFileSync(SUBMISSIONS_FILE, JSON.stringify([], null, 2), "utf8");
+      return [];
     }
   } catch (err) {
     console.error("Error loading submissions:", err);
-    return seedSubmissions;
+    return [];
   }
 }
 
@@ -794,45 +840,81 @@ function saveSubmissions(subs: any[]) {
   }
 }
 
-// Get all submissions
-app.get("/api/submissions", (req, res) => {
+// Get all submissions (SuperAdmin only)
+app.get("/api/submissions", requireSuperAdmin, (req, res) => {
   const subs = loadSubmissions();
   res.json({ submissions: subs });
 });
 
 // Add a new submission / lead from public portal or registration
-app.post("/api/submissions", (req, res) => {
-  const { id, name, regNo, place, phone, email, students, hasExcel } = req.body;
+app.post("/api/submissions", async (req, res) => {
+  const { id, name, regNo, place, phone, email, students, hasExcel } = req.body || {};
   if (!name || !phone) {
     res.status(400).json({ error: "Name and Phone are required." });
     return;
   }
 
+  const session = await getBearerSessionFromRequest(req);
   const subs = loadSubmissions();
-  // Check if exists by id, or matching name + phone
-  const existingIdx = subs.findIndex(s => (id && s.id === id) || (s.phone === phone && s.name.toLowerCase() === name.toLowerCase()));
+  const cleanName = String(name).trim();
+  const cleanPhone = String(phone).trim();
+  const existingIdx = subs.findIndex(
+    (s) =>
+      (id && s.id === id) ||
+      (s.phone === cleanPhone && String(s.name || "").trim().toLowerCase() === cleanName.toLowerCase())
+  );
+
   if (existingIdx !== -1) {
+    const existing = subs[existingIdx] as any;
+    const isOwnerOrAdmin =
+      (session && isAuthorizedSuperAdmin(session.email)) ||
+      (session && existing.ownerUid && existing.ownerUid === session.uid) ||
+      (session && id && id === session.uid);
+
+    if (!isOwnerOrAdmin) {
+      // Do not allow unauthenticated overwrite or leakage of existing submission records
+      const duplicateSafeId = "sub-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex");
+      const newSub = {
+        id: duplicateSafeId,
+        ...(session?.uid ? { ownerUid: session.uid } : {}),
+        name: cleanName,
+        regNo: regNo || "REG-2026",
+        place: place || "Kerala",
+        phone: cleanPhone,
+        email: email || "",
+        submittedAt: new Date().toISOString(),
+        hasExcel: !!hasExcel,
+        students: Array.isArray(students) ? students : []
+      };
+      subs.unshift(newSub);
+      saveSubmissions(subs);
+      res.json({ success: true, id: newSub.id });
+      return;
+    }
+
     subs[existingIdx] = {
-      ...subs[existingIdx],
-      name,
-      regNo: regNo || subs[existingIdx].regNo,
-      place: place || subs[existingIdx].place,
-      phone: phone || subs[existingIdx].phone,
-      email: email || subs[existingIdx].email,
-      students: Array.isArray(students) && students.length > 0 ? students : subs[existingIdx].students,
+      ...existing,
+      ...(session?.uid && !existing.ownerUid ? { ownerUid: session.uid } : {}),
+      name: cleanName,
+      regNo: regNo || existing.regNo,
+      place: place || existing.place,
+      phone: cleanPhone || existing.phone,
+      email: email || existing.email,
+      students: Array.isArray(students) && students.length > 0 ? students : existing.students,
       updatedAt: new Date().toISOString()
     };
     saveSubmissions(subs);
-    res.json({ success: true, submission: subs[existingIdx] });
+    res.json({ success: true, id: subs[existingIdx].id });
     return;
   }
 
   const newSub = {
     id: id || "sub-" + Date.now(),
-    name,
+    ...(session?.uid ? { ownerUid: session.uid } : {}),
+    name: cleanName,
     regNo: regNo || "REG-2026",
     place: place || "Kerala",
-    phone,
+    phone: cleanPhone,
     email: email || "",
     submittedAt: new Date().toISOString(),
     hasExcel: !!hasExcel,
@@ -841,7 +923,7 @@ app.post("/api/submissions", (req, res) => {
 
   subs.unshift(newSub);
   saveSubmissions(subs);
-  res.json({ success: true, submission: newSub });
+  res.json({ success: true, id: newSub.id });
 });
 
 // Update submission details by SuperAdmin
@@ -894,36 +976,193 @@ app.delete("/api/submissions/:id", requireSuperAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-// Permanent delete user & data by SuperAdmin
+// Permanent delete user & all related server caches/aliases by SuperAdmin
 app.delete("/api/admin/delete-user/:id", requireSuperAdmin, (req, res) => {
   try {
-
-    const { id } = req.params;
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
     if (!id) {
       res.status(400).json({ error: "Missing user ID" });
       return;
     }
 
-    // 1. Delete from tracked users
+    const hintRegNo = typeof req.query.regNo === "string" ? req.query.regNo.trim() : "";
+    const hintPhone = typeof req.query.phone === "string" ? req.query.phone.trim() : "";
+    const hintEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
+    const hintName = typeof req.query.name === "string" ? req.query.name.trim() : "";
+
     let tracked = loadTrackedUsers();
-    tracked = tracked.filter(u => u.id !== id);
+    let subs = loadSubmissions();
+
+    // Collect all identifiers before deleting so every license/backup/cache alias gets cleaned
+    const matchedTracked = tracked.filter((u) => u.id === id);
+    const matchedSubs = subs.filter((s: any) => s.id === id || s.ownerUid === id);
+
+    const aliasKeys = new Set<string>([id]);
+    const phone10Set = new Set<string>();
+    const emailSet = new Set<string>();
+    const regNoSet = new Set<string>();
+
+    const collectIdentity = (rec: any) => {
+      if (!rec) return;
+      if (rec.id) aliasKeys.add(String(rec.id).trim());
+      if (rec.madrasaId) aliasKeys.add(String(rec.madrasaId).trim());
+      if (rec.regNo) {
+        const r = String(rec.regNo).trim();
+        if (r && r.toLowerCase() !== "reg-2026" && r.toLowerCase() !== "direct-active") {
+          aliasKeys.add(r);
+          regNoSet.add(r.toLowerCase());
+        }
+      }
+      if (rec.name) {
+        const n = String(rec.name).trim();
+        if (n && n.toLowerCase() !== "registered madrasa") aliasKeys.add(n);
+      }
+      if (rec.email) {
+        const em = String(rec.email).trim().toLowerCase();
+        if (em) {
+          aliasKeys.add(em);
+          emailSet.add(em);
+        }
+      }
+      if (rec.phone) {
+        const rawP = String(rec.phone).trim();
+        const cp = rawP.replace(/\D/g, "");
+        const p10 = cp.slice(-10);
+        if (rawP) aliasKeys.add(rawP);
+        if (cp) aliasKeys.add(cp);
+        if (p10.length === 10) {
+          aliasKeys.add(p10);
+          aliasKeys.add(`91${p10}`);
+          phone10Set.add(p10);
+        }
+      }
+    };
+
+    collectIdentity({ regNo: hintRegNo, phone: hintPhone, email: hintEmail, name: hintName });
+    matchedTracked.forEach(collectIdentity);
+    matchedSubs.forEach(collectIdentity);
+
+    // 1. Delete from tracked users
+    tracked = tracked.filter((u) => {
+      if (u.id === id) return false;
+      const uEmail = (u.email || "").trim().toLowerCase();
+      if (uEmail && emailSet.has(uEmail)) return false;
+      const uP10 = (u.phone || "").replace(/\D/g, "").slice(-10);
+      if (uP10.length === 10 && phone10Set.has(uP10)) return false;
+      return true;
+    });
     saveTrackedUsers(tracked);
 
     // 2. Delete from submissions
-    let subs = loadSubmissions();
-    subs = subs.filter(s => s.id !== id);
+    subs = subs.filter((s: any) => {
+      if (s.id === id || s.ownerUid === id) return false;
+      const sEmail = (s.email || "").trim().toLowerCase();
+      if (sEmail && emailSet.has(sEmail)) return false;
+      const sP10 = (s.phone || "").replace(/\D/g, "").slice(-10);
+      if (sP10.length === 10 && phone10Set.has(sP10)) return false;
+      return true;
+    });
     saveSubmissions(subs);
 
-    // 3. Clean from licenses map if present
-    const map = loadLicensesMap();
-    if (map[id]) {
-      delete map[id];
-      saveLicensesMap(map);
-    }
+    // 3. Clean matching cloud_backups.json entries
+    try {
+      if (fs.existsSync(CLOUD_BACKUPS_FILE) && phone10Set.size > 0) {
+        const backups: any[] = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
+        const filteredBackups = backups.filter((b) => {
+          const bp10 = String(b?.phone || "").replace(/\D/g, "").slice(-10);
+          return !(bp10.length === 10 && phone10Set.has(bp10)) && b?.ownerUid !== id;
+        });
+        if (filteredBackups.length !== backups.length) {
+          fs.writeFileSync(CLOUD_BACKUPS_FILE, JSON.stringify(filteredBackups, null, 2), "utf-8");
+        }
+      }
+    } catch {}
 
-    res.json({ success: true, message: "User deleted successfully." });
+    // 5. Clean matching Usthad Portal sync & Tarbiyah/Result server caches
+    try {
+      const uStore = loadUsthadPortalStore();
+      let uChanged = false;
+      if (uStore[id]) {
+        delete uStore[id];
+        uChanged = true;
+      }
+      if (uChanged) saveUsthadPortalStore(uStore);
+    } catch {}
+
+    try {
+      const tarMap = loadTarbiyahCyclesMap();
+      let tChanged = false;
+      Object.keys(tarMap).forEach((k) => {
+        const cycle = tarMap[k];
+        if (cycle?.madrasaId === id || cycle?.ownerUid === id || k === id) {
+          delete tarMap[k];
+          tChanged = true;
+        }
+      });
+      if (tChanged) saveTarbiyahCyclesMap(tarMap);
+    } catch {}
+
+    try {
+      const pubMap = loadPublishedResultsMap();
+      let pChanged = false;
+      Object.keys(pubMap).forEach((k) => {
+        const resDoc = pubMap[k];
+        if (resDoc?.madrasaId === id || resDoc?.ownerUid === id || k === id || k.startsWith(`${id}_`)) {
+          delete pubMap[k];
+          pChanged = true;
+        }
+      });
+      if (pChanged) savePublishedResultsMap(pubMap);
+    } catch {}
+
+    res.json({ success: true, message: "User and all associated server records deleted successfully." });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Scoped or Full Server Cache Cleanup for AdminCleanupModal (SuperAdmin only)
+app.post("/api/admin/cleanup-cache", requireSuperAdmin, (req, res) => {
+  try {
+    const { scope = "workspace", targetMadrasaId } = req.body || {};
+    if (scope === "all") {
+      saveTarbiyahCyclesMap({});
+      savePublishedResultsMap({});
+      res.json({ success: true, cleared: "all" });
+      return;
+    }
+
+    const cleanId = typeof targetMadrasaId === "string" ? targetMadrasaId.trim() : "";
+    if (!cleanId) {
+      res.status(400).json({ error: "Missing targetMadrasaId for workspace cleanup." });
+      return;
+    }
+
+    const tarMap = loadTarbiyahCyclesMap();
+    let tChanged = false;
+    Object.keys(tarMap).forEach((k) => {
+      const c = tarMap[k];
+      if (k === cleanId || c?.madrasaId === cleanId || c?.ownerUid === cleanId) {
+        delete tarMap[k];
+        tChanged = true;
+      }
+    });
+    if (tChanged) saveTarbiyahCyclesMap(tarMap);
+
+    const pubMap = loadPublishedResultsMap();
+    let pChanged = false;
+    Object.keys(pubMap).forEach((k) => {
+      const r = pubMap[k];
+      if (k === cleanId || k.startsWith(`${cleanId}_`) || r?.madrasaId === cleanId || r?.ownerUid === cleanId) {
+        delete pubMap[k];
+        pChanged = true;
+      }
+    });
+    if (pChanged) savePublishedResultsMap(pubMap);
+
+    res.json({ success: true, cleared: "workspace", targetMadrasaId: cleanId });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Cache cleanup failed" });
   }
 });
 
@@ -1191,15 +1430,26 @@ app.patch("/api/crm-users/:id", requireSuperAdmin, (req, res) => {
 // CLOUD BACKUP & RESTORE BY PHONE (Prevent user data loss)
 const CLOUD_BACKUPS_FILE = path.join(process.cwd(), "cloud_backups.json");
 
-app.post("/api/cloud-backup", (req, res) => {
+app.post("/api/cloud-backup", async (req, res) => {
   try {
-    const { phone, madrasaName, regNo, place, payload } = req.body;
+    const session = await getBearerSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: "Authentication required to save cloud backup." });
+      return;
+    }
+
+    const { phone, madrasaName, regNo, place, payload } = req.body || {};
     if (!phone || !payload) {
       res.status(400).json({ error: "Phone and backup payload are required." });
       return;
     }
 
-    const cleanPhone = phone.replace(/[^0-9]/g, "");
+    const cleanPhone = String(phone).replace(/[^0-9]/g, "");
+    if (cleanPhone.length < 7) {
+      res.status(400).json({ error: "Valid phone number is required." });
+      return;
+    }
+
     let backups: any[] = [];
     if (fs.existsSync(CLOUD_BACKUPS_FILE)) {
       try {
@@ -1208,10 +1458,22 @@ app.post("/api/cloud-backup", (req, res) => {
     }
 
     const nowIso = new Date().toISOString();
-    const existingIdx = backups.findIndex(b => b.phone && b.phone.replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10));
-    
+    const existingIdx = backups.findIndex(
+      (b) => b.phone && String(b.phone).replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10)
+    );
+
+    if (existingIdx !== -1) {
+      const existing = backups[existingIdx];
+      const isSuper = session.emailVerified && isAuthorizedSuperAdmin(session.email);
+      if (existing.ownerUid && existing.ownerUid !== session.uid && !isSuper) {
+        res.status(403).json({ error: "Forbidden: You do not own this cloud backup." });
+        return;
+      }
+    }
+
     const record = {
       phone,
+      ownerUid: session.uid,
       madrasaName: madrasaName || "Madrasa",
       regNo: regNo || "",
       place: place || "",
@@ -1232,10 +1494,16 @@ app.post("/api/cloud-backup", (req, res) => {
   }
 });
 
-app.get("/api/cloud-backup/:phone", (req, res) => {
+app.get("/api/cloud-backup/:phone", async (req, res) => {
   try {
-    const cleanPhone = req.params.phone.replace(/[^0-9]/g, "");
-    if (!cleanPhone) {
+    const session = await getBearerSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: "Authentication required to restore cloud backup." });
+      return;
+    }
+
+    const cleanPhone = String(req.params.phone || "").replace(/[^0-9]/g, "");
+    if (cleanPhone.length < 7) {
       res.status(400).json({ error: "Invalid phone number." });
       return;
     }
@@ -1247,22 +1515,39 @@ app.get("/api/cloud-backup/:phone", (req, res) => {
       } catch (e) {}
     }
 
-    const found = backups.find(b => b.phone && b.phone.replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10));
-    if (found) {
-      res.json({ success: true, backup: found });
-    } else {
+    const found = backups.find(
+      (b) => b.phone && String(b.phone).replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10)
+    );
+    if (!found) {
       res.status(404).json({ error: "No cloud backup found for this WhatsApp phone number." });
+      return;
     }
+
+    const isSuper = session.emailVerified && isAuthorizedSuperAdmin(session.email);
+    if (!isSuper && found.ownerUid && found.ownerUid !== session.uid) {
+      res.status(403).json({ error: "Forbidden: You do not have access to this cloud backup." });
+      return;
+    }
+
+    res.json({ success: true, backup: found });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// System Configuration API (Dual-sync with Firestore & Server Persistence)
-app.get("/api/system-config", (req, res) => {
+// System Configuration API (Dual-sync with Firestore & Server Persistence; omits admin/staff email lists for non-privileged callers)
+app.get("/api/system-config", async (req, res) => {
   try {
     if (fs.existsSync(SYSTEM_CONFIG_FILE)) {
       const data = JSON.parse(fs.readFileSync(SYSTEM_CONFIG_FILE, "utf-8"));
+      const session = await getBearerSessionFromRequest(req);
+      const isPrivileged = Boolean(session && session.emailVerified && isAuthorizedSuperAdmin(session.email));
+      if (!isPrivileged && data && typeof data === "object") {
+        const sanitized = { ...data };
+        delete sanitized.superAdmins;
+        res.json({ success: true, config: sanitized });
+        return;
+      }
       res.json({ success: true, config: data });
     } else {
       res.json({ success: true, config: null });
@@ -1284,6 +1569,8 @@ app.post("/api/system-config", requireSuperAdmin, (req, res) => {
       updatedAt: new Date().toISOString()
     };
     fs.writeFileSync(SYSTEM_CONFIG_FILE, JSON.stringify(updated, null, 2), "utf-8");
+    // Invalidate cached Firebase token verifications whenever admin/accounts roles may have changed
+    clearServerAuthCaches();
     res.json({ success: true, config: updated });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1380,176 +1667,6 @@ app.post("/api/hifz-syllabus", requireSuperAdmin, (req, res) => {
   }
 });
 
-// Madrasa Print Licenses API (Dual-sync with Server & Cloud Firestore)
-const MADRASA_LICENSES_FILE = path.join(process.cwd(), "madrasa_licenses.json");
-let licensesMemoryCache: Record<string, any> | null = null;
-
-function loadLicensesMap(): Record<string, any> {
-  if (licensesMemoryCache) return licensesMemoryCache;
-  try {
-    if (fs.existsSync(MADRASA_LICENSES_FILE)) {
-      licensesMemoryCache = JSON.parse(fs.readFileSync(MADRASA_LICENSES_FILE, "utf-8"));
-      return licensesMemoryCache || {};
-    }
-  } catch (e) {}
-  licensesMemoryCache = {};
-  return licensesMemoryCache;
-}
-
-function saveLicensesMap(map: Record<string, any>) {
-  licensesMemoryCache = map;
-  try {
-    fs.writeFileSync(MADRASA_LICENSES_FILE, JSON.stringify(map, null, 2), "utf-8");
-  } catch (e) {}
-}
-
-app.get("/api/licenses", (req, res) => {
-  try {
-    const map = loadLicensesMap();
-    res.json({ success: true, licenses: map });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Single Madrasa License Verification Endpoint (Authoritative Server Check with Multi-Key Lookup)
-app.get("/api/licenses/verify/:key", (req, res) => {
-  try {
-    const rawKey = req.params.key;
-    const cleanKey = decodeURIComponent(rawKey || "").trim();
-    if (!cleanKey) {
-      res.json({ success: true, isPaid: false });
-      return;
-    }
-    const map = loadLicensesMap();
-    let lic = map[cleanKey];
-
-    if (!lic) {
-      const cleanPhone = cleanKey.replace(/\D/g, "");
-      const p10 = cleanPhone.slice(-10);
-      if (p10.length === 10) {
-        lic = map[p10] || map[`91${p10}`];
-      }
-    }
-
-    if (!lic) {
-      lic = Object.values(map).find((item: any) => {
-        if (!item) return false;
-        if (item.email && item.email.trim().toLowerCase() === cleanKey.toLowerCase()) return true;
-        if (item.regNo && item.regNo.trim().toLowerCase() === cleanKey.toLowerCase()) return true;
-        if (item.madrasaName && item.madrasaName.trim().toLowerCase() === cleanKey.toLowerCase()) return true;
-        if (item.phone) {
-          const itemP = String(item.phone).replace(/\D/g, "").slice(-10);
-          const reqP = cleanKey.replace(/\D/g, "").slice(-10);
-          if (itemP && reqP && itemP.length === 10 && itemP === reqP) return true;
-        }
-        return false;
-      });
-    }
-
-    if (!lic) {
-      res.json({ success: true, isPaid: false });
-      return;
-    }
-    const isPaid = lic.status === "paid" && (!lic.expiresAt || new Date(lic.expiresAt).getTime() > Date.now());
-    res.json({ success: true, isPaid, license: lic });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/licenses", requireSuperAdmin, (req, res) => {
-  try {
-    const payload = req.body;
-    if (!payload || typeof payload !== "object") {
-      res.status(400).json({ error: "Invalid license payload" });
-      return;
-    }
-
-    const current = loadLicensesMap();
-    let updated = { ...current };
-    
-    if (payload.madrasaId || payload.regNo || payload.madrasaName || payload.phone || payload.email) {
-      const key = payload.madrasaId || payload.regNo || payload.madrasaName || payload.phone || payload.email;
-      const licObj = {
-        ...payload,
-        updatedAt: new Date().toISOString()
-      };
-      updated[key] = licObj;
-      if (payload.regNo) updated[payload.regNo] = licObj;
-      if (payload.madrasaName) updated[payload.madrasaName] = licObj;
-      if (payload.email) updated[String(payload.email).trim().toLowerCase()] = licObj;
-      if (payload.phone) {
-        const cleanPhone = String(payload.phone).replace(/\D/g, "");
-        const p10 = cleanPhone.slice(-10);
-        if (p10.length === 10) {
-          updated[p10] = licObj;
-          updated[`91${p10}`] = licObj;
-        }
-      }
-    } else {
-      updated = { ...current, ...payload };
-    }
-    
-    saveLicensesMap(updated);
-    res.json({ success: true, licenses: updated });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/licenses/activate", requireSuperAdmin, (req, res) => {
-  try {
-    const { key, madrasaName, regNo, phone, email, plan, durationMonths, amountPaid, activatedBy, notes } = req.body || {};
-    if (!key && !regNo && !madrasaName && !phone && !email) {
-      res.status(400).json({ error: "Missing madrasa key or identity" });
-      return;
-    }
-
-    const adminEmail = (req as any).verifiedAdminEmail || activatedBy || "superadmin";
-
-    const primaryKey = key || regNo || madrasaName || phone || email;
-    const current = loadLicensesMap();
-    const months = Number(durationMonths) || 12;
-    const expiresAt = new Date(Date.now() + months * 30 * 24 * 3600 * 1000).toISOString();
-    const detectedEmail = email || (String(primaryKey).includes("@") ? String(primaryKey).trim().toLowerCase() : undefined);
-    
-    const licenseObj = {
-      madrasaId: primaryKey,
-      madrasaName: madrasaName || primaryKey,
-      regNo: regNo || "",
-      phone: phone || "",
-      email: detectedEmail,
-      status: "paid",
-      plan: plan || "bundle",
-      durationMonths: months,
-      amountPaid: amountPaid ?? 399,
-      activatedAt: new Date().toISOString(),
-      expiresAt,
-      activatedBy: adminEmail,
-      notes: notes || "Activated via WhatsApp payment verification"
-    };
-
-    current[primaryKey] = licenseObj;
-    if (regNo) current[regNo] = licenseObj;
-    if (madrasaName) current[madrasaName] = licenseObj;
-    if (detectedEmail) current[detectedEmail] = licenseObj;
-    if (phone) {
-      const cleanPhone = String(phone).replace(/\D/g, "");
-      const p10 = cleanPhone.slice(-10);
-      if (p10.length === 10) {
-        current[p10] = licenseObj;
-        current[`91${p10}`] = licenseObj;
-      }
-    }
-
-    saveLicensesMap(current);
-    res.json({ success: true, license: licenseObj });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // Published Exam Results & Tarbiyah Cycles Server Cache (Zero-Cost Free-Tier Optimizer)
 const PUBLISHED_RESULTS_FILE = path.join(process.cwd(), "published_results.json");
 const TARBIYAH_CYCLES_FILE = path.join(process.cwd(), "tarbiyah_cycles.json");
@@ -1595,6 +1712,192 @@ function saveTarbiyahCyclesMap(map: Record<string, any>) {
   } catch (e) {}
 }
 
+function sumNumericMapValues(m: any): number {
+  if (!m || typeof m !== "object") return 0;
+  return Object.values(m).reduce<number>((s, v) => s + (Number(v) || 0), 0);
+}
+
+function mergeTarbiyahPeriodLogsSide(
+  exSide: Record<string, Record<string, any>> | undefined,
+  inSide: Record<string, Record<string, any>> | undefined
+): Record<string, Record<string, any>> | undefined {
+  if (!exSide && !inSide) return undefined;
+  const ex = exSide && typeof exSide === "object" ? exSide : {};
+  const inc = inSide && typeof inSide === "object" ? inSide : {};
+  const allPks = new Set([...Object.keys(ex), ...Object.keys(inc)]);
+  if (allPks.size === 0) return undefined;
+  const merged: Record<string, Record<string, any>> = {};
+  allPks.forEach((pk) => {
+    const exPk = ex[pk] && typeof ex[pk] === "object" ? ex[pk] : {};
+    const inPk = inc[pk] && typeof inc[pk] === "object" ? inc[pk] : {};
+    const allQids = new Set([...Object.keys(exPk), ...Object.keys(inPk)]);
+    const nextPk: Record<string, any> = {};
+    allQids.forEach((qid) => {
+      const exE = exPk[qid];
+      const inE = inPk[qid];
+      if (!inE) {
+        if (exE) nextPk[qid] = exE;
+        return;
+      }
+      if (!exE) {
+        nextPk[qid] = inE;
+        return;
+      }
+      const exTs = Date.parse(exE.updatedAt || exE.submittedAt || "") || 0;
+      const inTs = Date.parse(inE.updatedAt || inE.submittedAt || "") || 0;
+      nextPk[qid] = exTs > inTs ? exE : inE;
+    });
+    if (Object.keys(nextPk).length > 0) merged[pk] = nextPk;
+  });
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function doesServerPeriodKeyMatchQuestion(q: any, pk: string): boolean {
+  if (!q || !pk) return false;
+  const cad = String(q.cadence || (q.id === "p_namaz" || q.answerType === "namaz_options" ? "daily" : "term"));
+  if (cad === "daily") return /^\d{4}-\d{2}-\d{2}$/.test(pk);
+  if (cad === "weekly") return /^\d{4}-W\d{2}$/.test(pk);
+  if (cad === "every_n_days") {
+    const n = Math.max(2, Math.min(6, Math.round(Number(q.intervalDays) || 3)));
+    return new RegExp(`^ND${n}-\\d{2,}$`).test(pk);
+  }
+  if (cad === "biweekly") return /^BW-\d{2,}$/.test(pk);
+  if (cad === "monthly") return /^\d{4}-\d{2}$/.test(pk);
+  return false;
+}
+
+function mergeTarbiyahStudentRecordsSafely(
+  exRec: any,
+  inRec: any,
+  questions?: any[]
+): any {
+  if (!inRec) return exRec;
+  if (!exRec) return inRec;
+
+  const exPTime = exRec.parentEvaluatedAt ? Date.parse(exRec.parentEvaluatedAt) || 0 : 0;
+  const inPTime = inRec.parentEvaluatedAt ? Date.parse(inRec.parentEvaluatedAt) || 0 : 0;
+  const takeExParent = Boolean(
+    exRec.parentVerified && (!inRec.parentVerified || exPTime > inPTime)
+  );
+
+  const exTTime = exRec.teacherEvaluatedAt ? Date.parse(exRec.teacherEvaluatedAt) || 0 : 0;
+  const inTTime = inRec.teacherEvaluatedAt ? Date.parse(inRec.teacherEvaluatedAt) || 0 : 0;
+  const exHasTeacher = Boolean(
+    exRec.teacherEvaluatedAt || Object.keys(exRec.teacherScores || {}).length > 0
+  );
+  const inHasTeacher = Boolean(
+    inRec.teacherEvaluatedAt || Object.keys(inRec.teacherScores || {}).length > 0
+  );
+  const takeExTeacher = Boolean(exHasTeacher && (!inHasTeacher || exTTime > inTTime));
+
+  const pSrc = takeExParent ? exRec : inRec;
+  const tSrc = takeExTeacher ? exRec : inRec;
+
+  const mergedParentLogs = mergeTarbiyahPeriodLogsSide(exRec.periodLogs?.parent, inRec.periodLogs?.parent);
+  const mergedTeacherLogs = mergeTarbiyahPeriodLogsSide(exRec.periodLogs?.teacher, inRec.periodLogs?.teacher);
+
+  const nextParentScores: Record<string, any> = { ...(pSrc.parentScores || {}) };
+  const nextParentBonus: Record<string, any> = { ...(pSrc.parentBonusScores || {}) };
+  const nextTeacherScores: Record<string, any> = { ...(tSrc.teacherScores || {}) };
+  const nextTeacherBonus: Record<string, any> = { ...(tSrc.teacherBonusScores || {}) };
+
+  let totalParentPoints = Number(pSrc.totalParentPoints) || 0;
+  const maxParentPoints = Math.max(
+    Number(pSrc.maxParentPoints) || 0,
+    mergedParentLogs ? Number(exRec.maxParentPoints) || 0 : 0
+  );
+  let totalTeacherPoints = Number(tSrc.totalTeacherPoints) || 0;
+  const maxTeacherPoints = Math.max(
+    Number(tSrc.maxTeacherPoints) || 0,
+    mergedTeacherLogs ? Number(exRec.maxTeacherPoints) || 0 : 0
+  );
+
+  if (Array.isArray(questions) && questions.length > 0) {
+    let pDelta = 0;
+    let tDelta = 0;
+    questions.forEach((q: any) => {
+      if (!q || q.enabled === false) return;
+      const cad = String(q.cadence || (q.id === "p_namaz" || q.answerType === "namaz_options" ? "daily" : "term"));
+      if (cad === "term") return;
+      if ((q.target === "parent" || q.target === "both") && mergedParentLogs) {
+        let sumB = 0;
+        let sumBon = 0;
+        let found = false;
+        Object.entries(mergedParentLogs).forEach(([pk, qMap]) => {
+          if (doesServerPeriodKeyMatchQuestion(q, pk) && qMap?.[q.id]) {
+            found = true;
+            sumB += Number(qMap[q.id].score) || 0;
+            sumBon += Number(qMap[q.id].bonusScore) || 0;
+          }
+        });
+        if (found) {
+          const prevCombined = (Number(nextParentScores[q.id]) || 0) + (Number(nextParentBonus[q.id]) || 0);
+          const nextCombined = sumB + sumBon;
+          pDelta += nextCombined - prevCombined;
+          nextParentScores[q.id] = sumB;
+          if (q.bonusConfig?.enabled || sumBon > 0) nextParentBonus[q.id] = sumBon;
+        }
+      }
+      if ((q.target === "teacher" || q.target === "both") && mergedTeacherLogs) {
+        let sumB = 0;
+        let sumBon = 0;
+        let found = false;
+        Object.entries(mergedTeacherLogs).forEach(([pk, qMap]) => {
+          if (doesServerPeriodKeyMatchQuestion(q, pk) && qMap?.[q.id]) {
+            found = true;
+            sumB += Number(qMap[q.id].score) || 0;
+            sumBon += Number(qMap[q.id].bonusScore) || 0;
+          }
+        });
+        if (found) {
+          const prevCombined = (Number(nextTeacherScores[q.id]) || 0) + (Number(nextTeacherBonus[q.id]) || 0);
+          const nextCombined = sumB + sumBon;
+          tDelta += nextCombined - prevCombined;
+          nextTeacherScores[q.id] = sumB;
+          if (q.bonusConfig?.enabled || sumBon > 0) nextTeacherBonus[q.id] = sumBon;
+        }
+      }
+    });
+    totalParentPoints = Math.max(0, totalParentPoints + pDelta);
+    totalTeacherPoints = Math.max(0, totalTeacherPoints + tDelta);
+  }
+
+  const bonusPointsTotal = sumNumericMapValues(nextParentBonus) + sumNumericMapValues(nextTeacherBonus);
+  const totalScore = totalParentPoints + totalTeacherPoints;
+  const maxTotalScore = maxParentPoints + maxTeacherPoints;
+
+  const mergedPeriodLogs: Record<string, any> = {};
+  if (mergedParentLogs) mergedPeriodLogs.parent = mergedParentLogs;
+  if (mergedTeacherLogs) mergedPeriodLogs.teacher = mergedTeacherLogs;
+
+  const resolvedTermEvalAt = pSrc.termEvaluatedAt;
+  const baseOut = { ...inRec };
+  delete baseOut.termEvaluatedAt;
+
+  return {
+    ...baseOut,
+    parentScores: nextParentScores,
+    ...(Object.keys(nextParentBonus).length > 0 ? { parentBonusScores: nextParentBonus } : {}),
+    parentVerified: Boolean(pSrc.parentVerified),
+    parentEvaluatedAt: pSrc.parentEvaluatedAt,
+    ...(resolvedTermEvalAt ? { termEvaluatedAt: resolvedTermEvalAt } : {}),
+    parentEvaluatorName: pSrc.parentEvaluatorName,
+    totalParentPoints,
+    maxParentPoints,
+    teacherScores: nextTeacherScores,
+    ...(Object.keys(nextTeacherBonus).length > 0 ? { teacherBonusScores: nextTeacherBonus } : {}),
+    teacherEvaluatedAt: tSrc.teacherEvaluatedAt,
+    teacherEvaluatorName: tSrc.teacherEvaluatorName,
+    totalTeacherPoints,
+    maxTeacherPoints,
+    ...(Object.keys(mergedPeriodLogs).length > 0 ? { periodLogs: mergedPeriodLogs } : {}),
+    ...(bonusPointsTotal > 0 ? { bonusPointsTotal } : {}),
+    totalScore,
+    maxTotalScore,
+    percentage: maxTotalScore > 0 ? Math.round((totalScore / maxTotalScore) * 100) : 0,
+  };
+}
+
 function mergeTarbiyahCyclesSafely(
   existingCycle: any,
   incomingCycle: any,
@@ -1609,6 +1912,12 @@ function mergeTarbiyahCyclesSafely(
   ) {
     return incomingCycle;
   }
+
+  const cycleQuestions = Array.isArray(incomingCycle.questions) && incomingCycle.questions.length > 0
+    ? incomingCycle.questions
+    : Array.isArray(existingCycle.questions)
+    ? existingCycle.questions
+    : [];
 
   const exRecords = existingCycle.records && typeof existingCycle.records === "object" ? existingCycle.records : {};
   const inRecords = incomingCycle.records && typeof incomingCycle.records === "object" ? incomingCycle.records : {};
@@ -1635,64 +1944,7 @@ function mergeTarbiyahCyclesSafely(
         nextCls[sid] = inRec;
         return;
       }
-
-      const exPTime = exRec.parentEvaluatedAt ? Date.parse(exRec.parentEvaluatedAt) || 0 : 0;
-      const inPTime = inRec.parentEvaluatedAt ? Date.parse(inRec.parentEvaluatedAt) || 0 : 0;
-      const takeExParent = Boolean(
-        exRec.parentVerified && (!inRec.parentVerified || exPTime > inPTime)
-      );
-
-      const exTTime = exRec.teacherEvaluatedAt ? Date.parse(exRec.teacherEvaluatedAt) || 0 : 0;
-      const inTTime = inRec.teacherEvaluatedAt ? Date.parse(inRec.teacherEvaluatedAt) || 0 : 0;
-      const exHasTeacher = Boolean(
-        exRec.teacherEvaluatedAt || Object.keys(exRec.teacherScores || {}).length > 0
-      );
-      const takeExTeacher = Boolean(exHasTeacher && exTTime > inTTime);
-
-      if (!takeExParent && !takeExTeacher) {
-        nextCls[sid] = inRec;
-        return;
-      }
-
-      const pSrc = takeExParent ? exRec : inRec;
-      const tSrc = takeExTeacher ? exRec : inRec;
-      const totalParentPoints = Number(pSrc.totalParentPoints) || 0;
-      const maxParentPoints = Number(pSrc.maxParentPoints) || 0;
-      const totalTeacherPoints = Number(tSrc.totalTeacherPoints) || 0;
-      const maxTeacherPoints = Number(tSrc.maxTeacherPoints) || 0;
-      const bonusPointsTotal = (Number(pSrc.bonusPointsTotal) || 0) + (Number(tSrc.bonusPointsTotal) || 0)
-        ? Math.max(Number(pSrc.bonusPointsTotal) || 0, Number(tSrc.bonusPointsTotal) || 0)
-        : 0;
-      const totalScore = totalParentPoints + totalTeacherPoints;
-      const maxTotalScore = maxParentPoints + maxTeacherPoints;
-      const mergedPeriodLogs = {
-        ...((inRec.periodLogs || exRec.periodLogs) ? {
-          parent: (pSrc.periodLogs?.parent || inRec.periodLogs?.parent || exRec.periodLogs?.parent),
-          teacher: (tSrc.periodLogs?.teacher || inRec.periodLogs?.teacher || exRec.periodLogs?.teacher),
-        } : {}),
-      };
-
-      nextCls[sid] = {
-        ...inRec,
-        parentScores: pSrc.parentScores || {},
-        parentBonusScores: pSrc.parentBonusScores || inRec.parentBonusScores || exRec.parentBonusScores,
-        parentVerified: Boolean(pSrc.parentVerified),
-        parentEvaluatedAt: pSrc.parentEvaluatedAt,
-        parentEvaluatorName: pSrc.parentEvaluatorName,
-        totalParentPoints,
-        maxParentPoints,
-        teacherScores: tSrc.teacherScores || {},
-        teacherBonusScores: tSrc.teacherBonusScores || inRec.teacherBonusScores || exRec.teacherBonusScores,
-        teacherEvaluatedAt: tSrc.teacherEvaluatedAt,
-        teacherEvaluatorName: tSrc.teacherEvaluatorName,
-        totalTeacherPoints,
-        maxTeacherPoints,
-        ...(Object.keys(mergedPeriodLogs).length > 0 ? { periodLogs: mergedPeriodLogs } : {}),
-        ...(bonusPointsTotal > 0 ? { bonusPointsTotal } : {}),
-        totalScore,
-        maxTotalScore,
-        percentage: maxTotalScore > 0 ? Math.round((totalScore / maxTotalScore) * 100) : 0,
-      };
+      nextCls[sid] = mergeTarbiyahStudentRecordsSafely(exRec, inRec, cycleQuestions);
     });
 
     if (Object.keys(nextCls).length > 0) {
@@ -1710,6 +1962,80 @@ function mergeTarbiyahCyclesSafely(
     ...(Array.isArray(mergedHistory) ? { publishHistory: mergedHistory } : {}),
     records: mergedRecords,
   };
+}
+
+function upsertCycleIntoTarbiyahV2Cache(
+  savedCycle: any,
+  ownerUidHint?: string | null,
+  makeActiveIfMissing: boolean = false
+) {
+  if (!savedCycle || typeof savedCycle !== "object" || !savedCycle.id) return;
+  try {
+    const tarMap = loadTarbiyahCyclesMap();
+    const rawMadrasaId = String(savedCycle.madrasaId || "").trim();
+    const normId = rawMadrasaId ? rawMadrasaId.replace(/\s+/g, "_").toLowerCase() : "";
+    const existingEntry = (normId && tarMap[normId]) || (rawMadrasaId && tarMap[rawMadrasaId]) || null;
+
+    const ownerUid = savedCycle.ownerUid || existingEntry?.ownerUid || ownerUidHint || undefined;
+    const deletedSet = new Set<string>(
+      (Array.isArray(existingEntry?.deletedIds) ? existingEntry.deletedIds : [])
+        .map((id: any) => String(id || "").trim())
+        .filter(Boolean)
+    );
+    if (deletedSet.has(savedCycle.id)) return;
+
+    const baseCycles = Array.isArray(existingEntry?.cycles)
+      ? existingEntry.cycles
+      : existingEntry?.id
+      ? [existingEntry]
+      : [];
+
+    const stampedIncoming = {
+      ...savedCycle,
+      schemaVersion: 2,
+      ...(ownerUid ? { ownerUid } : {}),
+    };
+
+    let found = false;
+    const nextCycles = baseCycles
+      .filter((c: any) => c?.id && !deletedSet.has(c.id))
+      .map((c: any) => {
+        if (c.id === savedCycle.id) {
+          found = true;
+          return {
+            ...mergeTarbiyahCyclesSafely(c, stampedIncoming),
+            schemaVersion: 2,
+            ...(ownerUid ? { ownerUid } : {}),
+          };
+        }
+        return c;
+      });
+    if (!found) {
+      nextCycles.push(stampedIncoming);
+    }
+
+    const activeCycleId =
+      existingEntry?.activeCycleId && nextCycles.some((c: any) => c.id === existingEntry.activeCycleId)
+        ? existingEntry.activeCycleId
+        : makeActiveIfMissing || !existingEntry?.activeCycleId
+        ? savedCycle.id
+        : nextCycles[0]?.id || savedCycle.id;
+
+    const activeCycle = nextCycles.find((c: any) => c.id === activeCycleId) || nextCycles[0] || stampedIncoming;
+    const v2Container = {
+      schemaVersion: 2,
+      ...(ownerUid ? { ownerUid } : {}),
+      activeCycleId: activeCycle?.id || null,
+      cycle: activeCycle,
+      cycles: nextCycles,
+      deletedIds: Array.from(deletedSet).slice(-200),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (normId) tarMap[normId] = v2Container;
+    if (rawMadrasaId && rawMadrasaId !== normId) tarMap[rawMadrasaId] = v2Container;
+    saveTarbiyahCyclesMap(tarMap);
+  } catch {}
 }
 
 app.get("/api/results/:madrasaId/:timetableId?", (req, res) => {
@@ -1759,7 +2085,7 @@ app.get("/api/tarbiyah/:madrasaId", async (req, res) => {
       res.status(401).json({ success: false, error: "Unauthorized: Sign in required." });
       return;
     }
-    const isSuper = verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email);
+    const isSuper = verified.emailVerified && isAuthorizedSuperAdmin(verified.email);
     const normId = madrasaId.trim().replace(/\s+/g, "_").toLowerCase();
     const map = loadTarbiyahCyclesMap();
     const cached = map[madrasaId] || map[normId];
@@ -1794,7 +2120,7 @@ app.post("/api/tarbiyah/:madrasaId", async (req, res) => {
       res.status(401).json({ error: "Unauthorized: Sign in required." });
       return;
     }
-    const isSuper = verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email);
+    const isSuper = verified.emailVerified && isAuthorizedSuperAdmin(verified.email);
     const normId = madrasaId.trim().replace(/\s+/g, "_").toLowerCase();
     const payload = req.body;
     if (!payload || typeof payload !== "object") {
@@ -1803,7 +2129,8 @@ app.post("/api/tarbiyah/:madrasaId", async (req, res) => {
     }
     const map = loadTarbiyahCyclesMap();
     const existingEntry = map[normId] || map[madrasaId];
-    if (existingEntry?.ownerUid && existingEntry.ownerUid !== verified.uid && !isSuper) {
+    const isStoreOwner = doesUsthadStoreMatchOwner(verified.uid, madrasaId, normId);
+    if (existingEntry?.ownerUid && existingEntry.ownerUid !== verified.uid && !isSuper && !isStoreOwner) {
       res.status(403).json({ error: "Forbidden: Institution data belongs to another owner." });
       return;
     }
@@ -1938,7 +2265,7 @@ app.delete("/api/tarbiyah/:madrasaId/:cycleId?", async (req, res) => {
       res.status(401).json({ success: false, error: "Unauthorized: Sign in required." });
       return;
     }
-    const isSuper = verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email);
+    const isSuper = verified.emailVerified && isAuthorizedSuperAdmin(verified.email);
     const normMadrasa = madrasaId.trim().replace(/\s+/g, "_").toLowerCase();
 
     const map = loadTarbiyahCyclesMap();
@@ -2029,47 +2356,156 @@ app.delete("/api/tarbiyah/:madrasaId/:cycleId?", async (req, res) => {
 });
 
 // ==========================================
-// QR CODE INSTANT CROSS-DEVICE LOGIN (WHATSAPP WEB MODEL)
+// BIDIRECTIONAL TELEGRAM-STYLE QR LOGIN, PREVIEW, & LINKED DEVICES CONTROL
 // ==========================================
+interface DeviceInfoSummary {
+  deviceName: string;
+  deviceType: "mobile" | "tablet" | "desktop";
+  browser: string;
+  os: string;
+  ipSummary: string;
+}
+
 interface QRLoginSession {
   code: string;
   shortCode: string;
-  status: "pending" | "authorized" | "expired";
+  status: "pending" | "scanned" | "authorized" | "rejected" | "expired";
   createdAt: number;
-  sessionData?: any;
+  expiresAt: number;
+  requesterDevice: DeviceInfoSummary;
+  scannedAt?: number;
+  sessionData?: {
+    session: {
+      uid: string;
+      email: string | null;
+      displayName: string | null;
+      authType: "device";
+      deviceId: string;
+      deviceName: string;
+    };
+    profile: any;
+    deviceSessionToken: string;
+    deviceId: string;
+    device: Omit<LinkedDeviceRecord, "tokenHash">;
+  };
 }
-const qrLoginSessions: Record<string, QRLoginSession> = {};
-const shortCodeMap: Record<string, string> = {}; // maps shortCode -> long code
 
-// 1. Generate new QR session code (for laptop/browser)
+const qrLoginSessions: Record<string, QRLoginSession> = {};
+const shortCodeMap: Record<string, string> = {};
+const qrPreviewAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+function getRequestIpSummary(req: express.Request): string {
+  const raw =
+    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    "";
+  const clean = raw.replace(/^::ffff:/, "");
+  if (!clean || clean === "::1" || clean === "127.0.0.1") return "Local Session";
+  const parts = clean.split(".");
+  if (parts.length === 4) {
+    return `${parts[0]}.${parts[1]}.*.*`;
+  }
+  return clean.slice(0, 18);
+}
+
+function sanitizeClientDeviceInfo(raw: any, req: express.Request): DeviceInfoSummary {
+  const safeStr = (v: any, fallback: string, maxLen = 60) => {
+    const s = typeof v === "string" ? v.replace(/[^\w\s.\-()/]/g, "").trim().slice(0, maxLen) : "";
+    return s || fallback;
+  };
+  const rawType = typeof raw?.deviceType === "string" ? raw.deviceType.toLowerCase() : "";
+  const deviceType: "mobile" | "tablet" | "desktop" =
+    rawType === "mobile" || rawType === "tablet" || rawType === "desktop"
+      ? rawType
+      : /mobile|android|iphone/i.test(String(req.headers["user-agent"] || ""))
+      ? "mobile"
+      : "desktop";
+  const browser = safeStr(raw?.browser, "Web Browser", 40);
+  const os = safeStr(raw?.os, deviceType === "mobile" ? "Mobile OS" : "Desktop OS", 40);
+  const defaultName = `${browser} on ${os}`;
+  const deviceName = safeStr(raw?.deviceName, defaultName, 80);
+  return {
+    deviceName,
+    deviceType,
+    browser,
+    os,
+    ipSummary: getRequestIpSummary(req),
+  };
+}
+
+function extractQrCodeFromInput(rawInput: unknown): string {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) return "";
+  try {
+    if (trimmed.includes("qrLogin=")) {
+      const urlObj = trimmed.startsWith("http")
+        ? new URL(trimmed)
+        : new URL(`https://placeholder.local/${trimmed.replace(/^\/+/, "")}`);
+      const param = urlObj.searchParams.get("qrLogin");
+      if (param) return param.trim();
+    }
+  } catch {}
+  const cleanDigits = trimmed.replace(/[\s-]+/g, "");
+  if (/^\d{5,6}$/.test(cleanDigits)) {
+    return cleanDigits;
+  }
+  return trimmed;
+}
+
+function toPublicDeviceSummary(rec: LinkedDeviceRecord, currentDeviceId?: string) {
+  const { tokenHash: _omit, ...rest } = rec;
+  return {
+    ...rest,
+    isCurrent: Boolean(currentDeviceId && rec.deviceId === currentDeviceId),
+  };
+}
+
+function cleanupExpiredQrSessions() {
+  const now = Date.now();
+  Object.keys(qrLoginSessions).forEach((k) => {
+    if (qrLoginSessions[k].expiresAt + 5 * 60 * 1000 < now) {
+      delete shortCodeMap[qrLoginSessions[k].shortCode];
+      delete qrLoginSessions[k];
+    }
+  });
+}
+
+// 1. Generate new QR session code (works from Mobile OR Laptop)
 app.post("/api/auth/qr-session", (req, res) => {
   try {
-    const code = "qr_" + Date.now() + "_" + Math.random().toString(36).substring(2, 8);
-    const shortCode = Math.floor(10000 + Math.random() * 90000).toString(); // 5 digit
-    
+    cleanupExpiredQrSessions();
+    const code = "qr_" + crypto.randomBytes(16).toString("hex");
+    let shortCode = "";
+    for (let i = 0; i < 10; i++) {
+      const candidate = Math.floor(100000 + Math.random() * 900000).toString();
+      if (!shortCodeMap[candidate]) {
+        shortCode = candidate;
+        break;
+      }
+    }
+    if (!shortCode) shortCode = Math.floor(100000 + Math.random() * 900000).toString();
+
+    const now = Date.now();
+    const expiresAt = now + 2 * 60 * 1000; // 2 minutes TTL
+    const requesterDevice = sanitizeClientDeviceInfo(req.body?.deviceInfo, req);
+
     qrLoginSessions[code] = {
       code,
       shortCode,
       status: "pending",
-      createdAt: Date.now()
+      createdAt: now,
+      expiresAt,
+      requesterDevice,
     };
     shortCodeMap[shortCode] = code;
-    
-    // Cleanup old sessions > 10 mins
-    const cutoff = Date.now() - 10 * 60 * 1000;
-    Object.keys(qrLoginSessions).forEach(k => {
-      if (qrLoginSessions[k].createdAt < cutoff) {
-        delete shortCodeMap[qrLoginSessions[k].shortCode];
-        delete qrLoginSessions[k];
-      }
-    });
-    res.json({ success: true, code, shortCode });
+
+    res.json({ success: true, code, shortCode, expiresAt, requesterDevice });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 2. Poll QR session status from desktop
+// 2. Poll QR session status from requesting device
 app.get("/api/auth/qr-status/:code", (req, res) => {
   try {
     const { code } = req.params;
@@ -2078,46 +2514,575 @@ app.get("/api/auth/qr-status/:code", (req, res) => {
       res.json({ success: false, status: "expired" });
       return;
     }
-    if (Date.now() - session.createdAt > 5 * 60 * 1000) {
+    if (Date.now() > session.expiresAt && session.status !== "authorized") {
       session.status = "expired";
       delete shortCodeMap[session.shortCode];
       res.json({ success: true, status: "expired" });
       return;
     }
-    if (session.status === "authorized") {
+    if (session.status === "rejected") {
+      delete shortCodeMap[session.shortCode];
+      delete qrLoginSessions[code];
+      res.json({ success: true, status: "rejected" });
+      return;
+    }
+    if (session.status === "authorized" && session.sessionData) {
       const data = session.sessionData;
-      // Single-use: delete after returning
+      // Single-use: destroy challenge immediately after returning token
       delete shortCodeMap[session.shortCode];
       delete qrLoginSessions[code];
       res.json({ success: true, status: "authorized", sessionData: data });
       return;
     }
-    res.json({ success: true, status: "pending" });
+    res.json({
+      success: true,
+      status: session.status,
+      expiresAt: session.expiresAt,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 3. Authorize QR code from mobile device
-app.post("/api/auth/qr-authorize", (req, res) => {
+// 3. Preview requesting device details before 1-tap confirmation (Authenticated)
+app.post("/api/auth/qr-preview", async (req, res) => {
   try {
-    const { code, session, profile } = req.body || {};
-    
-    // Handle both long code or short code
-    const actualCode = shortCodeMap[code] || code;
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked
+          ? "DEVICE_REVOKED"
+          : "Authentication required to scan and authorize another device.",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
 
-    if (!actualCode || !session) {
-      res.status(400).json({ error: "Missing QR code or session" });
+    const ipKey = getRequestIpSummary(req) + "::" + verified.uid;
+    const attempt = qrPreviewAttempts.get(ipKey);
+    const now = Date.now();
+    if (attempt && attempt.lockedUntil > now) {
+      res.status(429).json({
+        error: "Too many invalid QR attempts. Please wait a couple of minutes.",
+      });
       return;
     }
+
+    const extracted = extractQrCodeFromInput(req.body?.codeOrUrl || req.body?.code);
+    const actualCode = shortCodeMap[extracted] || extracted;
     const qrSession = qrLoginSessions[actualCode];
-    if (!qrSession || qrSession.status === "expired" || Date.now() - qrSession.createdAt > 5 * 60 * 1000) {
-      res.status(400).json({ error: "QR Code has expired. Please refresh the QR code on your computer." });
+
+    if (!qrSession) {
+      const prev = attempt || { count: 0, lockedUntil: 0 };
+      prev.count += 1;
+      if (prev.count >= 12) {
+        prev.lockedUntil = now + 3 * 60 * 1000;
+        prev.count = 0;
+      }
+      qrPreviewAttempts.set(ipKey, prev);
+      res.status(404).json({
+        error: "QR code not found or already used. Please refresh QR on the other device.",
+      });
       return;
     }
+
+    if (now > qrSession.expiresAt || qrSession.status === "expired") {
+      qrSession.status = "expired";
+      delete shortCodeMap[qrSession.shortCode];
+      res.status(400).json({
+        error: "QR code has expired. Please tap Refresh QR on the other device.",
+      });
+      return;
+    }
+
+    if (qrSession.status === "authorized" || qrSession.status === "rejected") {
+      res.status(400).json({
+        error: "This QR code has already been processed. Please generate a new one.",
+      });
+      return;
+    }
+
+    qrPreviewAttempts.delete(ipKey);
+    if (qrSession.status === "pending") {
+      qrSession.status = "scanned";
+      qrSession.scannedAt = now;
+    }
+
+    res.json({
+      success: true,
+      code: qrSession.code,
+      shortCode: qrSession.shortCode,
+      expiresAt: qrSession.expiresAt,
+      createdAt: qrSession.createdAt,
+      requesterDevice: qrSession.requesterDevice,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. Approve or Reject QR login (Authenticated 1-Tap Confirmation — Server-verified identity only)
+app.post("/api/auth/qr-authorize", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked
+          ? "DEVICE_REVOKED"
+          : "Authentication required to authorize a device.",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const { code, action = "approve", profileHint, workspaceSnapshot } = req.body || {};
+    const extracted = extractQrCodeFromInput(code);
+    const actualCode = shortCodeMap[extracted] || extracted;
+
+    if (!actualCode) {
+      res.status(400).json({ error: "Missing QR code." });
+      return;
+    }
+
+    const qrSession = qrLoginSessions[actualCode];
+    if (!qrSession || qrSession.status === "expired" || Date.now() > qrSession.expiresAt) {
+      res.status(400).json({ error: "QR Code has expired. Please refresh the QR code on the other device." });
+      return;
+    }
+
+    if (qrSession.status === "authorized" || qrSession.status === "rejected") {
+      res.status(400).json({ error: "This QR session was already processed." });
+      return;
+    }
+
+    if (action === "reject") {
+      qrSession.status = "rejected";
+      res.json({ success: true, status: "rejected", message: "Login request declined." });
+      return;
+    }
+
+    // Build authoritative server-verified institution profile (never accept forged uid/role elevation)
+    const syncStore = loadWorkspaceSyncStore();
+    const existingSync = syncStore[verified.uid];
+    const devices = loadLinkedDevices();
+    const existingOwnerDev = Object.values(devices).find(
+      (d) => d.ownerUid === verified.uid && !d.revoked && d.institutionProfile
+    );
+
+    const hint = profileHint && typeof profileHint === "object" ? profileHint : {};
+    const resolvedName =
+      String(
+        existingSync?.madrasaName ||
+          existingOwnerDev?.institutionProfile?.name ||
+          hint.name ||
+          "Madrasa"
+      ).slice(0, 180);
+    const resolvedReg = String(
+      existingSync?.madrasaRegNo ||
+        existingOwnerDev?.institutionProfile?.regNo ||
+        hint.regNo ||
+        ""
+    ).slice(0, 80);
+    const resolvedPlace = String(
+      existingSync?.madrasaPlace ||
+        existingOwnerDev?.institutionProfile?.place ||
+        hint.place ||
+        ""
+    ).slice(0, 120);
+    const resolvedPhone = String(
+      existingSync?.madrasaPhone ||
+        existingOwnerDev?.institutionProfile?.phone ||
+        hint.phone ||
+        ""
+    ).slice(0, 60);
+    const displayName = String(
+      existingOwnerDev?.ownerDisplayName || hint.displayName || verified.email?.split("@")[0] || resolvedName
+    ).slice(0, 120);
+
+    const safeProfile = {
+      id: verified.uid,
+      ownerUid: verified.uid,
+      name: resolvedName,
+      regNo: resolvedReg || "REG-2026",
+      place: resolvedPlace || "Kerala",
+      phone: resolvedPhone,
+      email: verified.email || "",
+      role: "institution" as const,
+    };
+
+    const rawDeviceToken = "ds_" + crypto.randomBytes(32).toString("hex");
+    const tokenHash = serverSha256Hex(rawDeviceToken);
+    const deviceId = "dev_" + crypto.randomBytes(8).toString("hex");
+    const nowIso = new Date().toISOString();
+    const approverDeviceId =
+      verified.deviceId ||
+      (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim().slice(0, 80) : undefined);
+
+    const newDeviceRecord: LinkedDeviceRecord = {
+      deviceId,
+      tokenHash,
+      ownerUid: verified.uid,
+      ownerEmail: verified.email || "",
+      ownerDisplayName: displayName,
+      institutionProfile: safeProfile,
+      authMethod: "qr_link",
+      deviceName: qrSession.requesterDevice.deviceName,
+      deviceType: qrSession.requesterDevice.deviceType,
+      browser: qrSession.requesterDevice.browser,
+      os: qrSession.requesterDevice.os,
+      ipSummary: qrSession.requesterDevice.ipSummary,
+      createdAt: nowIso,
+      lastActiveAt: nowIso,
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      revoked: false,
+      approvedByDeviceId: approverDeviceId,
+    };
+
+    devices[deviceId] = newDeviceRecord;
+    saveLinkedDevices(devices);
+
+    // Opportunistically prime workspace sync cache from authorizer so newly linked device gets data right away
+    if (workspaceSnapshot && typeof workspaceSnapshot === "object") {
+      const prevRev = Number(existingSync?.revision || 0);
+      if (!existingSync || Array.isArray(workspaceSnapshot.students)) {
+        syncStore[verified.uid] = {
+          ...(existingSync || {}),
+          ...workspaceSnapshot,
+          ownerUid: verified.uid,
+          revision: prevRev + 1,
+          updatedAt: nowIso,
+          updatedByDeviceId: approverDeviceId || "primary",
+          updatedByDeviceName: verified.deviceName || "Primary Device",
+        };
+        saveWorkspaceSyncStore(syncStore);
+      }
+    }
+
     qrSession.status = "authorized";
-    qrSession.sessionData = { session, profile };
-    res.json({ success: true, message: "Authorized successfully" });
+    qrSession.sessionData = {
+      session: {
+        uid: verified.uid,
+        email: verified.email || null,
+        displayName,
+        authType: "device",
+        deviceId,
+        deviceName: newDeviceRecord.deviceName,
+      },
+      profile: safeProfile,
+      deviceSessionToken: rawDeviceToken,
+      deviceId,
+      device: toPublicDeviceSummary(newDeviceRecord),
+    };
+
+    res.json({
+      success: true,
+      status: "authorized",
+      device: toPublicDeviceSummary(newDeviceRecord),
+      message: "Device authorized successfully",
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Register or refresh the current signed-in device in the Active Devices registry
+app.post("/api/auth/devices/register-current", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const devices = loadLinkedDevices();
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const reqDeviceId =
+      verified.deviceId ||
+      (typeof req.body?.deviceId === "string" && req.body.deviceId.trim()) ||
+      (typeof req.headers["x-device-id"] === "string" && req.headers["x-device-id"].trim()) ||
+      "dev_" + crypto.randomBytes(8).toString("hex");
+
+    const info = sanitizeClientDeviceInfo(req.body?.deviceInfo, req);
+    const existing = devices[reqDeviceId];
+
+    // If this deviceId already exists for another owner or was revoked via QR, mint a fresh id for Firebase primary
+    const safeDeviceId =
+      existing && (existing.ownerUid !== verified.uid || (existing.revoked && verified.authType === "firebase"))
+        ? "dev_" + crypto.randomBytes(8).toString("hex")
+        : reqDeviceId;
+
+    const existingSafe = devices[safeDeviceId];
+    if (existingSafe && existingSafe.revoked && verified.authType === "device") {
+      res.status(401).json({ error: "DEVICE_REVOKED", code: "DEVICE_REVOKED" });
+      return;
+    }
+
+    const profileHint = req.body?.profileHint && typeof req.body.profileHint === "object" ? req.body.profileHint : undefined;
+    const record: LinkedDeviceRecord = {
+      deviceId: safeDeviceId,
+      tokenHash: existingSafe?.tokenHash || "",
+      ownerUid: verified.uid,
+      ownerEmail: verified.email || existingSafe?.ownerEmail || "",
+      ownerDisplayName: String(
+        req.body?.displayName || existingSafe?.ownerDisplayName || verified.email?.split("@")[0] || "Admin"
+      ).slice(0, 120),
+      institutionProfile: profileHint || existingSafe?.institutionProfile,
+      authMethod: verified.authType === "device" ? "qr_link" : "google_primary",
+      deviceName: info.deviceName,
+      deviceType: info.deviceType,
+      browser: info.browser,
+      os: info.os,
+      ipSummary: info.ipSummary,
+      createdAt: existingSafe?.createdAt || nowIso,
+      lastActiveAt: nowIso,
+      expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+      revoked: false,
+      approvedByDeviceId: existingSafe?.approvedByDeviceId,
+    };
+
+    devices[safeDeviceId] = record;
+    saveLinkedDevices(devices);
+
+    res.json({
+      success: true,
+      deviceId: safeDeviceId,
+      device: toPublicDeviceSummary(record, safeDeviceId),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 6. List all active linked devices for the current account
+app.get("/api/auth/devices", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const currentDeviceId =
+      verified.deviceId ||
+      (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "");
+
+    const now = Date.now();
+    const devices = loadLinkedDevices();
+    const list = Object.values(devices)
+      .filter((d) => d && d.ownerUid === verified.uid && !d.revoked && (!d.expiresAt || d.expiresAt > now))
+      .sort((a, b) => {
+        if (currentDeviceId && a.deviceId === currentDeviceId) return -1;
+        if (currentDeviceId && b.deviceId === currentDeviceId) return 1;
+        return new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+      })
+      .map((d) => toPublicDeviceSummary(d, currentDeviceId));
+
+    res.json({ success: true, devices: list, currentDeviceId: currentDeviceId || null });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 7. Lightweight heartbeat to detect instant remote Revoke
+app.get("/api/auth/devices/heartbeat", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      const isRevoked = Boolean((req as any).deviceSessionRevoked);
+      res.status(401).json({
+        valid: false,
+        code: isRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+        error: isRevoked ? "This device session was revoked." : "Unauthorized",
+      });
+      return;
+    }
+    res.json({
+      valid: true,
+      authType: verified.authType || "firebase",
+      deviceId: verified.deviceId || null,
+      uid: verified.uid,
+    });
+  } catch (err: any) {
+    res.status(500).json({ valid: false, error: err.message });
+  }
+});
+
+// 8. Revoke all other active sessions except the current device
+app.post("/api/auth/devices/revoke-others", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const currentDeviceId =
+      verified.deviceId ||
+      (typeof req.body?.currentDeviceId === "string" ? req.body.currentDeviceId.trim() : "") ||
+      (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "");
+
+    const devices = loadLinkedDevices();
+    const nowIso = new Date().toISOString();
+    let revokedCount = 0;
+
+    Object.values(devices).forEach((d) => {
+      if (!d || d.ownerUid !== verified.uid || d.revoked) return;
+      if (currentDeviceId && d.deviceId === currentDeviceId) return;
+      d.revoked = true;
+      d.revokedAt = nowIso;
+      revokedCount += 1;
+    });
+
+    if (revokedCount > 0) {
+      saveLinkedDevices(devices);
+    }
+
+    const remaining = Object.values(devices)
+      .filter((d) => d && d.ownerUid === verified.uid && !d.revoked && d.expiresAt > Date.now())
+      .map((d) => toPublicDeviceSummary(d, currentDeviceId));
+
+    res.json({ success: true, revokedCount, devices: remaining });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 9. Revoke a specific device session
+app.delete("/api/auth/devices/:deviceId", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const { deviceId } = req.params;
+    const devices = loadLinkedDevices();
+    const target = devices[deviceId];
+
+    if (!target || target.ownerUid !== verified.uid) {
+      res.status(404).json({ error: "Device session not found." });
+      return;
+    }
+
+    target.revoked = true;
+    target.revokedAt = new Date().toISOString();
+    saveLinkedDevices(devices);
+
+    const currentDeviceId =
+      verified.deviceId ||
+      (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "");
+
+    const remaining = Object.values(devices)
+      .filter((d) => d && d.ownerUid === verified.uid && !d.revoked && d.expiresAt > Date.now())
+      .map((d) => toPublicDeviceSummary(d, currentDeviceId));
+
+    res.json({ success: true, revokedDeviceId: deviceId, devices: remaining });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// WORKSPACE SYNC BRIDGE (FULL MADRASA SYNC FOR GOOGLE & QR-LINKED DEVICES)
+// ==========================================
+app.get("/api/device-sync/workspace", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const syncStore = loadWorkspaceSyncStore();
+    let workspace = syncStore[verified.uid] || null;
+
+    if (!workspace) {
+      // Cold fallback: attempt reading Firestore examMaster doc via REST if readable
+      try {
+        const fsDoc = await fetchExamMasterDocFromFirestore(verified.uid);
+        if (fsDoc) {
+          workspace = {
+            ...fsDoc,
+            ownerUid: verified.uid,
+            revision: 1,
+            updatedAt: fsDoc.updatedAt || new Date().toISOString(),
+            source: "firestore_fallback",
+          };
+        }
+      } catch {}
+    }
+
+    res.json({
+      success: true,
+      workspace,
+      revision: workspace?.revision || 0,
+      updatedAt: workspace?.updatedAt || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/device-sync/workspace", async (req, res) => {
+  try {
+    const verified = await getBearerSessionFromRequest(req);
+    if (!verified) {
+      res.status(401).json({
+        error: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "Unauthorized",
+        code: (req as any).deviceSessionRevoked ? "DEVICE_REVOKED" : "UNAUTHORIZED",
+      });
+      return;
+    }
+
+    const payload = req.body;
+    if (!payload || typeof payload !== "object") {
+      res.status(400).json({ error: "Invalid workspace payload." });
+      return;
+    }
+
+    const syncStore = loadWorkspaceSyncStore();
+    const existing = syncStore[verified.uid] || {};
+    const nextRevision = Number(existing.revision || 0) + 1;
+    const nowIso = new Date().toISOString();
+    const currentDeviceId =
+      verified.deviceId ||
+      (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "primary");
+
+    const updatedRecord = {
+      ...existing,
+      ...payload,
+      ownerUid: verified.uid,
+      revision: nextRevision,
+      updatedAt: nowIso,
+      updatedByDeviceId: currentDeviceId,
+      updatedByDeviceName: verified.deviceName || (verified.authType === "firebase" ? "Google Signed-in Device" : "Linked Device"),
+    };
+
+    syncStore[verified.uid] = updatedRecord;
+    saveWorkspaceSyncStore(syncStore);
+
+    res.json({
+      success: true,
+      revision: nextRevision,
+      updatedAt: nowIso,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -2166,16 +3131,62 @@ function normalizeServerDivision(raw?: string | null): string {
   return clean || "A";
 }
 
-function filterStudentsForUsthadScope(students: any[], usthad: any): any[] {
-  const assignedList = Array.isArray(usthad?.assignedClasses) && usthad.assignedClasses.length > 0
-    ? usthad.assignedClasses.map(normalizeServerClass)
+function normalizeServerDivisionScope(raw?: string | null): string {
+  const clean = String(raw || "").trim();
+  if (!clean || clean.toLowerCase() === "all") return "All";
+  return clean.toUpperCase();
+}
+
+function getServerUsthadCohorts(usthad: any): Array<{ classLevel: string; division: string }> {
+  if (!usthad) return [{ classLevel: "Class 1", division: "All" }];
+  if (Array.isArray(usthad.assignedCohorts) && usthad.assignedCohorts.length > 0) {
+    const seen = new Set<string>();
+    const out: Array<{ classLevel: string; division: string }> = [];
+    usthad.assignedCohorts.forEach((item: any) => {
+      if (!item || !item.classLevel) return;
+      const cls = normalizeServerClass(item.classLevel);
+      const div = normalizeServerDivisionScope(item.division);
+      const key = `${cls}::${div}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ classLevel: cls, division: div });
+      }
+    });
+    const allCls = new Set(out.filter((c) => c.division === "All").map((c) => c.classLevel));
+    const collapsed = out.filter((c) => c.division === "All" || !allCls.has(c.classLevel));
+    if (collapsed.length > 0) return collapsed;
+  }
+  const fallbackDiv = normalizeServerDivisionScope(usthad.division || "All");
+  const assignedList: string[] = Array.isArray(usthad?.assignedClasses) && usthad.assignedClasses.length > 0
+    ? usthad.assignedClasses.map((c: any) => normalizeServerClass(c))
     : [normalizeServerClass(usthad?.classLevel)];
-  const targetDiv = usthad?.division && usthad.division !== "All" ? normalizeServerDivision(usthad.division) : "All";
+  return Array.from(new Set<string>(assignedList)).map((cls: string) => ({
+    classLevel: cls,
+    division: fallbackDiv,
+  }));
+}
+
+function isClassAllowedOnServer(usthad: any, classLevel: string): boolean {
+  const normCls = normalizeServerClass(classLevel);
+  return getServerUsthadCohorts(usthad).some((c) => c.classLevel === normCls);
+}
+
+function isCohortAllowedOnServer(usthad: any, classLevel: string, division?: string | null): boolean {
+  const normCls = normalizeServerClass(classLevel);
+  const normDiv = normalizeServerDivisionScope(division || "All");
+  const cohorts = getServerUsthadCohorts(usthad);
+  if (normDiv === "All") {
+    return cohorts.some((c) => c.classLevel === normCls && c.division === "All");
+  }
+  return cohorts.some(
+    (c) => c.classLevel === normCls && (c.division === "All" || c.division === normDiv)
+  );
+}
+
+function filterStudentsForUsthadScope(students: any[], usthad: any): any[] {
   return (Array.isArray(students) ? students : []).filter((s) => {
     if (!s || s.isActive === false) return false;
-    if (!assignedList.includes(normalizeServerClass(s.classLevel))) return false;
-    if (targetDiv !== "All" && normalizeServerDivision(s.division) !== targetDiv) return false;
-    return true;
+    return isCohortAllowedOnServer(usthad, s.classLevel, s.division || "A");
   });
 }
 
@@ -2199,19 +3210,14 @@ function ensureServerTermBucket(rec: any, term: string, nowIso: string) {
 }
 
 function buildScopedStateForUsthad(instRecord: any, usthad: any) {
-  const assignedList = Array.isArray(usthad?.assignedClasses) && usthad.assignedClasses.length > 0
-    ? usthad.assignedClasses.map(normalizeServerClass)
-    : [normalizeServerClass(usthad?.classLevel)];
-  const targetCls = normalizeServerClass(usthad?.classLevel);
-  const targetDiv = usthad?.division && usthad.division !== "All" ? normalizeServerDivision(usthad.division) : "All";
+  const cohorts = getServerUsthadCohorts(usthad);
+  const assignedList = Array.from(new Set(cohorts.map((c) => c.classLevel)));
   const activeTerm = resolveServerActiveTerm(instRecord);
 
   const scopedStudents = filterStudentsForUsthadScope(instRecord.students || [], usthad);
 
-  const scopeEntries = (arr: any[]) =>
-    targetDiv === "All"
-      ? arr
-      : arr.filter((r: any) => normalizeServerDivision(r?.division) === targetDiv);
+  const scopeEntriesForClass = (clsKey: string, arr: any[]) =>
+    arr.filter((r: any) => isCohortAllowedOnServer(usthad, clsKey, r?.division || "A"));
 
   const rawByTerm = instRecord.resultsByTerm && typeof instRecord.resultsByTerm === "object" ? instRecord.resultsByTerm : {};
   const scopedResultsByTerm: Record<string, any> = {};
@@ -2221,7 +3227,7 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
     const termSubmissions: Record<string, any> = {};
     assignedList.forEach((cKey) => {
       const tClsArr = Array.isArray(tSnap.classes?.[cKey]) ? tSnap.classes[cKey] : [];
-      termClasses[cKey] = scopeEntries(tClsArr);
+      termClasses[cKey] = scopeEntriesForClass(cKey, tClsArr);
       if (tSnap.classSubmissions?.[cKey]) {
         termSubmissions[cKey] = tSnap.classSubmissions[cKey];
       }
@@ -2241,9 +3247,10 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
   const scopedSubmissions: Record<string, any> = {};
   assignedList.forEach((cKey) => {
     const classResultArr = Array.isArray(rawResults[cKey]) ? rawResults[cKey] : [];
-    scopedResults[cKey] = scopeEntries(classResultArr);
-    if (instRecord.classSubmissions?.[cKey]) {
-      scopedSubmissions[cKey] = instRecord.classSubmissions[cKey];
+    scopedResults[cKey] = scopeEntriesForClass(cKey, classResultArr);
+    const activeTermSub = scopedResultsByTerm[activeTerm]?.classSubmissions?.[cKey] || instRecord.classSubmissions?.[cKey];
+    if (activeTermSub) {
+      scopedSubmissions[cKey] = activeTermSub;
     }
   });
 
@@ -2265,7 +3272,7 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
       const clsRecs = rawRecs[cKey] || {};
       const scopedSub: Record<string, any> = {};
       Object.entries(clsRecs).forEach(([sid, rec]: [string, any]) => {
-        if (targetDiv === "All" || normalizeServerDivision(rec?.division) === targetDiv) {
+        if (isCohortAllowedOnServer(usthad, cKey, rec?.division || "A")) {
           scopedSub[sid] = rec;
         }
       });
@@ -2288,7 +3295,7 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
     if (!r) return false;
     if (r.createdByUsthadId && usthad?.id && r.createdByUsthadId !== usthad.id) return false;
     if (Array.isArray(r.applicableClasses) && r.applicableClasses.length > 0 && !r.applicableClasses.includes("All")) {
-      return r.applicableClasses.some((c: string) => normalizeServerClass(c) === targetCls);
+      return r.applicableClasses.some((c: string) => assignedList.includes(normalizeServerClass(c)));
     }
     return true;
   });
@@ -2298,25 +3305,17 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
   const scopedFeePayments = rawFeePayments.filter((p: any) => {
     if (!p) return false;
     if (p.studentId && scopedStudentIds.has(p.studentId)) return true;
-    if (normalizeServerClass(p.classLevel) !== targetCls) return false;
-    if (targetDiv !== "All" && normalizeServerDivision(p.division) !== targetDiv) return false;
-    return true;
+    return isCohortAllowedOnServer(usthad, p.classLevel, p.division || "A");
   });
 
   const rawFeeRefunds = Array.isArray(instRecord.feeRefunds) ? instRecord.feeRefunds : [];
   const scopedFeeRefunds = rawFeeRefunds.filter((rf: any) => {
     if (!rf) return false;
     if (rf.studentId && scopedStudentIds.has(rf.studentId)) return true;
-    if (normalizeServerClass(rf.classLevel) !== targetCls) return false;
-    if (targetDiv !== "All" && normalizeServerDivision(rf.division) !== targetDiv) return false;
-    return true;
+    return isCohortAllowedOnServer(usthad, rf.classLevel, rf.division || "A");
   });
 
-  const activeSubs =
-    scopedResultsByTerm[activeTerm]?.classSubmissions?.[targetCls] ||
-    instRecord.classSubmissions?.[targetCls];
-
-  // Scope seating maps cleanly to this class's students
+  // Scope seating maps cleanly to this Usthad's students
   const scopedSeatingSummary: Record<string, any> = {};
   const scopedDailySeatingSummary: Record<string, any> = {};
   scopedStudentIds.forEach((sid) => {
@@ -2337,7 +3336,7 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
     examSettings: instRecord.examSettings || null,
     students: scopedStudents,
     resultsClasses: scopedResults,
-    classSubmissions: activeSubs ? { [targetCls]: activeSubs } : {},
+    classSubmissions: scopedSubmissions,
     resultsByTerm: scopedResultsByTerm,
     tarbiyahCycle,
     tarbiyahCyclesList,
@@ -2405,7 +3404,7 @@ app.post("/api/usthad-portal/:instId/publish-snapshot", async (req, res) => {
 
     const verified = await getBearerSessionFromRequest(req);
     const isAuthorizedSadarOrSuper = Boolean(
-      verified && (verified.uid === instId || (verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email)))
+      verified && (verified.uid === instId || (verified.emailVerified && isAuthorizedSuperAdmin(verified.email)))
     );
 
     if (!isAuthorizedSadarOrSuper) {
@@ -2687,18 +3686,20 @@ app.get("/api/usthad-portal/:instId/public-meta", async (req, res) => {
     }
     const usthadList = (Array.isArray(rec.usthads) ? rec.usthads : [])
       .filter((u: any) => u?.isActive !== false)
-      .map((u: any) => ({
-        id: u.id,
-        name: u.name,
-        classLevel: normalizeServerClass(u.classLevel),
-        assignedClasses: Array.isArray(u.assignedClasses) && u.assignedClasses.length > 0
-          ? u.assignedClasses.map(normalizeServerClass)
-          : [normalizeServerClass(u.classLevel)],
-        division: u.division || "All",
-        role: u.role === "sadar" || u.role === "staff" ? u.role : "class_usthad",
-        isPinLocked: isUsthadLockedOnServer(rec, u),
-        pinLockedAt: u.pinLockedAt || rec.pinSecurityByUsthad?.[u.id]?.lockedAt || null,
-      }));
+      .map((u: any) => {
+        const cohorts = getServerUsthadCohorts(u);
+        return {
+          id: u.id,
+          name: u.name,
+          classLevel: cohorts[0]?.classLevel || normalizeServerClass(u.classLevel),
+          assignedClasses: Array.from(new Set(cohorts.map((c) => c.classLevel))),
+          division: cohorts[0]?.division || u.division || "All",
+          assignedCohorts: cohorts,
+          role: u.role === "sadar" || u.role === "staff" ? u.role : "class_usthad",
+          isPinLocked: isUsthadLockedOnServer(rec, u),
+          pinLockedAt: u.pinLockedAt || rec.pinSecurityByUsthad?.[u.id]?.lockedAt || null,
+        };
+      });
 
     res.json({
       success: true,
@@ -2968,8 +3969,9 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
     }
 
     const perms = matched.permissions || {};
-    const assignedCls = normalizeServerClass(matched.classLevel);
-    const assignedDiv = matched.division && matched.division !== "All" ? normalizeServerDivision(matched.division) : "All";
+    const usthadCohorts = getServerUsthadCohorts(matched);
+    const assignedCls = usthadCohorts[0]?.classLevel || normalizeServerClass(matched.classLevel);
+    const assignedDiv = usthadCohorts[0]?.division || "All";
     const nowIso = new Date().toISOString();
     const patchId = `patch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
@@ -2978,12 +3980,15 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         res.status(403).json({ success: false, error: "വിദ്യാർത്ഥികളുടെ വിവരങ്ങൾ മാറ്റാൻ നിങ്ങൾക്ക് അനുമതിയില്ല." });
         return;
       }
-      const incomingList = (Array.isArray(payload?.students) ? payload.students : []).filter((s: any) => {
+      const incomingRaw: any[] = Array.isArray(payload?.students) ? payload.students : [];
+      const incomingList = incomingRaw.filter((s: any) => {
         if (!s || !s.id) return false;
-        if (normalizeServerClass(s.classLevel) !== assignedCls) return false;
-        if (assignedDiv !== "All" && normalizeServerDivision(s.division) !== assignedDiv) return false;
-        return true;
+        return isCohortAllowedOnServer(matched, s.classLevel, s.division || "A");
       });
+      if (incomingRaw.length > 0 && incomingList.length === 0) {
+        res.status(403).json({ success: false, error: "നിങ്ങളുടെ ചുമതലയുള്ള ക്ലാസ്സ്-ഡിവിഷനിലെ വിദ്യാർത്ഥികളെ മാത്രമേ മാറ്റാൻ കഴിയൂ." });
+        return;
+      }
       const existingStudents: any[] = Array.isArray(rec.students) ? [...rec.students] : [];
       incomingList.forEach((inc: any) => {
         const idx = existingStudents.findIndex((x) => x.id === inc.id);
@@ -2995,13 +4000,15 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       });
       rec.students = existingStudents;
 
+      const patchCls = normalizeServerClass(classKey || incomingList[0]?.classLevel || assignedCls);
+      const patchDiv = normalizeServerDivisionScope(payload?.division || incomingList[0]?.division || assignedDiv);
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
-        classLevel: assignedCls,
-        division: assignedDiv,
+        classLevel: patchCls,
+        division: patchDiv,
         kind: "students_upsert",
         payload: { students: incomingList },
         createdAt: nowIso,
@@ -3013,7 +4020,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (targetCls !== assignedCls) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ മാർക്കുകൾ മാത്രമേ മാറ്റാൻ കഴിയൂ." });
         return;
       }
@@ -3027,8 +4034,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       }
       const incomingEntries = (Array.isArray(payload?.entries) ? payload.entries : []).filter((entry: any) => {
         if (!entry || !entry.studentId) return false;
-        if (assignedDiv !== "All" && normalizeServerDivision(entry.division) !== assignedDiv) return false;
-        return true;
+        return isCohortAllowedOnServer(matched, targetCls, entry.division || "A");
       });
 
       termBucket.classes = termBucket.classes || {};
@@ -3071,13 +4077,14 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         } catch {}
       }
 
+      const patchDiv = normalizeServerDivisionScope(payload?.division || incomingEntries[0]?.division || assignedDiv);
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
         classLevel: targetCls,
-        division: assignedDiv,
+        division: patchDiv,
         kind: "result_class_save",
         classKey: targetCls,
         payload: { term: targetTerm, entries: incomingEntries },
@@ -3089,12 +4096,8 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         res.status(403).json({ success: false, error: "തർബിയ്യത്ത് വിവരങ്ങൾ മാറ്റാൻ നിങ്ങൾക്ക് അനുമതിയില്ല." });
         return;
       }
-      const assignedClassesList =
-        Array.isArray(matched.assignedClasses) && matched.assignedClasses.length > 0
-          ? matched.assignedClasses.map(normalizeServerClass)
-          : [assignedCls];
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (!assignedClassesList.includes(targetCls)) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ തർബിയ്യത്ത് മാത്രമേ മാറ്റാൻ കഴിയൂ." });
         return;
       }
@@ -3115,38 +4118,14 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
 
       const incomingRecs = payload?.records && typeof payload.records === "object" ? payload.records : {};
       const filteredRecs: Record<string, any> = {};
+      const currentQuestions = Array.isArray(currentCycleObj?.questions) ? currentCycleObj.questions : [];
       Object.entries(incomingRecs).forEach(([sid, r]: [string, any]) => {
         if (!r) return;
-        if (assignedDiv !== "All" && normalizeServerDivision(r.division) !== assignedDiv) return;
+        if (!isCohortAllowedOnServer(matched, targetCls, r.division || "A")) return;
         const exStuRec = existingClsMap[sid];
-        // Protect newer or existing parent scores from accidental overwrite by Usthad device
-        if (exStuRec?.parentVerified && (!r.parentVerified || (exStuRec.parentEvaluatedAt || "") > (r.parentEvaluatedAt || ""))) {
-          const tPts = Number(r.totalTeacherPoints) || 0;
-          const tMax = Number(r.maxTeacherPoints) || 0;
-          const pPts = Number(exStuRec.totalParentPoints) || 0;
-          const pMax = Number(exStuRec.maxParentPoints) || 0;
-          const tot = pPts + tPts;
-          const maxTot = pMax + tMax;
-          filteredRecs[sid] = {
-            ...r,
-            parentScores: exStuRec.parentScores || {},
-            parentBonusScores: exStuRec.parentBonusScores,
-            parentVerified: exStuRec.parentVerified,
-            parentEvaluatedAt: exStuRec.parentEvaluatedAt,
-            parentEvaluatorName: exStuRec.parentEvaluatorName,
-            totalParentPoints: pPts,
-            maxParentPoints: pMax,
-            periodLogs: {
-              ...(exStuRec.periodLogs?.parent ? { parent: exStuRec.periodLogs.parent } : {}),
-              ...(r.periodLogs?.teacher ? { teacher: r.periodLogs.teacher } : {}),
-            },
-            totalScore: tot,
-            maxTotalScore: maxTot,
-            percentage: maxTot > 0 ? Math.round((tot / maxTot) * 100) : 0,
-          };
-        } else {
-          filteredRecs[sid] = r;
-        }
+        filteredRecs[sid] = exStuRec
+          ? mergeTarbiyahStudentRecordsSafely(exStuRec, r, currentQuestions)
+          : r;
       });
 
       if (targetCycleId && !targetCycleInList && !rec.tarbiyahCycle.title) {
@@ -3170,17 +4149,14 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         targetCycleInList.updatedAt = nowIso;
       }
 
-      try {
-        const tarMap = loadTarbiyahCyclesMap();
-        const savedC = targetCycleInList || rec.tarbiyahCycle;
-        if (savedC?.id) tarMap[savedC.id] = savedC;
-        if (savedC?.madrasaId && (!targetCycleId || savedC.id === rec.tarbiyahCycle?.id)) {
-          tarMap[savedC.madrasaId] = savedC;
-          const normId = String(savedC.madrasaId).trim().replace(/\s+/g, "_").toLowerCase();
-          tarMap[normId] = savedC;
-        }
-        saveTarbiyahCyclesMap(tarMap);
-      } catch {}
+      const savedC = targetCycleInList || rec.tarbiyahCycle;
+      if (savedC) {
+        upsertCycleIntoTarbiyahV2Cache(
+          savedC,
+          rec.ownerUid || rec.instId || instId,
+          !targetCycleId || savedC.id === rec.tarbiyahCycle?.id
+        );
+      }
 
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
@@ -3201,7 +4177,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (targetCls !== assignedCls) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ ഫലം മാത്രമേ മാറ്റാൻ കഴിയൂ." });
         return;
       }
@@ -3300,12 +4276,8 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       }
       const firstItem = validList[0];
       const targetCls = normalizeServerClass(firstItem.classLevel || classKey || assignedCls);
-      if (targetCls !== assignedCls) {
-        res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ ഫീസ് മാത്രമേ സ്വീകരിക്കാൻ കഴിയൂ." });
-        return;
-      }
-      if (assignedDiv !== "All" && validList.some((it) => normalizeServerDivision(it.division) !== assignedDiv)) {
-        res.status(403).json({ success: false, error: "നിങ്ങളുടെ ഡിവിഷനിലെ ഫീസ് മാത്രമേ സ്വീകരിക്കാൻ കഴിയൂ." });
+      if (!validList.every((it) => isCohortAllowedOnServer(matched, it.classLevel || targetCls, it.division || "A"))) {
+        res.status(403).json({ success: false, error: "നിങ്ങളുടെ ചുമതലയുള്ള ക്ലാസ്സ്-ഡിവിഷനിലെ ഫീസ് മാത്രമേ സ്വീകരിക്കാൻ കഴിയൂ." });
         return;
       }
 
@@ -3405,7 +4377,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const prevPay = rec.feePayments[existingIdx];
-      if (normalizeServerClass(prevPay.classLevel) !== assignedCls) {
+      if (!isCohortAllowedOnServer(matched, prevPay.classLevel, prevPay.division || "A")) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ രസീത് മാത്രമേ തിരുത്താൻ കഴിയൂ." });
         return;
       }
@@ -3420,15 +4392,16 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       };
       rec.feePayments[existingIdx] = updatedPay;
 
+      const payCls = normalizeServerClass(prevPay.classLevel || assignedCls);
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
-        classLevel: assignedCls,
-        division: assignedDiv,
+        classLevel: payCls,
+        division: normalizeServerDivisionScope(prevPay.division || assignedDiv),
         kind: "fee_payment_update",
-        classKey: assignedCls,
+        classKey: payCls,
         payload: { payment: updatedPay },
         createdAt: nowIso,
         appliedBySadar: false,
@@ -3445,21 +4418,22 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       }
       rec.feePayments = Array.isArray(rec.feePayments) ? [...rec.feePayments] : [];
       const existing = rec.feePayments.find((p: any) => p.id === paymentId);
-      if (existing && normalizeServerClass(existing.classLevel) !== assignedCls) {
+      if (existing && !isCohortAllowedOnServer(matched, existing.classLevel, existing.division || "A")) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ രസീത് മാത്രമേ നീക്കം ചെയ്യാൻ കഴിയൂ." });
         return;
       }
       rec.feePayments = rec.feePayments.filter((p: any) => p.id !== paymentId);
 
+      const delCls = existing ? normalizeServerClass(existing.classLevel) : normalizeServerClass(classKey || assignedCls);
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
-        classLevel: assignedCls,
-        division: assignedDiv,
+        classLevel: delCls,
+        division: normalizeServerDivisionScope(existing?.division || assignedDiv),
         kind: "fee_payment_delete",
-        classKey: assignedCls,
+        classKey: delCls,
         payload: { paymentId },
         createdAt: nowIso,
         appliedBySadar: false,
@@ -3482,7 +4456,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const targetRf = rec.feeRefunds[rfIdx];
-      if (normalizeServerClass(targetRf.classLevel) !== assignedCls) {
+      if (!isCohortAllowedOnServer(matched, targetRf.classLevel, targetRf.division || "A")) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ റീഫണ്ട് മാത്രമേ രേഖപ്പെടുത്താൻ കഴിയൂ." });
         return;
       }
@@ -3543,6 +4517,8 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         res.status(403).json({ success: false, error: "നിങ്ങൾ നിർമ്മിച്ച ഫീസ് ഇനങ്ങൾ മാത്രമേ തിരുത്താൻ കഴിയൂ." });
         return;
       }
+      const targetRuleCls = normalizeServerClass(classKey || assignedCls);
+      const safeRuleCls = isClassAllowedOnServer(matched, targetRuleCls) ? targetRuleCls : assignedCls;
       const scopedRule = {
         ...incRule,
         createdByUsthadId: matched.id,
@@ -3550,7 +4526,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         applicableClasses:
           Array.isArray(incRule.applicableClasses) && incRule.applicableClasses.length > 0
             ? incRule.applicableClasses
-            : [assignedCls],
+            : [safeRuleCls],
       };
       if (idx !== -1) rec.feeRules[idx] = scopedRule;
       else rec.feeRules.push(scopedRule);
@@ -3560,10 +4536,10 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
-        classLevel: assignedCls,
+        classLevel: safeRuleCls,
         division: assignedDiv,
         kind: "fee_rule_upsert",
-        classKey: assignedCls,
+        classKey: safeRuleCls,
         payload: { rule: scopedRule },
         createdAt: nowIso,
         appliedBySadar: false,
@@ -3585,10 +4561,12 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       rec.feeRules = rec.feeRules.filter((r: any) => r.id !== ruleId);
+      const delRuleCls = normalizeServerClass(classKey || assignedCls);
+      const safeDelCls = isClassAllowedOnServer(matched, delRuleCls) ? delRuleCls : assignedCls;
       const cascadePayments = payload?.cascadePayments !== false;
       if (cascadePayments) {
         rec.feePayments = (Array.isArray(rec.feePayments) ? rec.feePayments : []).filter(
-          (p: any) => !(p.feeRuleId === ruleId && normalizeServerClass(p.classLevel) === assignedCls)
+          (p: any) => !(p.feeRuleId === ruleId && isCohortAllowedOnServer(matched, p.classLevel, p.division || "A"))
         );
       }
 
@@ -3597,11 +4575,11 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         id: patchId,
         usthadId: matched.id,
         usthadName: matched.name,
-        classLevel: assignedCls,
+        classLevel: safeDelCls,
         division: assignedDiv,
         kind: "fee_rule_delete",
-        classKey: assignedCls,
-        payload: { ruleId, cascadePayments, classLevel: assignedCls },
+        classKey: safeDelCls,
+        payload: { ruleId, cascadePayments, classLevel: safeDelCls },
         createdAt: nowIso,
         appliedBySadar: false,
       });
@@ -3611,7 +4589,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (targetCls !== assignedCls) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ വർക്കിംഗ് ഡേയ്സ് മാത്രമേ തിരുത്താൻ കഴിയൂ." });
         return;
       }
@@ -3628,6 +4606,15 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         res.status(400).json({ success: false, error: "സാധുവായ പ്രവർത്തി ദിനങ്ങളുടെ എണ്ണം നൽകുക (1 - 366)." });
         return;
       }
+      const reqDiv = normalizeServerDivisionScope(payload?.division || assignedDiv);
+      const allowedDivs = getServerUsthadCohorts(matched)
+        .filter((c) => c.classLevel === targetCls)
+        .map((c) => c.division);
+      const effectiveDiv = allowedDivs.includes("All")
+        ? reqDiv
+        : reqDiv !== "All" && allowedDivs.includes(reqDiv)
+        ? reqDiv
+        : allowedDivs[0] || "A";
       rec.examSettings = rec.examSettings || {};
       rec.examSettings.classWorkingDays = {
         ...(rec.examSettings.classWorkingDays || {}),
@@ -3636,6 +4623,9 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       termBucket.classes = termBucket.classes || {};
       const clsEntries: any[] = Array.isArray(termBucket.classes[targetCls]) ? [...termBucket.classes[targetCls]] : [];
       const updatedClsEntries = clsEntries.map((entry: any) => {
+        if (effectiveDiv !== "All" && normalizeServerDivision(entry?.division || "A") !== effectiveDiv) {
+          return entry;
+        }
         const dp = typeof entry.daysPresent === "number" ? entry.daysPresent : undefined;
         const attStr = dp !== undefined ? `${dp} / ${totalWorkingDays}` : entry.attendance;
         return {
@@ -3674,16 +4664,16 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         usthadId: matched.id,
         usthadName: matched.name,
         classLevel: targetCls,
-        division: assignedDiv,
+        division: effectiveDiv,
         kind: "working_days_update",
         classKey: targetCls,
-        payload: { term: targetTerm, totalWorkingDays },
+        payload: { term: targetTerm, totalWorkingDays, division: effectiveDiv },
         createdAt: nowIso,
         appliedBySadar: false,
       });
     } else if (kind === "class_submit_lock") {
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (targetCls !== assignedCls) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസ് മാത്രമേ സബ്മിറ്റ് & ലോക്ക് ചെയ്യാൻ കഴിയൂ." });
         return;
       }
@@ -3739,7 +4729,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (targetCls !== assignedCls) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ മാർക്കുകൾ മാത്രമേ മാറ്റാൻ കഴിയൂ." });
         return;
       }
@@ -3765,7 +4755,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
 
       const rawSrcEntries: any[] = Array.isArray(srcBucket.classes?.[targetCls]) ? [...srcBucket.classes[targetCls]] : [];
       const scopedSrc = rawSrcEntries.filter(
-        (e: any) => e && e.studentId && (assignedDiv === "All" || normalizeServerDivision(e.division) === assignedDiv)
+        (e: any) => e && e.studentId && isCohortAllowedOnServer(matched, targetCls, e.division || "A")
       );
       if (scopedSrc.length === 0) {
         res.status(400).json({ success: false, error: "തിരഞ്ഞെടുത്ത ടേമിൽ മാറ്റാൻ മാർക്കുകളൊന്നും കണ്ടെത്തിയില്ല." });
@@ -3837,12 +4827,8 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         appliedBySadar: false,
       });
     } else if (kind === "parent_window_override") {
-      const assignedClassesList =
-        Array.isArray(matched.assignedClasses) && matched.assignedClasses.length > 0
-          ? matched.assignedClasses.map(normalizeServerClass)
-          : [assignedCls];
       const targetCls = normalizeServerClass(classKey || assignedCls);
-      if (!assignedClassesList.includes(targetCls)) {
+      if (!isClassAllowedOnServer(matched, targetCls)) {
         res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ രക്ഷിതാക്കൾക്ക് മാത്രമേ അൺലോക്ക് ചെയ്യാൻ കഴിയൂ." });
         return;
       }
@@ -3905,18 +4891,11 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         rec.tarbiyahCycle = targetCycleObj;
       }
 
-      try {
-        const tarMap = loadTarbiyahCyclesMap();
-        if (targetCycleObj.id) {
-          tarMap[targetCycleObj.id] = targetCycleObj;
-          tarMap[String(targetCycleObj.id).trim().replace(/\s+/g, "_").toLowerCase()] = targetCycleObj;
-        }
-        if (targetCycleObj.madrasaId && targetCycleObj.id === rec.tarbiyahCycle?.id) {
-          tarMap[targetCycleObj.madrasaId] = targetCycleObj;
-          tarMap[String(targetCycleObj.madrasaId).trim().replace(/\s+/g, "_").toLowerCase()] = targetCycleObj;
-        }
-        saveTarbiyahCyclesMap(tarMap);
-      } catch {}
+      upsertCycleIntoTarbiyahV2Cache(
+        targetCycleObj,
+        rec.ownerUid || rec.instId || instId,
+        targetCycleObj.id === rec.tarbiyahCycle?.id
+      );
 
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
@@ -3970,7 +4949,7 @@ app.get("/api/usthad-portal/:instId/sadar-patches", async (req, res) => {
       res.status(401).json({ error: "Unauthorized: Sign in required." });
       return;
     }
-    const isSuper = verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email);
+    const isSuper = verified.emailVerified && isAuthorizedSuperAdmin(verified.email);
     if (verified.uid !== instId && !isSuper) {
       res.status(403).json({ error: "Forbidden: Cannot read patches for another institution." });
       return;
@@ -4003,7 +4982,7 @@ app.post("/api/usthad-portal/:instId/ack-patches", async (req, res) => {
       res.status(401).json({ error: "Unauthorized: Sign in required." });
       return;
     }
-    const isSuper = verified.emailVerified && isAuthorizedAdminOrAccounts(verified.email);
+    const isSuper = verified.emailVerified && isAuthorizedSuperAdmin(verified.email);
     if (verified.uid !== instId && !isSuper) {
       res.status(403).json({ error: "Forbidden: Cannot acknowledge patches for another institution." });
       return;
@@ -4116,7 +5095,13 @@ function serverDoesDobMatch(storedDob?: string, entered?: string): boolean {
   return Boolean(cleanS.length >= 6 && cleanE.length >= 6 && cleanS === cleanE);
 }
 
-function serverVerifyStrictPin(student: any, enteredValue: string, pinSource: string = "dob", instId?: string): boolean {
+function serverVerifyStrictPin(
+  student: any,
+  enteredValue: string,
+  pinSource: string = "dob",
+  instId?: string,
+  options?: { isLegacySnapshot?: boolean }
+): boolean {
   if (pinSource === "open_access") return true;
   const raw = String(enteredValue || "").trim();
   if (!raw) return false;
@@ -4125,28 +5110,43 @@ function serverVerifyStrictPin(student: any, enteredValue: string, pinSource: st
   const hashes = student?.pinHashes && typeof student.pinHashes === "object" ? student.pinHashes : null;
   const effectiveInstId = String(instId || "").trim();
 
-  if (pinSource === "custom_pin") {
-    const customPin = String(student?.customPin || "").trim();
-    if (customPin) {
-      return (
-        raw.toLowerCase() === customPin.toLowerCase() ||
-        Boolean(cleanDigits && cleanDigits === customPin.replace(/\D/g, ""))
-      );
+  // Individual custom PIN override (e.g. parent PIN reset approved by Usthad):
+  // Never treat auto-derived accessPin as custom override outside custom_pin mode.
+  const customPin = String(student?.customPin || "").trim();
+  const accessPin = String(student?.accessPin || "").trim();
+  if (customPin && customPin !== "1234") {
+    if (pinSource === "dob" && serverParseDobParts(customPin)) {
+      return serverDoesDobMatch(customPin, raw);
     }
-    const accessPin = String(student?.accessPin || "").trim();
+    return (
+      raw.toLowerCase() === customPin.toLowerCase() ||
+      Boolean(cleanDigits && cleanDigits === customPin.replace(/\D/g, ""))
+    );
+  }
+  if (hashes && effectiveInstId && sid && (hashes.custom || hashes.customDigits)) {
+    if (hashes.custom && serverSha256Hex(`pin:${effectiveInstId}:${sid}:custom:${raw.toLowerCase()}`) === hashes.custom) {
+      return true;
+    }
+    if (cleanDigits && hashes.customDigits && serverSha256Hex(`pin:${effectiveInstId}:${sid}:customd:${cleanDigits}`) === hashes.customDigits) {
+      return true;
+    }
+    const allowLegacyDobFallback = Boolean(
+      options?.isLegacySnapshot &&
+      pinSource === "dob" &&
+      student?.pinResetRequest?.status !== "approved" &&
+      (hashes.dobCanonical || hashes.dobDigits)
+    );
+    if (!allowLegacyDobFallback) {
+      return false;
+    }
+  }
+
+  if (pinSource === "custom_pin") {
     if (accessPin && accessPin !== "1234") {
       return (
         raw.toLowerCase() === accessPin.toLowerCase() ||
         Boolean(cleanDigits && cleanDigits === accessPin.replace(/\D/g, ""))
       );
-    }
-    if (hashes && effectiveInstId && sid) {
-      if (hashes.custom && serverSha256Hex(`pin:${effectiveInstId}:${sid}:custom:${raw.toLowerCase()}`) === hashes.custom) {
-        return true;
-      }
-      if (cleanDigits && hashes.customDigits && serverSha256Hex(`pin:${effectiveInstId}:${sid}:customd:${cleanDigits}`) === hashes.customDigits) {
-        return true;
-      }
     }
     return false;
   }
@@ -4245,13 +5245,23 @@ function resolveParentInstRecord(instKey: string): { storeKey: string | null; re
         String(r?.madrasaName || "").toLowerCase() === lowTarget
     );
   const tarMap = loadTarbiyahCyclesMap();
-  const matchedTar =
+  const matchedTarRaw =
     tarMap[target] ||
-    Object.values(tarMap).find(
-      (t: any) =>
-        String(t?.madrasaId || "").toLowerCase() === lowTarget ||
-        String(t?.madrasaName || "").toLowerCase() === lowTarget
-    );
+    Object.values(tarMap).find((t: any) => {
+      const c = t?.schemaVersion === 2 && t?.cycle ? t.cycle : t;
+      return (
+        String(c?.madrasaId || "").toLowerCase() === lowTarget ||
+        String(c?.madrasaName || "").toLowerCase() === lowTarget
+      );
+    });
+  const matchedTar =
+    matchedTarRaw?.schemaVersion === 2 && matchedTarRaw?.cycle
+      ? matchedTarRaw.cycle
+      : matchedTarRaw;
+  const matchedTarList =
+    matchedTarRaw?.schemaVersion === 2 && Array.isArray(matchedTarRaw?.cycles)
+      ? matchedTarRaw.cycles
+      : undefined;
 
   if (matchedRes || matchedTar) {
     const derivedStudents: any[] = [];
@@ -4326,6 +5336,7 @@ function resolveParentInstRecord(instKey: string): { storeKey: string | null; re
         examSettings: matchedRes?.settings || null,
         resultsClasses: matchedRes?.classes || {},
         tarbiyahCycle: matchedTar || null,
+        ...(matchedTarList ? { tarbiyahCyclesList: matchedTarList } : {}),
         seatingSummary: {},
         meeladData: null,
         updatedAt: matchedRes?.updatedAt || matchedTar?.updatedAt || new Date().toISOString(),
@@ -4421,9 +5432,8 @@ function evaluateServerPortalVisibility(cycle: any, nowMs: number = Date.now()):
 } {
   if (!cycle || cycle.isArchived) return { status: "hidden", showUpcomingCountdown: false };
   const vis = cycle.portalVisibility;
-  if (!vis || vis.mode === "immediate") return { status: "visible", showUpcomingCountdown: true };
-  if (vis.mode === "hidden") return { status: "hidden", showUpcomingCountdown: false };
-  const showUpcoming = vis.showUpcomingCountdown !== false;
+  if (vis?.mode === "hidden") return { status: "hidden", showUpcomingCountdown: false };
+  const showUpcoming = vis?.showUpcomingCountdown !== false;
   const parseTs = (val?: string) => {
     if (!val) return null;
     const ms = Date.parse(val);
@@ -4432,15 +5442,32 @@ function evaluateServerPortalVisibility(cycle: any, nowMs: number = Date.now()):
     if (!m) return null;
     return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), 0, 0).getTime();
   };
-  const fromTs = parseTs(vis.visibleFrom);
+  if (!vis || vis.mode === "immediate") {
+    const startTs = parseTs(cycle.startDate);
+    if (startTs !== null && nowMs < startTs) {
+      return {
+        status: showUpcoming ? "upcoming" : "hidden",
+        visibleFrom: cycle.startDate,
+        visibleUntil: cycle.endDate,
+        showUpcomingCountdown: showUpcoming,
+      };
+    }
+    return {
+      status: "visible",
+      visibleFrom: cycle.startDate,
+      visibleUntil: cycle.endDate,
+      showUpcomingCountdown: true,
+    };
+  }
+  const fromTs = parseTs(vis.visibleFrom || cycle.startDate);
   const untilTs = parseTs(vis.visibleUntil);
   if (fromTs !== null && nowMs < fromTs) {
-    return { status: showUpcoming ? "upcoming" : "hidden", visibleFrom: vis.visibleFrom, visibleUntil: vis.visibleUntil, showUpcomingCountdown: showUpcoming };
+    return { status: showUpcoming ? "upcoming" : "hidden", visibleFrom: vis.visibleFrom || cycle.startDate, visibleUntil: vis.visibleUntil || cycle.endDate, showUpcomingCountdown: showUpcoming };
   }
   if (untilTs !== null && nowMs > untilTs) {
     return { status: "ended", visibleFrom: vis.visibleFrom, visibleUntil: vis.visibleUntil, showUpcomingCountdown: showUpcoming };
   }
-  return { status: "visible", visibleFrom: vis.visibleFrom, visibleUntil: vis.visibleUntil, showUpcomingCountdown: showUpcoming };
+  return { status: "visible", visibleFrom: vis.visibleFrom || cycle.startDate, visibleUntil: vis.visibleUntil || cycle.endDate, showUpcomingCountdown: showUpcoming };
 }
 
 function evaluateServerResultPublished(cycle: any, nowMs: number = Date.now()): {
@@ -4543,6 +5570,445 @@ function scrubStudentEntrySecrets(entry: any) {
     dob: undefined,
     customPin: undefined,
     accessPin: undefined,
+  };
+}
+
+const SERVER_ALL_TARBIYAH_BUCKETS = [
+  "daily",
+  "every_2_days",
+  "every_3_days",
+  "every_4_days",
+  "every_5_days",
+  "every_6_days",
+  "weekly",
+  "biweekly",
+  "monthly",
+  "term",
+] as const;
+
+function resolveServerParentQBucket(q: any): string {
+  const cad = q?.cadence;
+  if (cad === "daily" || cad === "weekly" || cad === "biweekly" || cad === "monthly" || cad === "term") {
+    return cad;
+  }
+  if (cad === "every_n_days") {
+    const raw = Math.round(Number(q?.intervalDays) || 2);
+    const n = Math.min(6, Math.max(2, raw));
+    return `every_${n}_days`;
+  }
+  if (q?.id === "p_namaz" || q?.answerType === "namaz_options") return "daily";
+  return "term";
+}
+
+function isServerPeriodicBucket(bucket: string): boolean {
+  return bucket !== "term";
+}
+
+function isServerCustomIntervalBucket(bucket: string): boolean {
+  return bucket !== "daily" && bucket !== "weekly" && bucket !== "term";
+}
+
+function parseServerBucketStepDays(bucket: string): number {
+  const m = /^every_([2-6])_days$/.exec(bucket);
+  if (m) return Number(m[1]);
+  if (bucket === "biweekly") return 14;
+  return 0;
+}
+
+function addDaysYmdUtc(ymd: string, delta: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+function enumerateServerBucketSlots(
+  tc: any,
+  bucket: string,
+  fallbackTodayYmd: string
+): Array<{
+  slotKey: string;
+  startYmd: string;
+  endYmd: string;
+  startTime?: string;
+  endTime?: string;
+  isCustomDates: boolean;
+}> {
+  if (!isServerCustomIntervalBucket(bucket)) return [];
+  const sched = tc?.cadenceSchedules?.[bucket];
+  const rawStart = String(sched?.startDate || tc?.startDate || fallbackTodayYmd).trim().slice(0, 10);
+  const startYmd = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : fallbackTodayYmd;
+  const rawEnd = String(sched?.endDate || tc?.endDate || addDaysYmdUtc(startYmd, 30)).trim().slice(0, 10);
+  const endYmd = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : addDaysYmdUtc(startYmd, 30);
+  if (endYmd < startYmd) return [];
+
+  const slots: Array<{
+    slotKey: string;
+    startYmd: string;
+    endYmd: string;
+    startTime?: string;
+    endTime?: string;
+    isCustomDates: boolean;
+  }> = [];
+
+  if (bucket === "monthly") {
+    let [yr, mo] = startYmd.split("-").map(Number);
+    const [endYr, endMo] = endYmd.split("-").map(Number);
+    let idx = 0;
+    while ((yr < endYr || (yr === endYr && mo <= endMo)) && idx < 24) {
+      idx++;
+      const slotKey = `${yr}-${String(mo).padStart(2, "0")}`;
+      const mStart = `${yr}-${String(mo).padStart(2, "0")}-01`;
+      const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+      const mEnd = `${yr}-${String(mo).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+      const defS = mStart < startYmd ? startYmd : mStart;
+      const defE = mEnd > endYmd ? endYmd : mEnd;
+      const ov = sched?.slotOverrides?.[slotKey];
+      const rawS = ov?.startYmd?.trim() || defS;
+      const rawE = ov?.endYmd?.trim() || defE;
+      slots.push({
+        slotKey,
+        startYmd: rawS <= rawE ? rawS : rawE,
+        endYmd: rawS <= rawE ? rawE : rawS,
+        startTime: ov?.startTime,
+        endTime: ov?.endTime,
+        isCustomDates: Boolean(ov?.startYmd || ov?.endYmd || ov?.startTime || ov?.endTime),
+      });
+      mo++;
+      if (mo > 12) {
+        mo = 1;
+        yr++;
+      }
+    }
+    return slots;
+  }
+
+  const stepDays = parseServerBucketStepDays(bucket) || 2;
+  let cursor = startYmd;
+  let idx = 0;
+  while (cursor <= endYmd && idx < 120) {
+    idx++;
+    let blockEnd = addDaysYmdUtc(cursor, stepDays - 1);
+    if (blockEnd > endYmd) blockEnd = endYmd;
+    const slotKey = bucket === "biweekly" ? `BW-${String(idx).padStart(2, "0")}` : `ND${stepDays}-${String(idx).padStart(2, "0")}`;
+    const ov = sched?.slotOverrides?.[slotKey];
+    const rawS = ov?.startYmd?.trim() || cursor;
+    const rawE = ov?.endYmd?.trim() || blockEnd;
+    slots.push({
+      slotKey,
+      startYmd: rawS <= rawE ? rawS : rawE,
+      endYmd: rawS <= rawE ? rawE : rawS,
+      startTime: ov?.startTime,
+      endTime: ov?.endTime,
+      isCustomDates: Boolean(ov?.startYmd || ov?.endYmd || ov?.startTime || ov?.endTime),
+    });
+    cursor = addDaysYmdUtc(cursor, stepDays);
+  }
+  return slots;
+}
+
+function doesServerPeriodKeyMatchBucket(bucket: string, logK: string): boolean {
+  if (bucket === "daily") return /^\d{4}-\d{2}-\d{2}$/.test(logK);
+  if (bucket === "weekly") return /^\d{4}-W\d{2}$/.test(logK);
+  if (bucket === "monthly") return /^\d{4}-\d{2}$/.test(logK);
+  if (bucket === "biweekly") return /^BW-\d{2,}$/.test(logK);
+  const step = parseServerBucketStepDays(bucket);
+  if (step >= 2 && step <= 6) {
+    return new RegExp(`^ND${step}-\\d{2,}$`).test(logK);
+  }
+  return false;
+}
+
+function parseServerHHmmMin(hhmm?: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+function parseServerStartBoundaryMs(val?: string | null): number | null {
+  const s = String(val || "").trim();
+  if (!s) return null;
+  if (/^(\d{4})-(\d{2})-(\d{2})$/.test(s)) {
+    return Date.parse(`${s}T00:00:00.000+05:30`);
+  }
+  const naiveDt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (naiveDt) {
+    const [, y, m, d, hh, mm, ss] = naiveDt;
+    return Date.parse(`${y}-${m}-${d}T${hh}:${mm}:${ss || "00"}.000+05:30`);
+  }
+  const parsed = Date.parse(s);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function getServerIstClockInfo(nowMsServer: number = Date.now()) {
+  const istDate = new Date(nowMsServer + 330 * 60 * 1000);
+  const todayServerYmd = istDate.toISOString().slice(0, 10);
+  const istDayOfWeek = istDate.getUTCDay();
+  const istNowMin = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  const isoDay = istDayOfWeek || 7;
+  const weekStartHelper = new Date(
+    Date.UTC(istDate.getUTCFullYear(), istDate.getUTCMonth(), istDate.getUTCDate() + 4 - isoDay)
+  );
+  const yrStart = new Date(Date.UTC(weekStartHelper.getUTCFullYear(), 0, 1));
+  const wkNo = Math.ceil(((weekStartHelper.getTime() - yrStart.getTime()) / 86400000 + 1) / 7);
+  const thisServerWeekKey = `${weekStartHelper.getUTCFullYear()}-W${String(wkNo).padStart(2, "0")}`;
+  return { todayServerYmd, istDayOfWeek, istNowMin, thisServerWeekKey };
+}
+
+function evaluateServerCadenceForParentQ(
+  tc: any,
+  q: any,
+  nowMsServer: number = Date.now()
+): { isOpen: boolean; periodKey: string } {
+  const cadence = resolveServerParentQBucket(q);
+  const { todayServerYmd, istDayOfWeek, istNowMin, thisServerWeekKey } = getServerIstClockInfo(nowMsServer);
+  const sched = tc?.cadenceSchedules?.[cadence];
+  const fallbackPk =
+    cadence === "daily"
+      ? todayServerYmd
+      : cadence === "weekly"
+      ? thisServerWeekKey
+      : cadence === "monthly"
+      ? todayServerYmd.slice(0, 7)
+      : cadence === "biweekly"
+      ? "BW-01"
+      : isServerCustomIntervalBucket(cadence)
+      ? `ND${parseServerBucketStepDays(cadence) || 2}-01`
+      : "term";
+  if (sched && sched.enabled === false) {
+    return { isOpen: false, periodKey: fallbackPk };
+  }
+
+  const startStr = sched?.startDate || tc?.parentStartDate || tc?.startDate;
+  const endStr = sched?.endDate || tc?.parentDeadline || tc?.endDate;
+  const startMs = parseServerStartBoundaryMs(startStr);
+  if (startMs !== null && nowMsServer < startMs) {
+    return { isOpen: false, periodKey: fallbackPk };
+  }
+  const endMs = parseServerDeadlineMs(endStr);
+  if (endMs !== null && nowMsServer > endMs) {
+    return { isOpen: false, periodKey: fallbackPk };
+  }
+
+  if (cadence === "daily") {
+    if (Array.isArray(sched?.skippedDates) && sched.skippedDates.includes(todayServerYmd)) {
+      return { isOpen: false, periodKey: todayServerYmd };
+    }
+    const qWin = q?.dailyTimeBySide?.parent;
+    const dStart =
+      qWin?.startTime ||
+      sched?.parentDailyStartTime ||
+      sched?.dailyStartTime ||
+      (tc?.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.startTime : undefined);
+    const dEnd =
+      qWin?.endTime ||
+      sched?.parentDailyEndTime ||
+      sched?.dailyEndTime ||
+      (tc?.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.endTime : undefined);
+    if (dStart && dEnd) {
+      const sMin = parseServerHHmmMin(dStart);
+      const eMin = parseServerHHmmMin(dEnd);
+      if (sMin !== null && eMin !== null) {
+        const inWin =
+          sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+        if (!inWin) return { isOpen: false, periodKey: todayServerYmd };
+      }
+    }
+    return { isOpen: true, periodKey: todayServerYmd };
+  }
+
+  if (cadence === "weekly") {
+    const skippedWeeks = new Set<string>(Array.isArray(sched?.skippedWeeks) ? sched.skippedWeeks : []);
+    let matchedWkKey = thisServerWeekKey;
+    let shiftedOv: any = null;
+    if (sched?.weekOverrides) {
+      for (const [wkKey, roleMap] of Object.entries(sched.weekOverrides as Record<string, any>)) {
+        if (skippedWeeks.has(wkKey)) continue;
+        const ov = roleMap?.parent;
+        if (ov?.startYmd && ov?.endYmd) {
+          const sYmd = ov.startYmd <= ov.endYmd ? ov.startYmd : ov.endYmd;
+          const eYmd = ov.startYmd <= ov.endYmd ? ov.endYmd : ov.startYmd;
+          if (todayServerYmd >= sYmd && todayServerYmd <= eYmd) {
+            matchedWkKey = wkKey;
+            shiftedOv = ov;
+            break;
+          }
+        }
+      }
+    }
+    if (!shiftedOv && skippedWeeks.has(thisServerWeekKey)) {
+      return { isOpen: false, periodKey: thisServerWeekKey };
+    }
+    const hasConfiguredWeekly = Boolean(
+      shiftedOv ||
+        sched?.parentWeeklyWindow ||
+        sched?.weeklyStartDay !== undefined ||
+        sched?.weeklyEndDay !== undefined ||
+        sched?.weekOverrides?.[thisServerWeekKey]?.parent
+    );
+    if (hasConfiguredWeekly) {
+      const def = sched?.parentWeeklyWindow || {};
+      const rawOv = shiftedOv || sched?.weekOverrides?.[thisServerWeekKey]?.parent || {};
+      const effStartYmd = rawOv.startYmd;
+      const effEndYmd = rawOv.endYmd;
+      const effStartDay = ((Number(rawOv.startDay ?? def.startDay ?? sched?.weeklyStartDay ?? 4) % 7) + 7) % 7;
+      const effEndDay = ((Number(rawOv.endDay ?? def.endDay ?? sched?.weeklyEndDay ?? 5) % 7) + 7) % 7;
+      const effStartTime = rawOv.startTime !== undefined ? rawOv.startTime : def.startTime;
+      const effEndTime = rawOv.endTime !== undefined ? rawOv.endTime : def.endTime;
+      const sMin = parseServerHHmmMin(effStartTime);
+      const eMin = parseServerHHmmMin(effEndTime);
+
+      if (effStartYmd && effEndYmd) {
+        const sY = effStartYmd <= effEndYmd ? effStartYmd : effEndYmd;
+        const eY = effStartYmd <= effEndYmd ? effEndYmd : effStartYmd;
+        if (todayServerYmd < sY || todayServerYmd > eY) return { isOpen: false, periodKey: matchedWkKey };
+        if (sY === eY) {
+          if (sMin !== null && eMin !== null) {
+            const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+            if (!okT) return { isOpen: false, periodKey: matchedWkKey };
+          } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+          else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+        } else {
+          if (todayServerYmd === sY && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+          if (todayServerYmd === eY && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+        }
+      } else {
+        const inDays =
+          effStartDay <= effEndDay
+            ? istDayOfWeek >= effStartDay && istDayOfWeek <= effEndDay
+            : istDayOfWeek >= effStartDay || istDayOfWeek <= effEndDay;
+        if (!inDays) return { isOpen: false, periodKey: matchedWkKey };
+        if (effStartDay === effEndDay) {
+          if (sMin !== null && eMin !== null) {
+            const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+            if (!okT) return { isOpen: false, periodKey: matchedWkKey };
+          } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+          else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+        } else {
+          if (istDayOfWeek === effStartDay && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
+          if (istDayOfWeek === effEndDay && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
+        }
+      }
+    }
+    return { isOpen: true, periodKey: matchedWkKey };
+  }
+
+  if (isServerCustomIntervalBucket(cadence)) {
+    const slots = enumerateServerBucketSlots(tc, cadence, todayServerYmd);
+    const skippedSet = new Set<string>(Array.isArray(sched?.skippedSlots) ? sched.skippedSlots : []);
+    const activeSlot =
+      slots.find((s) => s.isCustomDates && !skippedSet.has(s.slotKey) && todayServerYmd >= s.startYmd && todayServerYmd <= s.endYmd) ||
+      slots.find((s) => !skippedSet.has(s.slotKey) && todayServerYmd >= s.startYmd && todayServerYmd <= s.endYmd) ||
+      null;
+    if (!activeSlot) {
+      const skippedMatch = slots.find((s) => skippedSet.has(s.slotKey) && todayServerYmd >= s.startYmd && todayServerYmd <= s.endYmd);
+      return { isOpen: false, periodKey: skippedMatch?.slotKey || slots[0]?.slotKey || fallbackPk };
+    }
+    const sMin = parseServerHHmmMin(activeSlot.startTime);
+    const eMin = parseServerHHmmMin(activeSlot.endTime);
+    if (activeSlot.startYmd === activeSlot.endYmd) {
+      if (sMin !== null && eMin !== null) {
+        const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
+        if (!okT) return { isOpen: false, periodKey: activeSlot.slotKey };
+      } else if (sMin !== null && istNowMin < sMin) {
+        return { isOpen: false, periodKey: activeSlot.slotKey };
+      } else if (eMin !== null && istNowMin > eMin) {
+        return { isOpen: false, periodKey: activeSlot.slotKey };
+      }
+    } else {
+      if (todayServerYmd === activeSlot.startYmd && sMin !== null && istNowMin < sMin) {
+        return { isOpen: false, periodKey: activeSlot.slotKey };
+      }
+      if (todayServerYmd === activeSlot.endYmd && eMin !== null && istNowMin > eMin) {
+        return { isOpen: false, periodKey: activeSlot.slotKey };
+      }
+    }
+    return { isOpen: true, periodKey: activeSlot.slotKey };
+  }
+
+  return { isOpen: true, periodKey: "term" };
+}
+
+function evaluateServerParentCategoryLock(
+  tc: any,
+  parentQs: any[],
+  rec: any,
+  studentId: string,
+  cadence: string,
+  isWindowLocked: boolean,
+  nowMsServer: number = Date.now()
+) {
+  const catQs = parentQs.filter((q) => resolveServerParentQBucket(q) === cadence);
+  let openCount = 0;
+  let pendingCount = 0;
+  let lastSubmittedAt: string | undefined;
+  let maxSubMs = NaN;
+
+  catQs.forEach((q) => {
+    const cadEval = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
+    if (!cadEval.isOpen) return;
+    openCount++;
+    if (isServerPeriodicBucket(cadence)) {
+      const entry = rec?.periodLogs?.parent?.[cadEval.periodKey]?.[q.id];
+      if (!entry) {
+        pendingCount++;
+      } else {
+        const tsStr = entry.updatedAt || rec?.parentEvaluatedAt;
+        const ts = tsStr ? Date.parse(tsStr) : NaN;
+        if (!Number.isNaN(ts) && (Number.isNaN(maxSubMs) || ts > maxSubMs)) {
+          maxSubMs = ts;
+          lastSubmittedAt = tsStr;
+        }
+      }
+    } else {
+      const hasTermScore = Boolean(rec?.termEvaluatedAt) || typeof rec?.parentScores?.[q.id] === "number";
+      if (!hasTermScore) pendingCount++;
+    }
+  });
+
+  if (cadence === "term") {
+    const fallbackTermTs =
+      rec?.parentVerified && catQs.some((q) => typeof rec?.parentScores?.[q.id] === "number")
+        ? rec?.parentEvaluatedAt
+        : undefined;
+    lastSubmittedAt = rec?.termEvaluatedAt || fallbackTermTs;
+    maxSubMs = lastSubmittedAt ? Date.parse(lastSubmittedAt) : NaN;
+  }
+
+  const isSubmittedForPeriod =
+    cadence === "term"
+      ? Boolean(
+          rec?.termEvaluatedAt ||
+            (openCount > 0 && pendingCount === 0) ||
+            (rec?.parentVerified && catQs.some((q) => typeof rec?.parentScores?.[q.id] === "number"))
+        )
+      : openCount > 0 && pendingCount === 0;
+
+  const studentOv = tc?.unlockedParentStudentIds?.[studentId];
+  const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
+  const isOvActive = Boolean(
+    studentOv?.unlockedAt && (!ovUntil || !isServerDeadlineExpired(ovUntil, nowMsServer))
+  );
+  const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
+  const hasPostSubmitUnlock = Boolean(
+    isOvActive &&
+      !Number.isNaN(unlockedAtMs) &&
+      (Number.isNaN(maxSubMs) || unlockedAtMs > maxSubMs)
+  );
+  const allowPreDeadlineEdit = Boolean(tc?.allowParentEditBeforeDeadline) && !isWindowLocked;
+  const isCategoryLocked = Boolean(isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit);
+
+  return {
+    cadence,
+    openCount,
+    pendingCount,
+    isSubmittedForPeriod,
+    isCategoryLocked,
+    hasPostSubmitUnlock,
+    allowPreDeadlineEdit,
+    lastSubmittedAt,
   };
 }
 
@@ -4668,6 +6134,52 @@ function buildScopedStudentPayload(rec: any, student: any) {
       } else if (safeTarRec && isPublished) {
         if (!resEval.showRank) {
           safeTarRec = { ...safeTarRec, rank: undefined, questionRanks: undefined };
+        } else if (!safeTarRec.rank) {
+          const evalRows = Object.entries(clsRecords || {})
+            .map(([entrySid, recItem]: [string, any]) => {
+              if (!recItem) return null;
+              const useTeacher = resEval.showTeacherMarks !== false;
+              const score = useTeacher
+                ? Number(recItem.totalScore) || 0
+                : Number(recItem.totalParentPoints) || 0;
+              const maxScore = useTeacher
+                ? Number(recItem.maxTotalScore) || 0
+                : Number(recItem.maxParentPoints) || 0;
+              const pct =
+                maxScore > 0
+                  ? Math.round((score / maxScore) * 100)
+                  : Number(recItem.percentage) || 0;
+              const hasEval =
+                score > 0 || Boolean(recItem.parentVerified) || Boolean(recItem.teacherEvaluatedAt);
+              if (!hasEval) return null;
+              return {
+                entrySid,
+                pct,
+                score,
+                name: String(recItem.studentName || ""),
+              };
+            })
+            .filter(Boolean) as Array<{ entrySid: string; pct: number; score: number; name: string }>;
+          evalRows.sort((a, b) => {
+            if (b.pct !== a.pct) return b.pct - a.pct;
+            if (b.score !== a.score) return b.score - a.score;
+            return a.name.localeCompare(b.name);
+          });
+          let curRank = 0;
+          let prevPct = -1;
+          let prevScore = -1;
+          for (let i = 0; i < evalRows.length; i++) {
+            const row = evalRows[i];
+            if (i === 0 || row.pct !== prevPct || row.score !== prevScore) {
+              curRank = i + 1;
+              prevPct = row.pct;
+              prevScore = row.score;
+            }
+            if (row.entrySid === sid) {
+              safeTarRec = { ...safeTarRec, rank: curRank };
+              break;
+            }
+          }
         }
         if (!resEval.showRemarks) {
           safeTarRec = { ...safeTarRec, remarks: undefined };
@@ -4678,12 +6190,31 @@ function buildScopedStudentPayload(rec: any, student: any) {
       }
 
       const cycleQs = Array.isArray(tc.questions) ? tc.questions : [];
-      const hasPeriodicParentQs = cycleQs.some((q: any) => {
-        if (!q || q.enabled === false) return false;
-        if (q.target !== "parent" && q.target !== "both") return false;
-        const cad = q.cadence || (q.id === "p_namaz" || q.answerType === "namaz_options" ? "daily" : "term");
-        return cad === "daily" || cad === "weekly";
+      const parentCycleQs = cycleQs.filter(
+        (q: any) => q && q.enabled !== false && (q.target === "parent" || q.target === "both")
+      );
+      const hasPeriodicParentQs = parentCycleQs.some((q: any) => isServerPeriodicBucket(resolveServerParentQBucket(q)));
+      const cadencesPresent = SERVER_ALL_TARBIYAH_BUCKETS.filter((cad) =>
+        parentCycleQs.some((q: any) => resolveServerParentQBucket(q) === cad)
+      );
+      const categoryLocks: Record<string, any> = {};
+      cadencesPresent.forEach((cad) => {
+        const ev = evaluateServerParentCategoryLock(tc, parentCycleQs, rawTarRec, sid, cad, lockEval.isLocked);
+        categoryLocks[cad] = {
+          isSubmittedForPeriod: ev.isSubmittedForPeriod,
+          isCategoryLocked: ev.isCategoryLocked,
+          hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+          lastSubmittedAt: ev.lastSubmittedAt,
+        };
       });
+      const anyCatUnlock = cadencesPresent.some((cad) => categoryLocks[cad].hasPostSubmitUnlock);
+      const allCatsLocked =
+        cadencesPresent.length > 0
+          ? cadencesPresent.every((cad) => categoryLocks[cad].isCategoryLocked)
+          : Boolean(
+              rawTarRec?.parentVerified &&
+                !(Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked)
+            );
       const scopedHistory = isPublished && Array.isArray(tc.publishHistory)
         ? tc.publishHistory
             .filter((cp: any) => cp && (cp.classLevel === "ALL" || cp.classLevel === cls))
@@ -4699,12 +6230,11 @@ function buildScopedStudentPayload(rec: any, student: any) {
             }))
         : [];
 
-      const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
-
       return {
         id: tc.id,
         cycleNumber: tc.cycleNumber || idx + 1,
         title: tc.title,
+        uiStyle: tc.uiStyle === "gamified" ? "gamified" : "classic",
         academicYear: tc.academicYear,
         frequency: tc.frequency,
         startDate: tc.startDate,
@@ -4717,13 +6247,15 @@ function buildScopedStudentPayload(rec: any, student: any) {
         cadenceSchedules: tc.cadenceSchedules,
         resultPublishConfig: tc.resultPublishConfig,
         allowParentEditBeforeDeadline: Boolean(tc.allowParentEditBeforeDeadline),
+        allowUsthadParentUnlock: Boolean(tc.allowUsthadParentUnlock),
         isParentWindowOpen: visEval.status === "visible" && !lockEval.isLocked,
         isTeacherWindowOpen: tc.isTeacherWindowOpen !== false,
         isPublishedBySadar: isPublished,
         publishHistory: scopedHistory,
         hasPeriodicQuestions: hasPeriodicParentQs,
-        hasPostSubmitUnlock,
-        isPostSubmitLocked: Boolean(rawTarRec?.parentVerified && !hasPostSubmitUnlock && !hasPeriodicParentQs && !allowPreDeadlineEdit),
+        hasPostSubmitUnlock: anyCatUnlock || hasPostSubmitUnlock,
+        categoryLocks,
+        isPostSubmitLocked: allCatsLocked,
         parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
         rawParentDeadline: tc.parentDeadline,
         parentLockReason: lockEval.lockReason,
@@ -4735,7 +6267,7 @@ function buildScopedStudentPayload(rec: any, student: any) {
     .filter(Boolean) as any[];
 
   const tarbiyahPayload =
-    visibleTarbiyahCycles.find((c) => c.isParentWindowOpen && !c.record?.parentVerified) ||
+    visibleTarbiyahCycles.find((c) => c.isParentWindowOpen && !c.isPostSubmitLocked) ||
     visibleTarbiyahCycles[visibleTarbiyahCycles.length - 1] ||
     null;
 
@@ -4915,6 +6447,8 @@ app.get("/api/parent-portal/:instKey/directory", async (req, res) => {
     const classesMap: Record<string, any[]> = {};
     const divSetByClass: Record<string, Set<string>> = {};
 
+    const isSchemaV2 =
+      Number(rec.snapshotPinSchemaVersion ?? rec.madrasaProfile?.snapshotPinSchemaVersion ?? 0) >= 2;
     (Array.isArray(rec.students) ? rec.students : []).forEach((s: any) => {
       if (!s || s.isActive === false || !s.name) return;
       const cls = normalizeServerClass(s.classLevel);
@@ -4923,12 +6457,46 @@ app.get("/api/parent-portal/:instKey/directory", async (req, res) => {
       if (!divSetByClass[cls]) divSetByClass[cls] = new Set<string>();
       divSetByClass[cls].add(div);
 
+      const hasRawFields = Boolean(
+        s.dob !== undefined ||
+        s.aadhaar !== undefined ||
+        s.accessPin !== undefined ||
+        s.customPin !== undefined
+      );
+      const cleanCustomPin = String(s.customPin || "").trim();
+      const isDobFormattedCustom = pinSource === "dob" && Boolean(serverParseDobParts(cleanCustomPin));
+      const approvedReset = s.pinResetRequest?.status === "approved";
+
+      let hasCustom = false;
+      if (hasRawFields) {
+        hasCustom = Boolean(
+          (cleanCustomPin && cleanCustomPin !== "1234" && !isDobFormattedCustom) ||
+          approvedReset
+        );
+      } else if (isSchemaV2) {
+        hasCustom = Boolean(
+          s.hasCustomPin ||
+          s.pinHashes?.custom ||
+          s.pinHashes?.customDigits ||
+          approvedReset
+        );
+      } else if (pinSource === "dob" && !approvedReset && (s.pinHashes?.dobCanonical || s.pinHashes?.dobDigits)) {
+        hasCustom = false;
+      } else {
+        hasCustom = Boolean(
+          s.hasCustomPin ||
+          s.pinHashes?.custom ||
+          s.pinHashes?.customDigits ||
+          approvedReset
+        );
+      }
+
       classesMap[cls].push({
         id: s.id,
         name: s.name,
         division: div,
         rollNo: s.rollNo ?? s.rollNumber ?? "",
-        hasCustomPin: Boolean(s.customPin),
+        hasCustomPin: hasCustom,
       });
     });
 
@@ -5007,7 +6575,10 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
       rec.examSettings?.studentPinSource ||
       rec.tarbiyahCycle?.parentPinSource ||
       "dob";
-    const isOk = serverVerifyStrictPin(student, enteredPin, pinSource, rec.instId);
+    const isOk = serverVerifyStrictPin(student, enteredPin, pinSource, rec.instId, {
+      isLegacySnapshot:
+        Number(rec.snapshotPinSchemaVersion ?? rec.madrasaProfile?.snapshotPinSchemaVersion ?? 0) < 2,
+    });
 
     if (!isOk) {
       const failRes = recordParentAuthFailure(attemptKey);
@@ -5053,6 +6624,63 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
         phone: u.phone || u.whatsapp || "",
       })) : [],
       data: buildScopedStudentPayload(rec, student),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2.1 In-Place Authenticated Parent Session Refresh (Updates results/tarbiyah without logging out)
+app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
+  try {
+    const { instKey } = req.params;
+    const { sessionToken } = req.body || {};
+    const sess = sessionToken ? parentPortalSessions.get(sessionToken) : null;
+    if (!sess || sess.expiresAt < Date.now() || sess.instKey !== instKey) {
+      res.status(401).json({ success: false, error: "സെഷൻ കാലാവധി കഴിഞ്ഞു. വീണ്ടും ലോഗിൻ ചെയ്യുക." });
+      return;
+    }
+
+    const { rec } = await resolveParentInstRecordAsync(instKey);
+    if (!rec) {
+      res.status(404).json({ success: false, error: "ഈ മദ്റസയുടെ വിവരങ്ങൾ ക്ലൗഡിൽ ലഭ്യമല്ല." });
+      return;
+    }
+
+    const children: Record<string, any> = {};
+    sess.verifiedStudentIds.forEach((sid) => {
+      const st = findStudentInInstRec(rec, sid);
+      if (st) {
+        children[st.id || sid] = buildScopedStudentPayload(rec, st);
+      }
+    });
+
+    const siblingSecurityMode =
+      rec.madrasaProfile?.siblingSecurityMode ||
+      rec.examSettings?.siblingSecurityMode ||
+      "strict_family_phone";
+
+    res.json({
+      success: true,
+      siblingSecurityMode,
+      madrasa: {
+        madrasaName: rec.madrasaProfile?.madrasaName || "മദ്റസ",
+        madrasaPlace: rec.madrasaProfile?.madrasaPlace || "",
+        madrasaRegNo: rec.madrasaProfile?.madrasaRegNo || "",
+        madrasaWhatsapp: rec.madrasaProfile?.madrasaWhatsapp || "",
+        academicYear: rec.madrasaProfile?.academicYear || "2025-2026",
+      },
+      usthads: Array.isArray(rec.usthads)
+        ? rec.usthads.map((u: any) => ({
+            id: u.id,
+            name: u.name,
+            classLevel: u.classLevel,
+            division: u.division,
+            phone: u.phone || u.whatsapp || "",
+          }))
+        : [],
+      children,
+      updatedAt: rec.updatedAt || new Date().toISOString(),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -5165,7 +6793,7 @@ app.post("/api/parent-portal/:instKey/link-sibling", async (req, res) => {
     }
 
     // Strict PIN verification of target sibling
-    if (!serverVerifyStrictPin(target, enteredPin, pinSource, rec.instId)) {
+    if (!serverVerifyStrictPin(target, enteredPin, pinSource, rec.instId, { isLegacySnapshot: Number(rec.snapshotPinSchemaVersion ?? rec.madrasaProfile?.snapshotPinSchemaVersion ?? 0) < 2 })) {
       const failRes = recordParentAuthFailure(attemptKey);
       res.status(401).json({
         success: false,
@@ -5301,12 +6929,22 @@ app.post("/api/usthad-portal/:instKey/approve-pin-reset", async (req, res) => {
       const targetRec = store[effectiveKey] || rec;
       const reviewedReq = { ...reqObj, status: nextStatus, reviewedAt: nowIso, reviewedBy: usthadId || "usthad" };
       let updatedStudentObj: any = null;
+      const hashInstId = String(targetRec.instId || effectiveKey || instKey).trim();
       targetRec.students = (Array.isArray(targetRec.students) ? targetRec.students : []).map((st: any) => {
         if (st.id !== sid) return st;
+        const cleanApprovedPin = approve && reqObj.newPin ? String(reqObj.newPin).trim() : "";
+        const nextHashes = { ...(st.pinHashes && typeof st.pinHashes === "object" ? st.pinHashes : {}) };
+        if (cleanApprovedPin && hashInstId) {
+          nextHashes.custom = serverSha256Hex(`pin:${hashInstId}:${sid}:custom:${cleanApprovedPin.toLowerCase()}`);
+          const d = cleanApprovedPin.replace(/\D/g, "");
+          if (d) {
+            nextHashes.customDigits = serverSha256Hex(`pin:${hashInstId}:${sid}:customd:${d}`);
+          }
+        }
         updatedStudentObj = {
           ...st,
-          customPin: approve ? reqObj.newPin : st.customPin,
-          accessPin: approve ? reqObj.newPin : st.accessPin,
+          ...(cleanApprovedPin ? { customPin: cleanApprovedPin, accessPin: cleanApprovedPin, hasCustomPin: true } : {}),
+          ...(Object.keys(nextHashes).length > 0 ? { pinHashes: nextHashes } : {}),
           pinResetRequest: reviewedReq,
           updatedAt: nowIso,
         };
@@ -5361,7 +6999,11 @@ app.post("/api/usthad-portal/:instKey/approve-pin-reset", async (req, res) => {
 app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
   try {
     const { instKey } = req.params;
-    const { sessionToken, studentId, parentName, parentScores, bonusCheckedMap, declarationAccepted, cycleId } = req.body || {};
+    const { sessionToken, studentId, parentName, parentScores, bonusCheckedMap, declarationAccepted, cycleId, cadenceFilter: rawCadenceFilter } = req.body || {};
+    const cadenceFilter: string | undefined =
+      typeof rawCadenceFilter === "string" && (SERVER_ALL_TARBIYAH_BUCKETS as readonly string[]).includes(rawCadenceFilter)
+        ? rawCadenceFilter
+        : undefined;
 
     if (!declarationAccepted) {
       res.status(400).json({ success: false, error: "ദയവായി രക്ഷിതാവിന്റെ സാക്ഷ്യപ്പെടുത്തൽ ചെക്ക് ചെയ്യുക." });
@@ -5442,36 +7084,136 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       maxTeacherPoints: 0,
     };
 
-    const resolveQServedCadence = (q: any): "daily" | "weekly" | "term" => {
-      if (q?.cadence === "daily" || q?.cadence === "weekly" || q?.cadence === "term") return q.cadence;
-      if (q?.id === "p_namaz" || q?.answerType === "namaz_options") return "daily";
-      return "term";
-    };
     const parentQs = (Array.isArray(tc.questions) ? tc.questions : []).filter(
       (q: any) => (q.target === "parent" || q.target === "both") && q.enabled !== false
     );
-    const hasPeriodicQuestions = parentQs.some((q: any) => resolveQServedCadence(q) !== "term");
-
-    // Enforce post-submit lock for one-time Term records (unless student override OR allowParentEditBeforeDeadline)
-    const studentOv = tc.unlockedParentStudentIds?.[studentId];
-    const hasPostSubmitUnlock = Boolean(
-      studentOv?.unlockedAt &&
-        (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil)) &&
-        (!existingRec.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(existingRec.parentEvaluatedAt).getTime())
+    const nowMsServer = Date.now();
+    const cadencesPresent = SERVER_ALL_TARBIYAH_BUCKETS.filter((cad) =>
+      parentQs.some((q: any) => resolveServerParentQBucket(q) === cad)
     );
-    const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
-    if (existingRec.parentVerified && !hasPostSubmitUnlock && !hasPeriodicQuestions && !allowPreDeadlineEdit) {
-      res.status(403).json({
-        success: false,
-        error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+    const catEvalByCadence: Record<string, ReturnType<typeof evaluateServerParentCategoryLock>> = {};
+    cadencesPresent.forEach((cad) => {
+      catEvalByCadence[cad] = evaluateServerParentCategoryLock(
+        tc,
+        parentQs,
+        existingRec,
+        studentId,
+        cad,
+        lockEval.isLocked,
+        nowMsServer
+      );
+    });
+
+    if (cadenceFilter) {
+      const targetEval = catEvalByCadence[cadenceFilter];
+      if (!targetEval || targetEval.openCount === 0) {
+        res.status(403).json({
+          success: false,
+          error: "ഈ വിഭാഗത്തിൽ നിലവിൽ തുറന്ന തർബിയ്യത്ത് ചോദ്യങ്ങളില്ല.",
+        });
+        return;
+      }
+      if (targetEval.isCategoryLocked) {
+        res.status(403).json({
+          success: false,
+          error: "ഈ വിഭാഗത്തിലെ തർബിയ്യത്ത് രേഖ ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾക്ക് സദർ ഉസ്താദിന്റെയോ അനുമതിയുള്ള ക്ലാസ് ഉസ്താദിന്റെയോ അൺലോക്ക് ആവശ്യമാണ്.",
+        });
+        return;
+      }
+    } else if (cadencesPresent.length > 0) {
+      const hasAnyUnlockedOpenCat = cadencesPresent.some((cad) => {
+        const ev = catEvalByCadence[cad]!;
+        return ev.openCount > 0 && !ev.isCategoryLocked;
       });
-      return;
+      if (!hasAnyUnlockedOpenCat) {
+        res.status(403).json({
+          success: false,
+          error: "സമർപ്പിച്ച തർബിയ്യത്ത് വിഭാഗങ്ങൾ ഇതിനകം ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+        });
+        return;
+      }
+    } else {
+      const studentOv = tc.unlockedParentStudentIds?.[studentId];
+      const hasPostSubmitUnlock = Boolean(
+        studentOv?.unlockedAt &&
+          (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil, nowMsServer)) &&
+          (!existingRec.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(existingRec.parentEvaluatedAt).getTime())
+      );
+      const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
+      if (existingRec.parentVerified && !hasPostSubmitUnlock && !allowPreDeadlineEdit) {
+        res.status(403).json({
+          success: false,
+          error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+        });
+        return;
+      }
     }
 
     const computeServerTarbiyahQuestionMaxPoints = (q: any): number => {
+      if (q?.answerType === "namaz_options") {
+        const cfg = q?.namazConfig;
+        if (cfg?.mode && cfg.mode !== "simple") {
+          const fardPts = cfg.fardPoints || { jamaath: 2, adaa: 1.5, qaza: 1, missed: 0 };
+          const jPt = Number(fardPts.jamaath);
+          const aPt = Number(fardPts.adaa);
+          const qPt = Number(fardPts.qaza);
+          const mPt = Number(fardPts.missed);
+          const fardMax = Math.max(
+            Number.isFinite(jPt) ? jPt : 2,
+            Number.isFinite(aPt) ? aPt : 1.5,
+            Number.isFinite(qPt) ? qPt : 1,
+            Number.isFinite(mPt) ? mPt : 0,
+            0
+          );
+          let total = 5 * fardMax;
+          if (cfg.mode === "five_waqt_rawatib") {
+            const rawPtNum = Number(cfg.rawatibPoints);
+            const rawPt = Number.isFinite(rawPtNum) && rawPtNum >= 0 ? rawPtNum : 1;
+            const rwStyle = cfg.rawatibStyle || "detailed_before_after";
+            let rwCount = 0;
+            if (rwStyle === "simple_binary") {
+              const sWaqts = cfg.simpleRawatibWaqts || { subh: true, dhuhr: true, asr: true, maghrib: true, isha: true };
+              (["subh", "dhuhr", "asr", "maghrib", "isha"] as const).forEach((w) => {
+                if (sWaqts[w] !== false) rwCount += 1;
+              });
+            } else {
+              const rwCfg = cfg.rawatibWaqtConfig || { subh: true, dhuhrBefore: true, dhuhrAfter: true, asr: false, maghrib: true, isha: true };
+              if (rwCfg.subh !== false) rwCount += 1;
+              if (rwCfg.dhuhrBefore !== false) rwCount += cfg.dhuhrBeforeDouble ? 2 : 1;
+              if (rwCfg.dhuhrAfter !== false) rwCount += 1;
+              if (rwCfg.asr === true) rwCount += 1;
+              if (rwCfg.maghrib !== false) rwCount += 1;
+              if (rwCfg.isha !== false) rwCount += 1;
+            }
+            total += rwCount * rawPt;
+
+            if (Array.isArray(cfg.extraWaqtItems)) {
+              const validWaqts = new Set(["subh", "dhuhr", "asr", "maghrib", "isha"]);
+              cfg.extraWaqtItems.forEach((item: any) => {
+                if (!item || !String(item.labelMl || "").trim()) return;
+                const pt = Number(item.points);
+                if (!Number.isFinite(pt) || pt <= 0) return;
+                const uniqueWaqts = Array.isArray(item.waqts)
+                  ? Array.from(new Set(item.waqts.filter((w: any) => validWaqts.has(String(w)))))
+                  : [];
+                total += uniqueWaqts.length * pt;
+              });
+            }
+          }
+          return Number(total.toFixed(2));
+        }
+        if (cfg?.simplePoints) {
+          const yesPt = Number.isFinite(Number(cfg.simplePoints.yes)) ? Math.max(0, Number(cfg.simplePoints.yes)) : 10;
+          const noPt = Number.isFinite(Number(cfg.simplePoints.no)) ? Math.max(0, Number(cfg.simplePoints.no)) : 0;
+          return Math.max(yesPt, noPt, 0);
+        }
+        if (Array.isArray(q?.options) && q.options.length > 0) {
+          const maxOpt = Math.max(...q.options.map((o: any) => Number(o?.points) || 0));
+          if (maxOpt > 0) return maxOpt;
+        }
+      }
       if (
-        (q?.answerType === "namaz_options" ||
-          q?.answerType === "mcq_points" ||
+        (q?.answerType === "mcq_points" ||
           q?.answerType === "grade_pills" ||
           q?.answerType === "yes_no") &&
         Array.isArray(q?.options) &&
@@ -5494,165 +7236,13 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       return Number(q?.maxPoints) || 5;
     };
 
-    const nowMsServer = Date.now();
-    const istDate = new Date(nowMsServer + 330 * 60 * 1000);
-    const todayServerYmd = istDate.toISOString().slice(0, 10);
-    const istDayOfWeek = istDate.getUTCDay();
-    const istNowMin = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
-    const isoDay = istDayOfWeek || 7;
-    const weekStartHelper = new Date(Date.UTC(istDate.getUTCFullYear(), istDate.getUTCMonth(), istDate.getUTCDate() + 4 - isoDay));
-    const yrStart = new Date(Date.UTC(weekStartHelper.getUTCFullYear(), 0, 1));
-    const wkNo = Math.ceil(((weekStartHelper.getTime() - yrStart.getTime()) / 86400000 + 1) / 7);
-    const thisServerWeekKey = `${weekStartHelper.getUTCFullYear()}-W${String(wkNo).padStart(2, "0")}`;
-
-    const parseHHmmMinServer = (hhmm?: string): number | null => {
-      const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
-      if (!m) return null;
-      const hh = Number(m[1]);
-      const mm = Number(m[2]);
-      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
-      return hh * 60 + mm;
-    };
-
-    const parseServerStartBoundaryMs = (val?: string | null): number | null => {
-      const s = String(val || "").trim();
-      if (!s) return null;
-      if (/^(\d{4})-(\d{2})-(\d{2})$/.test(s)) {
-        return Date.parse(`${s}T00:00:00.000+05:30`);
-      }
-      const naiveDt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
-      if (naiveDt) {
-        const [, y, m, d, hh, mm, ss] = naiveDt;
-        return Date.parse(`${y}-${m}-${d}T${hh}:${mm}:${ss || "00"}.000+05:30`);
-      }
-      const parsed = Date.parse(s);
-      return Number.isNaN(parsed) ? null : parsed;
-    };
-
-    const evaluateServerCadenceForParentQ = (q: any): { isOpen: boolean; periodKey: string } => {
-      const cadence = resolveQServedCadence(q);
-      const sched = tc.cadenceSchedules?.[cadence];
-      if (sched && sched.enabled === false) {
-        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
-      }
-
-      const startStr = sched?.startDate || tc.parentStartDate || tc.startDate;
-      const endStr = sched?.endDate || tc.parentDeadline || tc.endDate;
-      const startMs = parseServerStartBoundaryMs(startStr);
-      if (startMs !== null && nowMsServer < startMs) {
-        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
-      }
-      const endMs = parseServerDeadlineMs(endStr);
-      if (endMs !== null && nowMsServer > endMs) {
-        return { isOpen: false, periodKey: cadence === "daily" ? todayServerYmd : cadence === "weekly" ? thisServerWeekKey : "term" };
-      }
-
-      if (cadence === "daily") {
-        if (Array.isArray(sched?.skippedDates) && sched.skippedDates.includes(todayServerYmd)) {
-          return { isOpen: false, periodKey: todayServerYmd };
-        }
-        const qWin = q?.dailyTimeBySide?.parent;
-        const dStart =
-          qWin?.startTime ||
-          sched?.parentDailyStartTime ||
-          sched?.dailyStartTime ||
-          (tc.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.startTime : undefined);
-        const dEnd =
-          qWin?.endTime ||
-          sched?.parentDailyEndTime ||
-          sched?.dailyEndTime ||
-          (tc.dailyTimeWindow?.enabled ? tc.dailyTimeWindow.endTime : undefined);
-        if (dStart && dEnd) {
-          const sMin = parseHHmmMinServer(dStart);
-          const eMin = parseHHmmMinServer(dEnd);
-          if (sMin !== null && eMin !== null) {
-            const inWin = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
-            if (!inWin) return { isOpen: false, periodKey: todayServerYmd };
-          }
-        }
-        return { isOpen: true, periodKey: todayServerYmd };
-      }
-
-      if (cadence === "weekly") {
-        const skippedWeeks = new Set<string>(Array.isArray(sched?.skippedWeeks) ? sched.skippedWeeks : []);
-        let matchedWkKey = thisServerWeekKey;
-        let shiftedOv: any = null;
-        if (sched?.weekOverrides) {
-          for (const [wkKey, roleMap] of Object.entries(sched.weekOverrides as Record<string, any>)) {
-            if (skippedWeeks.has(wkKey)) continue;
-            const ov = roleMap?.parent;
-            if (ov?.startYmd && ov?.endYmd) {
-              const sYmd = ov.startYmd <= ov.endYmd ? ov.startYmd : ov.endYmd;
-              const eYmd = ov.startYmd <= ov.endYmd ? ov.endYmd : ov.startYmd;
-              if (todayServerYmd >= sYmd && todayServerYmd <= eYmd) {
-                matchedWkKey = wkKey;
-                shiftedOv = ov;
-                break;
-              }
-            }
-          }
-        }
-        if (!shiftedOv && skippedWeeks.has(thisServerWeekKey)) {
-          return { isOpen: false, periodKey: thisServerWeekKey };
-        }
-        const hasConfiguredWeekly = Boolean(
-          shiftedOv ||
-            sched?.parentWeeklyWindow ||
-            sched?.weeklyStartDay !== undefined ||
-            sched?.weeklyEndDay !== undefined ||
-            sched?.weekOverrides?.[thisServerWeekKey]?.parent
-        );
-        if (hasConfiguredWeekly) {
-          const def = sched?.parentWeeklyWindow || {};
-          const rawOv = shiftedOv || sched?.weekOverrides?.[thisServerWeekKey]?.parent || {};
-          const effStartYmd = rawOv.startYmd;
-          const effEndYmd = rawOv.endYmd;
-          const effStartDay = ((Number(rawOv.startDay ?? def.startDay ?? sched?.weeklyStartDay ?? 4) % 7) + 7) % 7;
-          const effEndDay = ((Number(rawOv.endDay ?? def.endDay ?? sched?.weeklyEndDay ?? 5) % 7) + 7) % 7;
-          const effStartTime = rawOv.startTime !== undefined ? rawOv.startTime : def.startTime;
-          const effEndTime = rawOv.endTime !== undefined ? rawOv.endTime : def.endTime;
-          const sMin = parseHHmmMinServer(effStartTime);
-          const eMin = parseHHmmMinServer(effEndTime);
-
-          if (effStartYmd && effEndYmd) {
-            const sY = effStartYmd <= effEndYmd ? effStartYmd : effEndYmd;
-            const eY = effStartYmd <= effEndYmd ? effEndYmd : effStartYmd;
-            if (todayServerYmd < sY || todayServerYmd > eY) return { isOpen: false, periodKey: matchedWkKey };
-            if (sY === eY) {
-              if (sMin !== null && eMin !== null) {
-                const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
-                if (!okT) return { isOpen: false, periodKey: matchedWkKey };
-              } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
-              else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
-            } else {
-              if (todayServerYmd === sY && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
-              if (todayServerYmd === eY && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
-            }
-          } else {
-            const inDays = effStartDay <= effEndDay
-              ? istDayOfWeek >= effStartDay && istDayOfWeek <= effEndDay
-              : istDayOfWeek >= effStartDay || istDayOfWeek <= effEndDay;
-            if (!inDays) return { isOpen: false, periodKey: matchedWkKey };
-            if (effStartDay === effEndDay) {
-              if (sMin !== null && eMin !== null) {
-                const okT = sMin <= eMin ? istNowMin >= sMin && istNowMin <= eMin : istNowMin >= sMin || istNowMin <= eMin;
-                if (!okT) return { isOpen: false, periodKey: matchedWkKey };
-              } else if (sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
-              else if (eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
-            } else {
-              if (istDayOfWeek === effStartDay && sMin !== null && istNowMin < sMin) return { isOpen: false, periodKey: matchedWkKey };
-              if (istDayOfWeek === effEndDay && eMin !== null && istNowMin > eMin) return { isOpen: false, periodKey: matchedWkKey };
-            }
-          }
-        }
-        return { isOpen: true, periodKey: matchedWkKey };
-      }
-
-      return { isOpen: true, periodKey: "term" };
-    };
-
-    const anyParentQOpen = parentQs.length === 0 || parentQs.some((q: any) => evaluateServerCadenceForParentQ(q).isOpen);
-    if (!anyParentQOpen) {
+    const targetScopedQs = cadenceFilter
+      ? parentQs.filter((q: any) => resolveServerParentQBucket(q) === cadenceFilter)
+      : parentQs;
+    const anyTargetQOpen =
+      targetScopedQs.length === 0 ||
+      targetScopedQs.some((q: any) => evaluateServerCadenceForParentQ(tc, q, nowMsServer).isOpen);
+    if (!anyTargetQOpen) {
       res.status(403).json({
         success: false,
         error: "നിലവിൽ ഈ സമയത്തോ ദിവസത്തിലോ തുറന്ന തർബിയ്യത്ത് ചോദ്യങ്ങളില്ല (അവധി അല്ലെങ്കിൽ സമയപരിധിക്ക് പുറത്താണ്).",
@@ -5669,35 +7259,45 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
     let totalParentPoints = 0;
     let maxParentPoints = 0;
     let totalBonusPts = 0;
+    let updatedTermCategoryNow = false;
 
     parentQs.forEach((q: any) => {
-      const cadence = resolveQServedCadence(q);
+      const cadence = resolveServerParentQBucket(q);
       const qMax = computeServerTarbiyahQuestionMaxPoints(q);
       const qBonusMax = q?.bonusConfig?.enabled && Number(q.bonusConfig.points) > 0 ? Number(q.bonusConfig.points) : 0;
-      const cadEval = evaluateServerCadenceForParentQ(q);
+      const cadEval = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
+      const catEval = catEvalByCadence[cadence];
+      const matchesFilter = !cadenceFilter || cadence === cadenceFilter;
+      const canWriteThisQ = Boolean(matchesFilter && cadEval.isOpen && !catEval?.isCategoryLocked);
+
+      const hasInput = parentScores?.[q.id] !== undefined || bonusCheckedMap?.[q.id] !== undefined;
       const val = Number(parentScores?.[q.id] ?? 0);
       const bounded = isNaN(val) ? 0 : Math.min(qMax, Math.max(0, val));
       const bonusEarned = qBonusMax > 0 && bonusCheckedMap?.[q.id] ? qBonusMax : 0;
 
-      if (cadence === "daily" || cadence === "weekly") {
+      if (isServerPeriodicBucket(cadence)) {
         const pk = cadEval.periodKey;
-        if (cadEval.isOpen && (parentScores?.[q.id] !== undefined || bonusCheckedMap?.[q.id] !== undefined)) {
+        if (canWriteThisQ && hasInput) {
           prevParentLogs[pk] = {
             ...(prevParentLogs[pk] || {}),
             [q.id]: { score: bounded, bonusScore: bonusEarned, updatedAt: nowIso },
           };
         }
+        const customSkippedSet = isServerCustomIntervalBucket(cadence)
+          ? new Set<string>(Array.isArray(tc.cadenceSchedules?.[cadence]?.skippedSlots) ? tc.cadenceSchedules[cadence].skippedSlots : [])
+          : null;
         let sumBase = 0;
         let sumBonus = 0;
         let countP = 0;
         Object.entries(prevParentLogs).forEach(([logK, qMap]) => {
-          if ((cadence === "daily" && skippedDatesSet.has(logK)) || (cadence === "weekly" && skippedWeeksSet.has(logK))) {
+          if (
+            (cadence === "daily" && skippedDatesSet.has(logK)) ||
+            (cadence === "weekly" && skippedWeeksSet.has(logK)) ||
+            (customSkippedSet && customSkippedSet.has(logK))
+          ) {
             return;
           }
-          const ok =
-            (cadence === "daily" && /^\d{4}-\d{2}-\d{2}$/.test(logK)) ||
-            (cadence === "weekly" && /^\d{4}-W\d{2}$/.test(logK));
-          if (ok && qMap?.[q.id]) {
+          if (doesServerPeriodKeyMatchBucket(cadence, logK) && qMap?.[q.id]) {
             countP++;
             sumBase += Number(qMap[q.id].score) || 0;
             sumBonus += Number(qMap[q.id].bonusScore) || 0;
@@ -5712,9 +7312,10 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         totalBonusPts += Number(cleanBonusScores[q.id]) || 0;
         maxParentPoints += qMax * effPeriods + qBonusMax * effPeriods;
       } else {
-        if (cadEval.isOpen && (!existingRec.parentVerified || hasPostSubmitUnlock || allowPreDeadlineEdit)) {
+        if (canWriteThisQ && hasInput) {
           cleanScores[q.id] = bounded;
           if (qBonusMax > 0) cleanBonusScores[q.id] = bonusEarned;
+          updatedTermCategoryNow = true;
         }
         totalParentPoints += Number(cleanScores[q.id]) || 0;
         totalParentPoints += Number(cleanBonusScores[q.id]) || 0;
@@ -5750,6 +7351,11 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       },
       parentVerified: true,
       parentEvaluatedAt: nowIso,
+      ...((cadenceFilter === "term" || updatedTermCategoryNow)
+        ? { termEvaluatedAt: nowIso }
+        : existingRec.termEvaluatedAt
+        ? { termEvaluatedAt: existingRec.termEvaluatedAt }
+        : {}),
       parentEvaluatorName: String(parentName || student.fatherName || "രക്ഷിതാവ്").trim(),
       totalParentPoints,
       maxParentPoints,
@@ -5784,19 +7390,15 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
           }
         }
 
-        // Also warm tarbiyah_cycles cache with ownerUid stamped
-        try {
-          const tarMap = loadTarbiyahCyclesMap();
-          const savedC = matchedCycleFromList || targetRec.tarbiyahCycle;
-          const stampedC = savedC ? { ...savedC, ownerUid: savedC.ownerUid || targetRec.instId || storeKey } : null;
-          if (stampedC?.id) tarMap[stampedC.id] = stampedC;
-          if (stampedC?.madrasaId && (!cycleId || stampedC.id === targetRec.tarbiyahCycle?.id)) {
-            tarMap[stampedC.madrasaId] = stampedC;
-            const normId = String(stampedC.madrasaId).trim().replace(/\s+/g, "_").toLowerCase();
-            tarMap[normId] = stampedC;
-          }
-          saveTarbiyahCyclesMap(tarMap);
-        } catch {}
+        // Also warm tarbiyah_cycles v2 cache with ownerUid stamped
+        const savedC = matchedCycleFromList || targetRec.tarbiyahCycle;
+        if (savedC) {
+          upsertCycleIntoTarbiyahV2Cache(
+            savedC,
+            savedC.ownerUid || targetRec.ownerUid || targetRec.instId || storeKey,
+            !cycleId || savedC.id === targetRec.tarbiyahCycle?.id
+          );
+        }
 
         targetRec.pendingPatches = Array.isArray(targetRec.pendingPatches) ? targetRec.pendingPatches : [];
         targetRec.pendingPatches.push({
@@ -5840,26 +7442,13 @@ function loadSponsorAds(): any[] {
   if (sponsorAdsCache) return sponsorAdsCache;
   try {
     if (fs.existsSync(SPONSOR_ADS_FILE)) {
-      sponsorAdsCache = JSON.parse(fs.readFileSync(SPONSOR_ADS_FILE, "utf-8"));
-      return sponsorAdsCache || [];
+      const parsed = JSON.parse(fs.readFileSync(SPONSOR_ADS_FILE, "utf-8"));
+      sponsorAdsCache = Array.isArray(parsed) ? parsed : [];
+      return sponsorAdsCache;
     }
   } catch (e) {}
-  const defSponsors = [
-    {
-      id: "sp-1",
-      title: "Al-Huda Islamic Bookstore & Uniforms",
-      subtitle: "All Samastha Textbooks, Notebooks, Islamic Books & Madrasa Uniforms available with special institutional discount.",
-      ctaLabel: "WhatsApp-ൽ ഓർഡർ ചെയ്യൂ",
-      targetUrl: "",
-      placement: "all",
-      isActive: true,
-      priority: 10,
-      impressions: 1420,
-      clicks: 310
-    }
-  ];
-  saveSponsorAds(defSponsors);
-  return defSponsors;
+  saveSponsorAds([]);
+  return [];
 }
 
 function saveSponsorAds(list: any[]) {
@@ -5882,16 +7471,7 @@ function loadAdsConfig(): any {
     adMode: "hybrid",
     adsensePublisherId: "ca-pub-8297291582513022",
     adsenseSlots: { bannerTop: "", bannerBottom: "", printInterstitial: "" },
-    printInterstitialSeconds: 3,
-    pricingPlans: {
-      seating_3m: 99,
-      seating_1y: 199,
-      result_3m: 99,
-      result_1y: 199,
-      tarbiyah_3m: 99,
-      tarbiyah_1y: 199,
-      vip_1y: 399
-    }
+    printInterstitialSeconds: 3
   };
   saveAdsConfig(defCfg);
   return defCfg;
@@ -5975,15 +7555,37 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        maxAge: "7d",
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith(".html") ||
+            filePath.endsWith("sw.js") ||
+            filePath.includes("workbox-")
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
 
+  let retryCount = 0;
   httpServer.on("error", (err: any) => {
     if (err.code === "EADDRINUSE") {
-      console.error(`Port ${PORT} is already in use. Retrying in 1s...`);
+      retryCount++;
+      if (retryCount > 3) {
+        console.error(`Port ${PORT} is still in use after retries. Exiting cleanly.`);
+        process.exit(1);
+      }
+      console.error(`Port ${PORT} is already in use. Retrying in 1s (${retryCount}/3)...`);
       setTimeout(() => {
         try {
           httpServer.close();

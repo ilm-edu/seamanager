@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { EnterprisePageHeader } from "./EnterpriseUI";
 import { TimetableHealthReport } from "../utils/timetableHealth";
-import { ExamTermType } from "../types";
+import { ExamTermType, getDefaultSignatureLabels } from "../types";
 
 export interface ClassDivisionGroup {
   classLevel: string;
@@ -89,6 +89,12 @@ export interface Step1ProfileTabProps {
     type?: "success" | "info" | "warning" | "error",
     title?: string
   ) => void;
+  classSignatureLabel?: string;
+  headSignatureLabel?: string;
+  signatureLabelsCustomized?: boolean;
+  onClassSignatureChange?: (val: string) => void;
+  onHeadSignatureChange?: (val: string) => void;
+  onResetSignatureDefaults?: () => void;
 }
 
 export default function Step1ProfileTab({
@@ -125,8 +131,17 @@ export default function Step1ProfileTab({
   onRequestFactoryReset,
   onProceedToStudents,
   onOpenCentralHub,
+  classSignatureLabel,
+  headSignatureLabel,
+  signatureLabelsCustomized = false,
+  onClassSignatureChange,
+  onHeadSignatureChange,
+  onResetSignatureDefaults,
 }: Step1ProfileTabProps) {
   const isProfileIncomplete = !madrasaName.trim();
+  const autoDefaults = getDefaultSignatureLabels(madrasaName);
+  const resolvedClassSig = classSignatureLabel ?? autoDefaults.classSignatureLabel;
+  const resolvedHeadSig = headSignatureLabel ?? autoDefaults.headSignatureLabel;
 
   return (
     <div className="max-w-5xl mx-auto space-y-4 sm:space-y-5 pb-4">
@@ -253,6 +268,65 @@ export default function Step1ProfileTab({
             <div className="text-sm font-bold text-emerald-950 mt-0.5 truncate">
               {selectedSyllabusName?.trim() ||
                 (lang === "ml" ? "സെൻട്രൽ ഹബ്ബിൽ തിരഞ്ഞെടുക്കുക" : "Choose in Central Hub")}
+            </div>
+          </div>
+        </div>
+
+        {/* SIGNATURE LABELS CUSTOMIZATION CARD */}
+        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200/70 pb-3">
+            <div>
+              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                {lang === "ml"
+                  ? "പ്രിന്റ് ഒപ്പ് ലേബലുകൾ (Signature Labels)"
+                  : "Print Signature Labels"}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {signatureLabelsCustomized
+                  ? lang === "ml"
+                    ? "മാനുവൽ ആയി എഡിറ്റ് ചെയ്തത് · ഹാൾ ടിക്കറ്റ്, മാർക്ക്ലിസ്റ്റ്, അറ്റൻഡൻസ് ഷീറ്റ് എന്നിവയിലെല്ലാം ബാധകം."
+                    : "Custom edited · Applied across Hall Tickets, Marklists, and Attendance Sheets."
+                  : lang === "ml"
+                  ? `സ്ഥാപനത്തിന്റെ പേര് അനുസരിച്ച് ഓട്ടോ-സെറ്റ് ചെയ്തത് (${autoDefaults.isSchool ? "School" : "Madrasa"}) · ആവശ്യമെങ്കിൽ താഴെ മാറ്റാം.`
+                  : `Auto-detected from institution name (${autoDefaults.isSchool ? "School" : "Madrasa"}) · Edit directly below if needed.`}
+              </p>
+            </div>
+            {signatureLabelsCustomized && onResetSignatureDefaults && (
+              <button
+                type="button"
+                onClick={onResetSignatureDefaults}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer flex items-center gap-1.5 shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{lang === "ml" ? "ഓട്ടോ ഡിഫോൾട്ട് ആക്കുക" : "Reset to Auto"}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === "ml" ? "ക്ലാസ് അധ്യാപകന്റെ ഒപ്പ് ലേബൽ" : "Class Teacher / Usthad Signature Label"}
+              </label>
+              <input
+                type="text"
+                value={resolvedClassSig}
+                onChange={(e) => onClassSignatureChange?.(e.target.value)}
+                placeholder={autoDefaults.classSignatureLabel}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white focus:border-indigo-600 text-xs font-bold text-slate-900 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === "ml" ? "സ്ഥാപന മേധാവിയുടെ ഒപ്പ് ലേബൽ" : "Principal / Headmaster / Sadar Signature Label"}
+              </label>
+              <input
+                type="text"
+                value={resolvedHeadSig}
+                onChange={(e) => onHeadSignatureChange?.(e.target.value)}
+                placeholder={autoDefaults.headSignatureLabel}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 bg-white focus:border-indigo-600 text-xs font-bold text-slate-900 outline-none"
+              />
             </div>
           </div>
         </div>

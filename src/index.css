@@ -108,6 +108,177 @@ h1, h2, h3 {
   animation: tarbiyahTickStroke 360ms cubic-bezier(0.22, 1, 0.36, 1) 420ms forwards;
 }
 
+@keyframes tarbiyahFloatPoint {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -25%, 0) scale(0.75);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(-50%, -65%, 0) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -185%, 0) scale(0.95);
+  }
+}
+
+@keyframes tarbiyahHudBump {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.09);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes tarbiyahTokenPop {
+  0% {
+    transform: scale(0.9);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-tarbiyah-float-point {
+  animation: tarbiyahFloatPoint 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-tarbiyah-hud-bump {
+  animation: tarbiyahHudBump 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-tarbiyah-token-pop {
+  animation: tarbiyahTokenPop 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes savingShimmerSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes savingBarSlide {
+  0% {
+    transform: translateX(-100%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(25%) scaleX(0.85);
+  }
+  100% {
+    transform: translateX(130%) scaleX(0.45);
+  }
+}
+
+.btn-saving-active {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-saving-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: savingShimmerSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.saving-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+}
+
+.saving-progress-bar {
+  height: 100%;
+  width: 60%;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 9999px;
+  animation: savingBarSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* 40ms Premium Stagger Slide & Fade In System */
+@keyframes staggerSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-stagger-item {
+  animation: staggerSlideIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(min(var(--stagger-i, 0), 10) * 40ms);
+}
+
+/* Glassmorphism & Micro-Interaction Tokens */
+.glass-surface {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.04);
+}
+
+.interactive-card {
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease;
+}
+
+.interactive-card:active {
+  transform: scale(0.985);
+}
+
+/* Shimmer Loading Skeleton */
+@keyframes shimmerWave {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(241, 245, 249, 0.85) 25%,
+    rgba(226, 232, 240, 0.6) 37%,
+    rgba(241, 245, 249, 0.85) 63%
+  );
+  background-size: 400% 100%;
+  animation: shimmerWave 1.4s ease infinite;
+}
+
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -336,32 +507,8 @@ textarea:focus-visible {
     break-inside: avoid !important;
   }
 
-  /* Unlicensed Print Prevention (Browser Ctrl+P and PDF bypass blocker) */
-  body.unlicensed-user #root,
-  body.unlicensed-user #real-print-content,
-  body.unlicensed-user .printable-paper-sheet {
-    display: none !important;
-    visibility: hidden !important;
-  }
-
-  body.unlicensed-user::before {
-    content: "🔒 PRINT LICENSE REQUIRED \A\A പ്രിന്റ് ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യുന്നതിനുള്ള നടപടിക്രമങ്ങൾ (Action Plan):\A1. സദർ അഡ്മിൻ അക്കൗണ്ടിൽ ലോഗിൻ ചെയ്യുക.\A2. മദ്റസ സെൻട്രൽ ഹബ് തുറന്ന് സ്ഥാപനത്തിന്റെ പേരും രജിസ്ട്രേഷൻ നമ്പറും നൽകുക.\A3. ക്ലൗഡ് സിങ്ക് സജീവമാക്കുക.\A4. പ്രിന്റ് ലൈസൻസ് ഓട്ടോമാറ്റിക്കായി ആക്ടിവേറ്റ് ആകും.\A\A (പ്രിന്റ് ചെയ്യുവാൻ മദ്റസ സെൻട്രൽ ഹബ്ബ് സന്ദർശിക്കുക)";
-    white-space: pre-wrap;
-    display: block !important;
-    font-family: system-ui, -apple-system, sans-serif;
-    font-size: 16pt;
-    font-weight: 800;
-    text-align: center;
-    color: #991b1b;
-    padding: 60pt 30pt;
-    border: 4pt dashed #dc2626;
-    margin: 30pt;
-    background: #fef2f2;
-    border-radius: 16pt;
-  }
-
   /* Isolated portal printing for Hifz Register Sheets */
-  body.printing-hifz-sheet:not(.unlicensed-user) #root {
+  body.printing-hifz-sheet #root {
     display: none !important;
     visibility: hidden !important;
   }

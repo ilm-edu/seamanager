@@ -45,12 +45,16 @@
     },
     "SystemConfig": {
       "title": "SystemConfig",
-      "description": "Global application configuration, module visibility, subject directory, and editable Hifz syllabus blueprints",
+      "description": "Global application configuration, support contacts, module visibility, subject directory, and editable Hifz syllabus blueprints",
       "type": "object",
       "properties": {
         "appName": { "type": "string" },
+        "supportEmail": { "type": "string" },
         "adminWhatsApp": { "type": "string" },
         "adminPhone": { "type": "string" },
+        "supportHours": { "type": "string" },
+        "gpayUpiId": { "type": "string" },
+        "payeeName": { "type": "string" },
         "appModulesStatus": { "type": "object" },
         "superAdmins": { "type": "array" },
         "directory": { "type": "object" },
@@ -105,7 +109,7 @@
         "isArchived": { "type": "boolean" },
         "allowParentEditBeforeDeadline": { "type": "boolean" },
         "portalVisibility": { "type": "object" },
-        "cadenceSchedules": { "type": "object", "description": "Per-cadence schedules including parentDailyStartTime/EndTime, teacherDailyStartTime/EndTime, daily skippedDates, and weekly skippedWeeks" },
+        "cadenceSchedules": { "type": "object", "description": "Per-cadence schedules for daily, every_2_days..every_6_days, weekly, biweekly, monthly, term including slotPrefixMl, slotLabels, slotOverrides, skippedDates/Weeks/Slots" },
         "resultPublishConfig": { "type": "object" },
         "publishHistory": { "type": "array", "description": "Checkpoints containing cumulative studentTotals and delta periodTotals" },
         "applicableClasses": { "type": "array" },
@@ -117,7 +121,8 @@
         "teamSpiritEnabled": { "type": "boolean" },
         "parentSecurityEnabled": { "type": "boolean" },
         "parentPinSource": { "type": "string", "maxLength": 40 },
-        "questions": { "type": "array", "description": "Tarbiyah questions including cadence, optional pinned priority flag, and optional per-role dailyTimeBySide windows" },
+        "uiStyle": { "type": "string", "enum": ["classic", "gamified"] },
+        "questions": { "type": "array", "description": "Tarbiyah questions including cadence (daily, every_n_days, weekly, biweekly, monthly, term), optional intervalDays (2..6), optional pinned priority flag, and optional per-role dailyTimeBySide windows" },
         "records": { "type": "object" },
         "ownerUid": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "maxLength": 64 },
@@ -154,9 +159,48 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "ownerUid", "targetInstId", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "SuperAdmin role record for rules RBAC",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string", "enum": ["superadmin"] },
+        "addedAt": { "type": "string" },
+        "addedBy": { "type": "string" }
+      },
+      "required": ["email", "role"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "Suggestion": {
+      "title": "Suggestion",
+      "description": "Admin moderation queue for crowdsourced timetable suggestions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
+    "/admins/{adminId}": {
+      "schema": "AdminUser",
+      "description": "SuperAdmin RBAC role assignments"
+    },
     "/institutions/{institutionId}": {
       "schema": "Institution",
       "description": "Registered institutions and profiles"
@@ -164,6 +208,10 @@
     "/institutions/{institutionId}/data/{docId}": {
       "schema": "InstitutionData",
       "description": "Institution exam data"
+    },
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User account records"
     },
     "/system_settings/{docId}": {
       "schema": "SystemConfig",
@@ -180,6 +228,10 @@
     "/portal_snapshots/{snapshotId}": {
       "schema": "PortalSnapshot",
       "description": "Zero-PII cold-start portal snapshots and regNo/slug alias pointers for instant Parent & Usthad portal recovery"
+    },
+    "/suggestions/{docId}": {
+      "schema": "Suggestion",
+      "description": "Admin moderation records"
     }
   }
 }

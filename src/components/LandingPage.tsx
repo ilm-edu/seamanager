@@ -78,9 +78,9 @@ export default function LandingPage({
   onOpenAuthModal,
   onOpenPublicPage
 }: LandingPageProps) {
-  const cleanAdminWa = (systemConfig.adminWhatsApp || "9633465267").replace(/\D/g, "");
-  const formattedWa = cleanAdminWa.startsWith("91") && cleanAdminWa.length > 10 ? cleanAdminWa : `91${cleanAdminWa}`;
-  const whatsappUrl = `https://wa.me/${formattedWa}?text=${encodeURIComponent("അസ്സലാമു അലൈക്കും, മദ്റസ അഡ്മിനിസ്ട്രേഷൻ & എക്സാം സ്യൂട്ടിനെക്കുറിച്ച് കൂടുതൽ അറിയാൻ ആഗ്രഹിക്കുന്നു.")}`;
+  const cleanAdminWa = (systemConfig.adminWhatsApp || systemConfig.adminPhone || "").replace(/\D/g, "");
+  const formattedWa = cleanAdminWa.startsWith("91") && cleanAdminWa.length > 10 ? cleanAdminWa : (cleanAdminWa ? `91${cleanAdminWa}` : "");
+  const whatsappUrl = formattedWa ? `https://wa.me/${formattedWa}?text=${encodeURIComponent("അസ്സലാമു അലൈക്കും, മദ്റസ അഡ്മിനിസ്ട്രേഷൻ & എക്സാം സ്യൂട്ടിനെക്കുറിച്ച് കൂടുതൽ അറിയാൻ ആഗ്രഹിക്കുന്നു.")}` : "#contact";
 
   const modules = systemConfig.appModulesStatus || defaultAppModulesStatus;
   const seatingMod = modules.seating || defaultAppModulesStatus.seating;
@@ -302,7 +302,7 @@ export default function LandingPage({
                 SKIMVB · SKJMCC സിലബസ് അനുയോജ്യം
               </span>
               <span className="text-emerald-400">·</span>
-              <span>ക്ലൗഡ് സെക്യുർ അഡ്മിനിസ്ട്രേഷൻ</span>
+              <span>എല്ലാ ഫീച്ചറുകളും 100% സൗജന്യം</span>
             </div>
 
             <h1 className="text-2xl sm:text-4xl md:text-5xl font-extrabold text-slate-900 tracking-tight leading-[1.3] sm:leading-[1.2] font-display">
@@ -313,7 +313,7 @@ export default function LandingPage({
             </h1>
 
             <p className="text-xs sm:text-base text-slate-600 max-w-2xl mx-auto leading-relaxed">
-              പരീക്ഷാ സീറ്റിംഗ്, ഹാൾടിക്കറ്റുകൾ, ഓൺലൈൻ റിസൾട്ട്, തർബിയ്യത്ത് നിരന്തര മൂല്യനിർണ്ണയം, ഫീസ് മാനേജ്മെന്റ്, മീലാദ് ഫെസ്റ്റ് എന്നിവയെല്ലാം സമഗ്രമായി ഏകോപിപ്പിക്കുന്ന ആധുനിക മദ്റസ മാനേജ്മെന്റ് സിസ്റ്റം.
+              പരീക്ഷാ സീറ്റിംഗ്, ഹാൾടിക്കറ്റുകൾ, ഓൺലൈൻ റിസൾട്ട്, തർബിയ്യത്ത് നിരന്തര മൂല്യനിർണ്ണയം, ഫീസ് മാനേജ്മെന്റ്, മീലാദ് ഫെസ്റ്റ് എന്നിവയെല്ലാം യാതൊരു നിരക്കുകളുമില്ലാതെ എല്ലാവർക്കും പൂർണ്ണ സൗജന്യമായി ലഭ്യമാണ്.
             </p>
           </div>
 
@@ -787,7 +787,7 @@ export default function LandingPage({
             നിങ്ങളുടെ മദ്റസയിലെ പ്രവർത്തനങ്ങൾ ഇന്നുതന്നെ ആധുനികമാക്കൂ
           </h2>
           <p className="text-xs sm:text-sm text-emerald-100 max-w-xl mx-auto leading-relaxed">
-            പരീക്ഷാ സീറ്റിംഗ്, ഫീസ് മാനേജ്മെന്റ്, മാർക്ക് ലിസ്റ്റുകൾ, തർബിയ്യത്ത് എന്നിവയെല്ലാം ലളിതവും കൃത്യതയുമുള്ള സിസ്റ്റത്തിലൂടെ കൈകാര്യം ചെയ്യാം.
+            പരീക്ഷാ സീറ്റിംഗ്, ഫീസ് മാനേജ്മെന്റ്, മാർക്ക് ലിസ്റ്റുകൾ, തർബിയ്യത്ത്, അൺലിമിറ്റഡ് PDF പ്രിന്റുകൾ എന്നിവയെല്ലാം എല്ലാവർക്കും പൂർണ്ണ സൗജന്യം.
           </p>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-2 max-w-md sm:max-w-none mx-auto">

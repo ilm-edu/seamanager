@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, RotateCcw, Trash2 } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, RotateCcw, Trash2, Wrench } from "lucide-react";
 import {
   StudentPinSourceType,
+  TarbiyahCadenceBucketKey,
   TarbiyahCadenceSchedule,
   TarbiyahCycle,
   TarbiyahWeeklyRoleWindow,
@@ -13,11 +14,16 @@ import {
   enumerateProgramDays,
   enumerateProgramWeeks,
   formatWeeklyWindowSummaryMl,
+  getProgramDayDisplayLabel,
+  getProgramWeekDisplayLabel,
   getQuestionCadence,
   getRoleWeeklyDefaultWindow,
   resolveWeekEffectiveWindow,
 } from "../../utils/tarbiyahCadence";
 import DateTimeDeadlineInput from "../DateTimeDeadlineInput";
+import { validateTarbiyahCycleDeadlines } from "../../utils/tarbiyahValidation";
+import CustomIntervalSlotsPanel, { SlotPrefixBar } from "./CustomIntervalSlotsPanel";
+import { TarbiyahUiStyleSelector } from "./TarbiyahUiStyleSelector";
 
 interface SadarSettingsTabProps {
   cycle: TarbiyahCycle;
@@ -25,6 +31,7 @@ interface SadarSettingsTabProps {
   onUpdateCycle: (updater: (prev: TarbiyahCycle) => TarbiyahCycle) => void;
   onArchiveToggle: (cycle: TarbiyahCycle) => void;
   onRequestDelete: (cycle: TarbiyahCycle) => void;
+  focusedFieldId?: string | null;
   themeDark?: boolean;
 }
 
@@ -44,11 +51,46 @@ export default function SadarSettingsTab({
   onUpdateCycle,
   onArchiveToggle,
   onRequestDelete,
+  focusedFieldId = null,
   themeDark = false,
 }: SadarSettingsTabProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState("");
   const [dayMonthFilter, setDayMonthFilter] = useState("ALL");
+
+  const liveValidation = useMemo(() => validateTarbiyahCycleDeadlines(cycle), [cycle]);
+
+  const renderInlineFieldErrors = (fields: string[], targetId?: string) => {
+    const matched = liveValidation.errors.filter(
+      (err) => fields.includes(err.field) && (!targetId || err.targetId === targetId)
+    );
+    if (matched.length === 0) return null;
+    return (
+      <div className="space-y-1.5 pt-1">
+        {matched.map((err, i) => (
+          <div
+            key={`${err.targetId}_${i}`}
+            className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 text-xs space-y-1"
+          >
+            <div className="flex items-start gap-1.5 font-bold text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <span>കാരണം: {err.messageMl}</span>
+            </div>
+            <div className="flex items-start gap-1.5 text-[11px] text-slate-700 dark:text-slate-300 pl-5">
+              <Wrench className="w-3 h-3 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                <strong className="text-emerald-700 dark:text-emerald-400">പരിഹാരം: </strong>
+                {err.resolutionMl}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const focusCls = (id: string) =>
+    focusedFieldId === id ? "ring-2 ring-rose-500 border-rose-500" : "";
 
   const normClasses = useMemo(
     () => buildDefaultClasses1To12(availableClasses),
@@ -113,7 +155,7 @@ export default function SadarSettingsTab({
   };
 
   const updateCadenceSched = (
-    cadence: "daily" | "weekly" | "term",
+    cadence: TarbiyahCadenceBucketKey,
     patch: Partial<TarbiyahCadenceSchedule>
   ) => {
     onUpdateCycle((prev) => {
@@ -128,8 +170,14 @@ export default function SadarSettingsTab({
           ...patch,
         },
       };
-      const effParentStart = nextDaily.parentDailyStartTime || nextDaily.dailyStartTime || prev.dailyTimeWindow?.startTime || "";
-      const effParentEnd = nextDaily.parentDailyEndTime || nextDaily.dailyEndTime || prev.dailyTimeWindow?.endTime || "";
+      const effParentStart =
+        nextDaily.parentDailyStartTime !== undefined
+          ? nextDaily.parentDailyStartTime
+          : nextDaily.dailyStartTime ?? prev.dailyTimeWindow?.startTime ?? "";
+      const effParentEnd =
+        nextDaily.parentDailyEndTime !== undefined
+          ? nextDaily.parentDailyEndTime
+          : nextDaily.dailyEndTime ?? prev.dailyTimeWindow?.endTime ?? "";
       return {
         ...prev,
         cadenceSchedules: nextSched,
@@ -163,7 +211,7 @@ export default function SadarSettingsTab({
       <div className={`p-5 rounded-2xl border space-y-4 ${surfaceCls}`}>
         <h3 className="text-base font-black">1. ടേം വിവരങ്ങൾ, ക്ലാസുകൾ & പാരന്റ് പോർട്ടൽ ദൃശ്യത</h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div id="tarbiyah-field-title" className={`grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl p-1 -m-1 transition ${focusCls("tarbiyah-field-title")}`}>
           <div className="space-y-1">
             <label className="block text-xs font-bold">ടേമിന്റെ പേര്</label>
             <input
@@ -187,6 +235,7 @@ export default function SadarSettingsTab({
             />
           </div>
         </div>
+        {renderInlineFieldErrors(["title"], "tarbiyah-field-title")}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between">
@@ -232,13 +281,20 @@ export default function SadarSettingsTab({
           )}
         </div>
 
-        <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <label className="block text-xs font-bold">രക്ഷിതാക്കളുടെ പോർട്ടലിൽ ദൃശ്യമാകുന്നത്</label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div
+          id="tarbiyah-field-portalVisibility"
+          className={`space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 rounded-xl transition ${focusCls("tarbiyah-field-portalVisibility")}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-bold">രക്ഷിതാക്കളുടെ പോർട്ടലിൽ ദൃശ്യമാകുന്നത്</label>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              പ്രോഗ്രാം തീയതികൾ അനുസരിച്ച് സ്വയം നിയന്ത്രിക്കും
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {[
-              { id: "immediate", label: "ഉടൻ തുറക്കുക" },
-              { id: "scheduled", label: "സമയം നിശ്ചയിക്കുക" },
-              { id: "hidden", label: "മറച്ചു വയ്ക്കുക" },
+              { id: "immediate", label: "പ്രോഗ്രാം സമയത്ത് തുറക്കുക" },
+              { id: "hidden", label: "താൽക്കാലികമായി മറയ്ക്കുക" },
             ].map((m) => (
               <button
                 key={m.id}
@@ -247,8 +303,7 @@ export default function SadarSettingsTab({
                   onUpdateCycle((prev) => ({
                     ...prev,
                     portalVisibility: {
-                      ...(prev.portalVisibility || {}),
-                      mode: m.id as "immediate" | "scheduled" | "hidden",
+                      mode: m.id as "immediate" | "hidden",
                     },
                     updatedAt: new Date().toISOString(),
                   }))
@@ -265,85 +320,108 @@ export default function SadarSettingsTab({
               </button>
             ))}
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            താഴെ നൽകിയ പ്രോഗ്രാം ആരംഭ തീയതി ഭാവിയിലാണെങ്കിൽ, ആ സമയം എത്തുന്നത് വരെ രക്ഷിതാക്കൾക്ക് സ്വയം കൗണ്ട്ഡൗൺ കാണിക്കും.
+          </p>
 
-          {(cycle.portalVisibility?.mode || "immediate") === "scheduled" && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-              <DateTimeDeadlineInput
-                label="തുടങ്ങുന്ന സമയം"
-                value={cycle.portalVisibility?.visibleFrom}
-                onChange={(v) =>
+          {cycle.portalVisibility?.mode === "scheduled" && (
+            <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-amber-900 dark:text-amber-300">
+                ഈ ടേമിൽ പഴയ പ്രത്യേക പോർട്ടൽ സമയം നൽകിയിട്ടുണ്ട്. പ്രോഗ്രാം തീയതിയിലേക്ക് ഏകീകരിക്കാം.
+              </span>
+              <button
+                type="button"
+                onClick={() =>
                   onUpdateCycle((prev) => ({
                     ...prev,
-                    portalVisibility: { ...(prev.portalVisibility || { mode: "scheduled" }), visibleFrom: v },
+                    portalVisibility: { mode: "immediate" },
                     updatedAt: new Date().toISOString(),
                   }))
                 }
-                defaultTime="00:00"
-                isDark={themeDark}
-                allowClear
-              />
-              <DateTimeDeadlineInput
-                label="അവസാനിക്കുന്ന സമയം"
-                value={cycle.portalVisibility?.visibleUntil}
-                onChange={(v) =>
-                  onUpdateCycle((prev) => ({
-                    ...prev,
-                    portalVisibility: { ...(prev.portalVisibility || { mode: "scheduled" }), visibleUntil: v },
-                    updatedAt: new Date().toISOString(),
-                  }))
-                }
-                defaultTime="23:59"
-                isDark={themeDark}
-                allowClear
-              />
+                className="min-h-[36px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                പ്രോഗ്രാം തീയതിയിലേക്ക് ഏകീകരിക്കുക
+              </button>
             </div>
           )}
+
+          {renderInlineFieldErrors(["portalVisibility"], "tarbiyah-field-portalVisibility")}
         </div>
+
+        <TarbiyahUiStyleSelector
+          value={cycle.uiStyle === "gamified" ? "gamified" : "classic"}
+          onChange={(nextStyle) =>
+            onUpdateCycle((prev) => ({
+              ...prev,
+              uiStyle: nextStyle,
+              updatedAt: new Date().toISOString(),
+            }))
+          }
+          themeDark={themeDark}
+        />
       </div>
 
       {/* 2. Program Dates, Role Daily Defaults & Skip Dates/Weeks */}
       <div className={`p-5 rounded-2xl border space-y-4 ${surfaceCls}`}>
         <h3 className="text-base font-black">2. സമയക്രമവും അവധി / ആഴ്ച ഒഴിവാക്കലും</h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <DateTimeDeadlineInput
-            label="പ്രോഗ്രാം ആരംഭ തീയതി"
-            value={cycle.startDate}
-            onChange={(v) =>
-              onUpdateCycle((prev) => ({
-                ...prev,
-                startDate: v,
-                parentStartDate: v,
-                teacherStartDate: v,
-                cadenceSchedules: {
-                  ...(prev.cadenceSchedules || {}),
-                  term: { ...(prev.cadenceSchedules?.term || {}), startDate: v },
-                },
-                updatedAt: new Date().toISOString(),
-              }))
-            }
-            defaultTime="00:00"
-            isDark={themeDark}
-          />
-          <DateTimeDeadlineInput
-            label="പ്രോഗ്രാം അവസാന തീയതി"
-            value={cycle.endDate}
-            onChange={(v) =>
-              onUpdateCycle((prev) => ({
-                ...prev,
-                endDate: v,
-                parentDeadline: v,
-                teacherDeadline: v,
-                cadenceSchedules: {
-                  ...(prev.cadenceSchedules || {}),
-                  term: { ...(prev.cadenceSchedules?.term || {}), endDate: v },
-                },
-                updatedAt: new Date().toISOString(),
-              }))
-            }
-            defaultTime="23:59"
-            isDark={themeDark}
-          />
+        <div
+          id="tarbiyah-field-programDates"
+          className={`space-y-3 rounded-xl transition ${focusCls("tarbiyah-field-programDates")}`}
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DateTimeDeadlineInput
+              label="പ്രോഗ്രാം ആരംഭ തീയതി"
+              value={cycle.startDate}
+              onChange={(v) =>
+                onUpdateCycle((prev) => {
+                  const { startDate: _dStart, ...restDaily } = prev.cadenceSchedules?.daily || {};
+                  const { startDate: _wStart, ...restWeekly } = prev.cadenceSchedules?.weekly || {};
+                  return {
+                    ...prev,
+                    startDate: v,
+                    parentStartDate: v,
+                    teacherStartDate: v,
+                    cadenceSchedules: {
+                      ...(prev.cadenceSchedules || {}),
+                      ...(prev.cadenceSchedules?.daily ? { daily: restDaily } : {}),
+                      ...(prev.cadenceSchedules?.weekly ? { weekly: restWeekly } : {}),
+                      term: { ...(prev.cadenceSchedules?.term || {}), startDate: v },
+                    },
+                    updatedAt: new Date().toISOString(),
+                  };
+                })
+              }
+              defaultTime="00:00"
+              isDark={themeDark}
+            />
+            <DateTimeDeadlineInput
+              label="പ്രോഗ്രാം അവസാന തീയതി"
+              value={cycle.endDate}
+              onChange={(v) =>
+                onUpdateCycle((prev) => {
+                  const { endDate: _dEnd, ...restDaily } = prev.cadenceSchedules?.daily || {};
+                  const { endDate: _wEnd, ...restWeekly } = prev.cadenceSchedules?.weekly || {};
+                  return {
+                    ...prev,
+                    endDate: v,
+                    parentDeadline: v,
+                    teacherDeadline: v,
+                    cadenceSchedules: {
+                      ...(prev.cadenceSchedules || {}),
+                      ...(prev.cadenceSchedules?.daily ? { daily: restDaily } : {}),
+                      ...(prev.cadenceSchedules?.weekly ? { weekly: restWeekly } : {}),
+                      term: { ...(prev.cadenceSchedules?.term || {}), endDate: v },
+                    },
+                    updatedAt: new Date().toISOString(),
+                  };
+                })
+              }
+              defaultTime="23:59"
+              isDark={themeDark}
+            />
+          </div>
+          {renderInlineFieldErrors(["programDates"], "tarbiyah-field-programDates")}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -405,12 +483,15 @@ export default function SadarSettingsTab({
               } gap-3`}
             >
               {cadenceFlags.hasDailyParent && (
-                <div className="space-y-1.5">
+                <div
+                  id="tarbiyah-field-parentDailyTime"
+                  className={`space-y-1.5 rounded-xl p-2 border border-transparent transition ${focusCls("tarbiyah-field-parentDailyTime")}`}
+                >
                   <label className="block text-[11px] font-bold">രക്ഷിതാവിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="time"
-                      value={dailySched.parentDailyStartTime || dailySched.dailyStartTime || ""}
+                      value={dailySched.parentDailyStartTime ?? dailySched.dailyStartTime ?? ""}
                       onChange={(e) =>
                         updateCadenceSched("daily", {
                           parentDailyStartTime: e.target.value,
@@ -421,7 +502,7 @@ export default function SadarSettingsTab({
                     />
                     <input
                       type="time"
-                      value={dailySched.parentDailyEndTime || dailySched.dailyEndTime || ""}
+                      value={dailySched.parentDailyEndTime ?? dailySched.dailyEndTime ?? ""}
                       onChange={(e) =>
                         updateCadenceSched("daily", {
                           parentDailyEndTime: e.target.value,
@@ -431,16 +512,20 @@ export default function SadarSettingsTab({
                       className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
                     />
                   </div>
+                  {renderInlineFieldErrors(["parentDailyTime"], "tarbiyah-field-parentDailyTime")}
                 </div>
               )}
 
               {cadenceFlags.hasDailyTeacher && (
-                <div className="space-y-1.5">
+                <div
+                  id="tarbiyah-field-teacherDailyTime"
+                  className={`space-y-1.5 rounded-xl p-2 border border-transparent transition ${focusCls("tarbiyah-field-teacherDailyTime")}`}
+                >
                   <label className="block text-[11px] font-bold">ഉസ്താദിന്റെ പ്രതിദിന ഡിഫോൾട്ട് സമയം</label>
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="time"
-                      value={dailySched.teacherDailyStartTime || dailySched.dailyStartTime || ""}
+                      value={dailySched.teacherDailyStartTime ?? dailySched.dailyStartTime ?? ""}
                       onChange={(e) =>
                         updateCadenceSched("daily", {
                           teacherDailyStartTime: e.target.value,
@@ -450,7 +535,7 @@ export default function SadarSettingsTab({
                     />
                     <input
                       type="time"
-                      value={dailySched.teacherDailyEndTime || dailySched.dailyEndTime || ""}
+                      value={dailySched.teacherDailyEndTime ?? dailySched.dailyEndTime ?? ""}
                       onChange={(e) =>
                         updateCadenceSched("daily", {
                           teacherDailyEndTime: e.target.value,
@@ -459,6 +544,7 @@ export default function SadarSettingsTab({
                       className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-mono font-bold ${surfaceCls}`}
                     />
                   </div>
+                  {renderInlineFieldErrors(["teacherDailyTime"], "tarbiyah-field-teacherDailyTime")}
                 </div>
               )}
             </div>
@@ -472,7 +558,10 @@ export default function SadarSettingsTab({
                   : activeDays.filter((d) => d.monthKey === dayMonthFilter);
               const removedDays = programDays.filter((d) => skippedDays.includes(d.ymd));
               return (
-                <div className="space-y-2 pt-1">
+                <div
+                  id="tarbiyah-field-dailySkippedDates"
+                  className={`space-y-2 pt-1 rounded-xl transition ${focusCls("tarbiyah-field-dailySkippedDates")}`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-[11px] font-bold tabular-nums">
                       സജീവ ദിവസ കാർഡുകൾ ({activeDays.length} / {programDays.length})
@@ -497,6 +586,16 @@ export default function SadarSettingsTab({
                     )}
                   </div>
 
+                  <SlotPrefixBar
+                    labelMl="ദിവസ കാർഡ് പേര്"
+                    currentPrefix={dailySched.slotPrefixMl || ""}
+                    defaultPrefix="ദിവസം"
+                    presets={["ദിവസം", "Task", "Day"]}
+                    onChangePrefix={(val) => updateCadenceSched("daily", { slotPrefixMl: val })}
+                    surfaceCls={surfaceCls}
+                    inputCls={surfaceCls}
+                  />
+
                   {activeDays.length === 0 ? (
                     <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
                       എല്ലാ ദിവസങ്ങളും ഒഴിവാക്കിയിരിക്കുന്നു. താഴെ നിന്ന് ആവശ്യമുള്ള ദിവസങ്ങൾ തിരിച്ചെടുക്കാം.
@@ -507,13 +606,15 @@ export default function SadarSettingsTab({
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
-                      {visibleDays.map((d) => (
+                      {visibleDays.map((d) => {
+                        const dispLbl = getProgramDayDisplayLabel(cycle, d);
+                        return (
                         <div
                           key={d.ymd}
                           className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${surfaceCls}`}
                         >
                           <div className="min-w-0">
-                            <div className="text-xs font-black truncate tabular-nums">{d.labelMl}</div>
+                            <div className="text-xs font-black truncate tabular-nums">{dispLbl}</div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                               {d.dateLabel} · {d.weekdayMl}
                             </div>
@@ -532,7 +633,8 @@ export default function SadarSettingsTab({
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -571,6 +673,7 @@ export default function SadarSettingsTab({
                       </div>
                     </div>
                   )}
+                  {renderInlineFieldErrors(["dailySkippedDates"], "tarbiyah-field-dailySkippedDates")}
                 </div>
               );
             })()}
@@ -662,7 +765,10 @@ export default function SadarSettingsTab({
                 } gap-3`}
               >
                 {cadenceFlags.hasWeeklyParent && (
-                  <div className={`p-3 rounded-2xl border space-y-2 ${surfaceCls}`}>
+                  <div
+                    id="tarbiyah-field-parentWeeklyDefault"
+                    className={`p-3 rounded-2xl border space-y-2 transition ${surfaceCls} ${focusCls("tarbiyah-field-parentWeeklyDefault")}`}
+                  >
                     <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
                       രക്ഷിതാവിന്റെ ആഴ്ച ഡിഫോൾട്ട്
                     </div>
@@ -712,11 +818,15 @@ export default function SadarSettingsTab({
                         />
                       </div>
                     </div>
+                    {renderInlineFieldErrors(["parentWeeklyDefault"], "tarbiyah-field-parentWeeklyDefault")}
                   </div>
                 )}
 
                 {cadenceFlags.hasWeeklyTeacher && (
-                  <div className={`p-3 rounded-2xl border space-y-2 ${surfaceCls}`}>
+                  <div
+                    id="tarbiyah-field-teacherWeeklyDefault"
+                    className={`p-3 rounded-2xl border space-y-2 transition ${surfaceCls} ${focusCls("tarbiyah-field-teacherWeeklyDefault")}`}
+                  >
                     <div className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">
                       ഉസ്താദിന്റെ ആഴ്ച ഡിഫോൾട്ട്
                     </div>
@@ -766,6 +876,7 @@ export default function SadarSettingsTab({
                         />
                       </div>
                     </div>
+                    {renderInlineFieldErrors(["teacherWeeklyDefault"], "tarbiyah-field-teacherWeeklyDefault")}
                   </div>
                 )}
               </div>
@@ -775,13 +886,28 @@ export default function SadarSettingsTab({
                 const activeWks = programWeeks.filter((wk) => !skipped.includes(wk.weekKey));
                 const removedWks = programWeeks.filter((wk) => skipped.includes(wk.weekKey));
                 return (
-                  <div className="space-y-2 pt-1">
+                  <div
+                    id="tarbiyah-field-weeklySkippedWeeks"
+                    className={`space-y-2 pt-1 rounded-xl transition ${focusCls("tarbiyah-field-weeklySkippedWeeks")}`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold tabular-nums">
                       <span>ആഴ്ച കാർഡുകൾ ({activeWks.length} / {programWeeks.length})</span>
                       <span className="text-slate-500 dark:text-slate-400 font-medium">
-                        ഓരോ ആഴ്ച കാർഡിലും തീയതിയും സമയവും നേരിട്ട് മാറ്റാം
+                        ഓരോ കാർഡിലും പേരും തീയതിയും സമയവും നേരിട്ട് മാറ്റാം
                       </span>
                     </div>
+
+                    <SlotPrefixBar
+                      labelMl="ആഴ്ച കാർഡ് പേര്"
+                      currentPrefix={weeklySched.slotPrefixMl || ""}
+                      defaultPrefix="ആഴ്ച"
+                      presets={["ആഴ്ച", "Task", "ഘട്ടം", "Week"]}
+                      onChangePrefix={(val) => updateCadenceSched("weekly", { slotPrefixMl: val })}
+                      surfaceCls={surfaceCls}
+                      inputCls={surfaceCls}
+                    />
+
+                    {renderInlineFieldErrors(["weeklySkippedWeeks"], "tarbiyah-field-weeklySkippedWeeks")}
 
                     {activeWks.length === 0 ? (
                       <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
@@ -821,11 +947,15 @@ export default function SadarSettingsTab({
                           const tEndVal = wkOv.teacher?.endYmd || teacherDefaultDates.endYmd;
                           const tStartTimeVal = wkOv.teacher?.startTime ?? teacherDef.startTime ?? "";
                           const tEndTimeVal = wkOv.teacher?.endTime ?? teacherDef.endTime ?? "";
+                          const cardId = `tarbiyah-field-weeklyCard-${wk.weekKey}`;
 
                           return (
                             <div
                               key={wk.weekKey}
-                              className={`p-3.5 rounded-2xl border space-y-3 ${
+                              id={cardId}
+                              className={`p-3.5 rounded-2xl border space-y-3 transition ${
+                                focusCls(cardId)
+                              } ${
                                 hasCustom
                                   ? themeDark
                                     ? "bg-slate-900 border-amber-700/70"
@@ -836,9 +966,19 @@ export default function SadarSettingsTab({
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs sm:text-sm font-black tabular-nums">
-                                      {wk.labelMl}
-                                    </span>
+                                    <input
+                                      type="text"
+                                      value={weeklySched.slotLabels?.[wk.weekKey] ?? getProgramWeekDisplayLabel(cycle, wk)}
+                                      onChange={(e) => {
+                                        const cur = { ...(weeklySched.slotLabels || {}) };
+                                        const nextVal = e.target.value;
+                                        if (!nextVal.trim()) delete cur[wk.weekKey];
+                                        else cur[wk.weekKey] = nextVal;
+                                        updateCadenceSched("weekly", { slotLabels: cur });
+                                      }}
+                                      aria-label={`${wk.labelMl} പേര്`}
+                                      className={`w-36 sm:w-44 min-h-[34px] px-2.5 rounded-xl border text-xs font-black ${inputCls}`}
+                                    />
                                     <span className="text-[11px] text-slate-500 dark:text-slate-400 font-bold tabular-nums">
                                       {wk.rangeLabel}
                                     </span>
@@ -1046,6 +1186,7 @@ export default function SadarSettingsTab({
                                   </div>
                                 )}
                               </div>
+                              {renderInlineFieldErrors(["weeklyCard"], cardId)}
                             </div>
                           );
                         })}
@@ -1082,6 +1223,15 @@ export default function SadarSettingsTab({
             </div>
           );
         })()}
+
+        {/* Custom Interval Cadence Slots (2-6 Days, Biweekly, Monthly) */}
+        <CustomIntervalSlotsPanel
+          cycle={cycle}
+          onPatchBucketSched={updateCadenceSched}
+          focusedFieldId={focusedFieldId}
+          validationErrors={liveValidation.errors}
+          themeDark={themeDark}
+        />
 
         {/* Term Cadence Toggle */}
         <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${inputCls}`}>
@@ -1125,11 +1275,11 @@ export default function SadarSettingsTab({
               <option value="open_access">PIN ഇല്ലാതെ തുറക്കുക</option>
             </select>
           </div>
-          <div className="flex flex-col justify-end gap-2">
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+          <div className="flex flex-col justify-end gap-2.5">
+            <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
               <input
                 type="checkbox"
-                checked={cycle.allowParentEditBeforeDeadline !== false}
+                checked={Boolean(cycle.allowParentEditBeforeDeadline)}
                 onChange={(e) =>
                   onUpdateCycle((prev) => ({
                     ...prev,
@@ -1137,14 +1287,19 @@ export default function SadarSettingsTab({
                     updatedAt: new Date().toISOString(),
                   }))
                 }
-                className="w-4 h-4 accent-emerald-600"
+                className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
               />
-              <span>അവസാന തീയതിക്ക് മുമ്പ് രക്ഷിതാക്കൾക്ക് തിരുത്താൻ അനുവദിക്കുക</span>
+              <div>
+                <span>അവസാന തീയതിക്ക് മുമ്പ് രക്ഷിതാക്കൾക്ക് തിരുത്താൻ അനുവദിക്കുക</span>
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  ഓഫ് ആണെങ്കിൽ (ഡിഫോൾട്ട്) രക്ഷിതാവ് സമർപ്പിച്ച ഉടൻ ലോക്കാവും.
+                </span>
+              </div>
             </label>
-            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+            <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
               <input
                 type="checkbox"
-                checked={cycle.allowUsthadParentUnlock !== false}
+                checked={cycle.allowUsthadParentUnlock === true}
                 onChange={(e) =>
                   onUpdateCycle((prev) => ({
                     ...prev,
@@ -1152,16 +1307,24 @@ export default function SadarSettingsTab({
                     updatedAt: new Date().toISOString(),
                   }))
                 }
-                className="w-4 h-4 accent-emerald-600"
+                className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
               />
-              <span>ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ ക്ലാസ് ഉസ്താദിന് അനുമതി നൽകുക</span>
+              <div>
+                <span>ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ ക്ലാസ് ഉസ്താദിന് അനുമതി നൽകുക</span>
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  ഇത് ഓൺ ചെയ്താൽ മാത്രമേ ക്ലാസ് ഉസ്താദുമാർക്ക് ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ കഴിയൂ.
+                </span>
+              </div>
             </label>
           </div>
         </div>
       </div>
 
       {/* 4. Result Publish & Privacy */}
-      <div className={`p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
+      <div
+        id="tarbiyah-field-resultPublish"
+        className={`p-5 rounded-2xl border space-y-3 transition ${surfaceCls} ${focusCls("tarbiyah-field-resultPublish")}`}
+      >
         <h3 className="text-base font-black">4. ഫലം പ്രസിദ്ധീകരിക്കലും സ്വകാര്യതയും</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
@@ -1204,6 +1367,8 @@ export default function SadarSettingsTab({
             />
           )}
         </div>
+
+        {renderInlineFieldErrors(["resultPublish"], "tarbiyah-field-resultPublish")}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
           {[

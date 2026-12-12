@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Wallet,
   Receipt,
@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   History,
   RotateCcw,
+  Save,
 } from "lucide-react";
 import {
   Student,
@@ -36,6 +37,7 @@ import {
   isFeeRuleVisibleForUsthad,
 } from "../types";
 import { normalizeHubClass, normalizeHubDivision } from "../utils/centralHubSync";
+import { SavingButtonContent } from "./SavingProgressLabel";
 
 type FeeSubTab = "collection" | "pending" | "ledgers" | "reports" | "rules";
 
@@ -50,18 +52,25 @@ interface UsthadClassFeesViewProps {
   feePayments: FeePaymentRecord[];
   feeRefunds?: FeeRefundRecord[];
   resultEntries: StudentResultEntry[];
+  activeClass?: string;
+  activeDivision?: string;
   isSaving: boolean;
   canCreateFees?: boolean;
+  isFeesPendingSync?: boolean;
+  pendingFeeStudentIds?: Set<string>;
+  pendingFeePaymentIds?: Set<string>;
+  isSyncingOutbox?: boolean;
+  onSyncPendingOutbox?: () => void;
   onRecordPayment: (
     payment: FeePaymentRecord | FeePaymentRecord[],
     autoReleaseWithheld: boolean,
     refundRecord?: FeeRefundRecord
-  ) => Promise<boolean>;
-  onRecordRefundReturn?: (refundId: string, event: FeeRefundEvent) => Promise<boolean>;
-  onUpdatePayment?: (payment: FeePaymentRecord) => Promise<boolean>;
-  onDeletePayment?: (paymentId: string) => Promise<boolean>;
-  onUpsertFeeRule?: (rule: FeeRule) => Promise<boolean>;
-  onDeleteFeeRule?: (ruleId: string) => Promise<boolean>;
+  ) => Promise<boolean | "queued">;
+  onRecordRefundReturn?: (refundId: string, event: FeeRefundEvent) => Promise<boolean | "queued">;
+  onUpdatePayment?: (payment: FeePaymentRecord) => Promise<boolean | "queued">;
+  onDeletePayment?: (paymentId: string) => Promise<boolean | "queued">;
+  onUpsertFeeRule?: (rule: FeeRule) => Promise<boolean | "queued">;
+  onDeleteFeeRule?: (ruleId: string) => Promise<boolean | "queued">;
   onCopyOrShareWhatsApp: (phone: string | undefined, message: string, successText: string) => void;
 }
 
@@ -93,8 +102,15 @@ export default function UsthadClassFeesView({
   feePayments,
   feeRefunds = [],
   resultEntries,
+  activeClass,
+  activeDivision,
   isSaving,
   canCreateFees = false,
+  isFeesPendingSync = false,
+  pendingFeeStudentIds,
+  pendingFeePaymentIds,
+  isSyncingOutbox = false,
+  onSyncPendingOutbox,
   onRecordPayment,
   onRecordRefundReturn,
   onUpdatePayment,
@@ -103,7 +119,11 @@ export default function UsthadClassFeesView({
   onDeleteFeeRule,
   onCopyOrShareWhatsApp,
 }: UsthadClassFeesViewProps) {
-  const usthadClass = normalizeHubClass(usthad.classLevel);
+  const usthadClass = normalizeHubClass(activeClass || usthad.classLevel);
+  const cohortBadge =
+    activeDivision && activeDivision !== "All"
+      ? `${usthadClass} · ഡിവിഷൻ ${normalizeHubDivision(activeDivision)}`
+      : usthadClass;
   const rawRules = feeRules.length > 0 ? feeRules : DEFAULT_FEE_RULES;
   const effectiveRules = useMemo(
     () => rawRules.filter((r) => isFeeRuleVisibleForUsthad(r, usthad.id, usthadClass)),
@@ -130,6 +150,13 @@ export default function UsthadClassFeesView({
   const [showStudentHistory, setShowStudentHistory] = useState<boolean>(true);
 
   const [receiptPreview, setReceiptPreview] = useState<BatchReceiptPreview | null>(null);
+  const [queuedReceiptNotice, setQueuedReceiptNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isFeesPendingSync && queuedReceiptNotice) {
+      setQueuedReceiptNotice(null);
+    }
+  }, [isFeesPendingSync, queuedReceiptNotice]);
 
   // Refund Settlement Modal state
   const [refundTarget, setRefundTarget] = useState<FeeRefundRecord | null>(null);
@@ -584,12 +611,13 @@ export default function UsthadClassFeesView({
     const stRes = resultEntryMap.get(selectedStudent.id);
     const shouldAutoRelease = Boolean(!stillHasWithholdPending && stRes?.status === "withheld");
 
-    const ok = await onRecordPayment(
+    const res = await onRecordPayment(
       newRecords.length === 1 ? newRecords[0] : newRecords,
       shouldAutoRelease,
       refundRecord
     );
-    if (ok) {
+    if (res === true) {
+      setQueuedReceiptNotice(null);
       setReceiptPreview({
         receiptNo: baseReceiptNo,
         date: nowIso,
@@ -606,6 +634,13 @@ export default function UsthadClassFeesView({
         changePending: changeHandling === "pending_later" ? allocationPreview.changeToReturn : 0,
         remainingTotalDue: allocationPreview.remainingDueAfter,
       });
+      setCustomPayAmount("");
+      setPaymentNotes("");
+      setChangeHandling("returned_now");
+    } else if (res === "queued") {
+      setQueuedReceiptNotice(
+        `${selectedStudent.name} · ₹${allocationPreview.totalApplied} ഫീസ് ഫോണിൽ സൂക്ഷിച്ചു. ക്ലൗഡിലേക്ക് സിങ്ക് ആകുമ്പോൾ ഔദ്യോഗിക രസീത് ഉറപ്പാകും.`
+      );
       setCustomPayAmount("");
       setPaymentNotes("");
       setChangeHandling("returned_now");
@@ -628,7 +663,7 @@ export default function UsthadClassFeesView({
       notes: refundNotesDraft.trim() || undefined,
     };
     const ok = await onRecordRefundReturn(refundTarget.id, ev);
-    if (ok) {
+    if (ok === true || ok === "queued") {
       setRefundTarget(null);
       setRefundAmountDraft("");
       setRefundNotesDraft("");
@@ -666,7 +701,7 @@ export default function UsthadClassFeesView({
       notes: editNotesDraft.trim() || undefined,
     };
     const ok = await onUpdatePayment(updated);
-    if (ok) setEditingPayment(null);
+    if (ok === true || ok === "queued") setEditingPayment(null);
   };
 
   const handleSaveRuleForm = async (e: React.FormEvent) => {
@@ -695,7 +730,7 @@ export default function UsthadClassFeesView({
       createdByName: usthad.name,
     };
     const ok = await onUpsertFeeRule(rulePayload);
-    if (ok) {
+    if (ok === true || ok === "queued") {
       setIsRuleModalOpen(false);
       setEditingRule(null);
       setNewRuleTitle("");
@@ -836,7 +871,7 @@ export default function UsthadClassFeesView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-extrabold">
-              ക്ലാസ് ഫീസ് & ഹദിയ · {usthadClass}
+              ക്ലാസ് ഫീസ് & ഹദിയ · {cohortBadge}
             </h2>
             <p className="text-[11px] text-slate-500">
               ഓട്ടോ-വിഭജനം, ചില്ലറ ബാക്കി കണക്ക്, ഇടപാട് ചരിത്രം & ഇനം റിപ്പോർട്ട്
@@ -978,6 +1013,30 @@ export default function UsthadClassFeesView({
             </div>
           </div>
         )}
+
+        {(isFeesPendingSync || queuedReceiptNotice) && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-950">
+            <div className="flex items-start gap-2 min-w-0">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-extrabold">⏳ ഫീസ് വിവരങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി</p>
+                {queuedReceiptNotice && (
+                  <p className="text-[11px] text-amber-800 mt-0.5">{queuedReceiptNotice}</p>
+                )}
+              </div>
+            </div>
+            {onSyncPendingOutbox && (
+              <button
+                type="button"
+                onClick={onSyncPendingOutbox}
+                disabled={isSyncingOutbox}
+                className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+              >
+                {isSyncingOutbox ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* SUB-TAB 1: COLLECTION (UNIFIED AUTO-ALLOCATION + CHECKBOXES + HISTORY) */}
@@ -1011,8 +1070,9 @@ export default function UsthadClassFeesView({
                     <button
                       key={st.id}
                       type="button"
+                      style={{ "--stagger-i": idx } as React.CSSProperties}
                       onClick={() => handleSelectStudent(st)}
-                      className={`w-full p-3 flex items-center justify-between gap-2.5 text-left transition cursor-pointer ${
+                      className={`w-full p-3 flex items-center justify-between gap-2.5 text-left transition cursor-pointer animate-stagger-item ${
                         isSel ? "bg-emerald-50/90" : "hover:bg-slate-50"
                       }`}
                     >
@@ -1038,13 +1098,19 @@ export default function UsthadClassFeesView({
                       </div>
 
                       <div className="text-right shrink-0">
-                        <span
-                          className={`text-xs font-mono font-bold tabular-nums ${
-                            bal?.isFullyPaid ? "text-emerald-700" : "text-rose-600"
-                          }`}
-                        >
-                          {bal?.isFullyPaid ? "അടച്ചു ✓" : `ബാക്കി ₹${bal?.balanceDue || 0}`}
-                        </span>
+                        {pendingFeeStudentIds?.has(st.id) ? (
+                          <span className="text-xs font-extrabold text-amber-700">
+                            ⏳ സിങ്ക് ബാക്കി
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-xs font-mono font-bold tabular-nums ${
+                              bal?.isFullyPaid ? "text-emerald-700" : "text-rose-600"
+                            }`}
+                          >
+                            {bal?.isFullyPaid ? "അടച്ചു ✓" : `ബാക്കി ₹${bal?.balanceDue || 0}`}
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -1345,10 +1411,16 @@ export default function UsthadClassFeesView({
                   <button
                     type="submit"
                     disabled={isSaving}
-                    className="w-full min-h-[48px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition"
+                    className={`w-full min-h-[48px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-80 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition ${
+                      isSaving ? "btn-saving-active" : ""
+                    }`}
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{isSaving ? "സേവ് ചെയ്യുന്നു..." : "പണം സ്വീകരിച്ച് രസീത് നൽകുക"}</span>
+                    <SavingButtonContent
+                      isSaving={isSaving}
+                      savingLabel="സേവ് ചെയ്യുന്നു..."
+                      idleLabel="പണം സ്വീകരിച്ച് രസീത് നൽകുക"
+                      icon={<CheckCircle2 className="w-4 h-4 shrink-0" />}
+                    />
                   </button>
                 </form>
 
@@ -1744,10 +1816,19 @@ export default function UsthadClassFeesView({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                          <span
+                            className={`font-mono text-xs font-bold tabular-nums ${
+                              pendingFeePaymentIds?.has(p.id) ? "text-amber-700" : "text-emerald-700"
+                            }`}
+                          >
                             {p.receiptNo}
                           </span>
                           <span className="text-sm font-bold text-slate-900">{p.studentName}</span>
+                          {pendingFeePaymentIds?.has(p.id) && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                              ⏳ ക്ലൗഡ് സിങ്ക് ബാക്കി
+                            </span>
+                          )}
                           {p.isHadiya && (
                             <span className="text-[11px] font-bold text-amber-700 inline-flex items-center gap-0.5">
                               <Sparkles className="w-3 h-3" /> ഹദിയ
@@ -1965,7 +2046,11 @@ export default function UsthadClassFeesView({
                             തരാനുള്ളവർ ({pendingForRule.length} പേർ)
                           </p>
                           {pendingForRule.length === 0 ? (
-                            <p className="text-emerald-700 font-bold">എല്ലാവരും അടച്ചു ✓</p>
+                            isFeesPendingSync ? (
+                              <p className="text-amber-700 font-bold">⏳ ക്ലൗഡ് സിങ്ക് ബാക്കി</p>
+                            ) : (
+                              <p className="text-emerald-700 font-bold">എല്ലാവരും അടച്ചു ✓</p>
+                            )
                           ) : (
                             <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto">
                               {pendingForRule.map(({ student: st, due }) => (
@@ -2202,9 +2287,16 @@ export default function UsthadClassFeesView({
               <button
                 type="submit"
                 disabled={isSaving}
-                className="min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+                className={`min-h-[44px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-80 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                  isSaving ? "btn-saving-active" : ""
+                }`}
               >
-                {isSaving ? "സേവ്..." : "രേഖപ്പെടുത്തുക"}
+                <SavingButtonContent
+                  isSaving={isSaving}
+                  savingLabel="സേവ്..."
+                  idleLabel="രേഖപ്പെടുത്തുക"
+                  icon={<CheckCircle2 className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </form>
@@ -2281,9 +2373,16 @@ export default function UsthadClassFeesView({
               <button
                 type="submit"
                 disabled={isSaving}
-                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                className={`min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-80 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                  isSaving ? "btn-saving-active" : ""
+                }`}
               >
-                മാറ്റങ്ങൾ സേവ് ചെയ്യുക
+                <SavingButtonContent
+                  isSaving={isSaving}
+                  savingLabel="സേവ് ചെയ്യുന്നു..."
+                  idleLabel="മാറ്റങ്ങൾ സേവ് ചെയ്യുക"
+                  icon={<Save className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </form>
@@ -2320,12 +2419,19 @@ export default function UsthadClassFeesView({
                 onClick={async () => {
                   if (onDeletePayment) {
                     const ok = await onDeletePayment(deleteConfirmPayment.id);
-                    if (ok) setDeleteConfirmPayment(null);
+                    if (ok === true || ok === "queued") setDeleteConfirmPayment(null);
                   }
                 }}
-                className="min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                className={`min-h-[42px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-80 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                  isSaving ? "btn-saving-active" : ""
+                }`}
               >
-                ഒഴിവാക്കുക
+                <SavingButtonContent
+                  isSaving={isSaving}
+                  savingLabel="നീക്കുന്നു..."
+                  idleLabel="ഒഴിവാക്കുക"
+                  icon={<Trash2 className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </div>
@@ -2376,12 +2482,19 @@ export default function UsthadClassFeesView({
                 onClick={async () => {
                   if (onDeleteFeeRule) {
                     const ok = await onDeleteFeeRule(deleteConfirmRule.rule.id);
-                    if (ok) setDeleteConfirmRule(null);
+                    if (ok === true || ok === "queued") setDeleteConfirmRule(null);
                   }
                 }}
-                className="min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer"
+                className={`min-h-[44px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-80 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer ${
+                  isSaving ? "btn-saving-active" : ""
+                }`}
               >
-                {isSaving ? "നീക്കം ചെയ്യുന്നു..." : "ഉറപ്പാണ്, നീക്കം ചെയ്യുക"}
+                <SavingButtonContent
+                  isSaving={isSaving}
+                  savingLabel="നീക്കം ചെയ്യുന്നു..."
+                  idleLabel="ഉറപ്പാണ്, നീക്കം ചെയ്യുക"
+                  icon={<Trash2 className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </div>
@@ -2401,7 +2514,7 @@ export default function UsthadClassFeesView({
                   {editingRule ? "കസ്റ്റം ഫീസ് ഇനം തിരുത്തുക" : "പുതിയ ഫീസ് ഇനം ചേർക്കുക"}
                 </h3>
                 <p className="text-[11px] text-indigo-700 font-bold">
-                  {usthadClass} · നിങ്ങളുടെ അക്കൗണ്ടിന് മാത്രമായി
+                  {cohortBadge} · നിങ്ങളുടെ അക്കൗണ്ടിന് മാത്രമായി
                 </p>
               </div>
               <button
@@ -2498,20 +2611,31 @@ export default function UsthadClassFeesView({
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full min-h-[46px] rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold cursor-pointer"
+              className={`w-full min-h-[46px] rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-80 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer ${
+                isSaving ? "btn-saving-active" : ""
+              }`}
             >
-              {editingRule ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക" : "ഫീസ് ഇനം സേവ് ചെയ്യുക"}
+              <SavingButtonContent
+                isSaving={isSaving}
+                savingLabel="സേവ് ചെയ്യുന്നു..."
+                idleLabel={editingRule ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക" : "ഫീസ് ഇനം സേവ് ചെയ്യുക"}
+                icon={<Save className="w-4 h-4 shrink-0" />}
+              />
             </button>
           </form>
         </div>
       )}
 
       {/* PRINTABLE RECEIPT MODAL */}
-      {receiptPreview && (
+      {receiptPreview && (() => {
+        const isReceiptPendingCloud = receiptPreview.items.some((it) => pendingFeePaymentIds?.has(it.id));
+        return (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 print:static print:bg-transparent print:p-0">
           <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl print:border-slate-800 print:shadow-none print:max-w-none print:rounded-none">
             <div className="print:hidden flex items-center justify-between border-b border-slate-100 pb-3">
-              <span className="text-xs font-extrabold text-emerald-700">ഫീസ് രസീത് പ്രിവ്യൂ</span>
+              <span className={`text-xs font-extrabold ${isReceiptPendingCloud ? "text-amber-700" : "text-emerald-700"}`}>
+                {isReceiptPendingCloud ? "⏳ താൽക്കാലിക രസീത് (സിങ്ക് ബാക്കി)" : "ഫീസ് രസീത് പ്രിവ്യൂ"}
+              </span>
               <button
                 type="button"
                 onClick={() => setReceiptPreview(null)}
@@ -2520,6 +2644,22 @@ export default function UsthadClassFeesView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {isReceiptPendingCloud && (
+              <div className="print:hidden p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 flex items-center justify-between gap-2">
+                <span>⏳ ഈ രസീത് ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡിലേക്ക് സിങ്ക് ആയിട്ടില്ല.</span>
+                {onSyncPendingOutbox && (
+                  <button
+                    type="button"
+                    onClick={onSyncPendingOutbox}
+                    disabled={isSyncingOutbox}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-extrabold shrink-0 cursor-pointer"
+                  >
+                    {isSyncingOutbox ? "സിങ്ക്..." : "സിങ്ക്"}
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="border-2 border-slate-800 rounded-2xl p-4 space-y-3 text-slate-900">
               <div className="text-center border-b border-slate-300 pb-2.5 space-y-0.5">
@@ -2628,7 +2768,8 @@ export default function UsthadClassFeesView({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

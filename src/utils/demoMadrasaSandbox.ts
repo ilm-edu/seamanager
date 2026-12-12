@@ -19,6 +19,8 @@ import {
   evaluateTarbiyahResultPublished,
   isClassApplicableToTarbiyahCycle,
   isTarbiyahParentQuestion,
+  TarbiyahQuestionCadence,
+  TarbiyahCadenceBucketKey,
   getLocalTodayYmd,
 } from "../types";
 import { isDeadlineExpired } from "./deadlineTime";
@@ -29,6 +31,9 @@ import {
   normalizeHubClass,
   normalizeHubDivision,
   getUsthadAssignedClasses,
+  getUsthadAssignedCohorts,
+  doesStudentBelongToUsthad,
+  isCohortInUsthadScope,
   UsthadPortalPublicMeta,
   UsthadPortalScopedState,
   UsthadSyncPatch,
@@ -52,7 +57,11 @@ import {
 } from "./tarbiyahStore";
 import {
   mergeSidePeriodSubmission,
+  ALL_TARBIYAH_CADENCE_BUCKETS,
   getQuestionCadence,
+  getQuestionCadenceBucket,
+  isPeriodicBucket,
+  evaluateParentCategorySubmitLock,
 } from "./tarbiyahCadence";
 import { scrubRecordForParentView } from "./tarbiyahEngine";
 
@@ -100,7 +109,12 @@ export function getDemoUsthads(): CentralUsthad[] {
       phone: "9847100101",
       classLevel: "Class 1",
       assignedClasses: ["Class 1", "Class 4", "Class 5"],
-      division: "All",
+      division: "A",
+      assignedCohorts: [
+        { classLevel: "Class 1", division: "A" },
+        { classLevel: "Class 4", division: "All" },
+        { classLevel: "Class 5", division: "A" },
+      ],
       pin: "111111",
       role: "class_usthad",
       isActive: true,
@@ -984,7 +998,8 @@ export function getDemoTarbiyahCycle(): TarbiyahCycle {
       showRank: true,
       showRemarks: true,
     },
-    allowUsthadParentUnlock: true,
+    allowUsthadParentUnlock: false,
+    allowParentEditBeforeDeadline: false,
     classParentOverrides: {},
     unlockedParentStudentIds: {},
     questions: sampleQuestions,
@@ -1069,8 +1084,8 @@ export function getDemoTarbiyahCyclesList(): TarbiyahCycle[] {
       showRank: true,
       showRemarks: true,
     },
-    allowUsthadParentUnlock: true,
-    allowParentEditBeforeDeadline: true,
+    allowUsthadParentUnlock: false,
+    allowParentEditBeforeDeadline: false,
     classParentOverrides: {
       "Class 1": {
         isOpen: true,
@@ -2194,10 +2209,9 @@ export function applyDemoUsthadSyncPatch(
     if (mode === "move" && srcSnap.classSubmissions?.[targetCls]?.status === "submitted_locked") {
       return { success: false, error: "സോഴ്‌സ് ടേമിലെ ക്ലാസ് ലോക്ക് ചെയ്തിരിക്കുന്നതിനാൽ നീക്കം ചെയ്യാനാകില്ല (കോപ്പി മാത്രം ഉപയോഗിക്കാം)." };
     }
-    const targetDiv = usthad.division && usthad.division !== "All" ? normalizeHubDivision(usthad.division) : "All";
     const srcEntries = [...(srcSnap.classes?.[targetCls] || [])];
     const scopedSrc = srcEntries.filter(
-      (e) => targetDiv === "All" || normalizeHubDivision(e.division) === targetDiv
+      (e) => isCohortInUsthadScope(usthad, targetCls, e.division || "A")
     );
     const tgtExisting = [...(tgtSnap.classes?.[targetCls] || [])];
     const tgtMap = new Map<string, StudentResultEntry>(tgtExisting.map((e) => [e.studentId, e]));
@@ -2299,6 +2313,7 @@ export function applyDemoUsthadSyncPatch(
           unlockedUntil: payload.extendedUntil || undefined,
           unlockedById: usthad.id,
           unlockedByName: usthad.name,
+          targetPeriodKey: payload.targetPeriodKey || undefined,
         };
       }
       tarCycle.unlockedParentStudentIds = nextStudentsMap;
@@ -2419,7 +2434,8 @@ export function saveDemoParentTarbiyahSubmission(
   parentName: string,
   parentScores: Record<string, number>,
   cycleId?: string,
-  bonusCheckedMap: Record<string, boolean> = {}
+  bonusCheckedMap: Record<string, boolean> = {},
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
 ): { success: boolean; error?: string; record?: StudentTarbiyahRecord } {
   const students = readLiveDemoStudents();
   const studentObj = students.find((s) => s.id === studentId);
@@ -2443,19 +2459,55 @@ export function saveDemoParentTarbiyahSubmission(
   }
 
   const prevRec = tarCycle.records?.[cls]?.[studentObj.id];
-  const studentOv = tarCycle.unlockedParentStudentIds?.[studentObj.id];
-  const hasPostSubmitUnlock = Boolean(
-    studentOv?.unlockedAt &&
-      (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
-      (!prevRec?.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(prevRec.parentEvaluatedAt).getTime())
-  );
-  const hasPeriodic = (tarCycle.questions || []).filter(isTarbiyahParentQuestion).some((q) => getQuestionCadence(q) !== "term");
-  const allowPreDeadlineEdit = Boolean(tarCycle.allowParentEditBeforeDeadline) && !lockEval.isLocked;
-  if (prevRec?.parentVerified && !hasPostSubmitUnlock && !hasPeriodic && !allowPreDeadlineEdit) {
-    return {
-      success: false,
-      error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
-    };
+  const parentQs = (tarCycle.questions || []).filter(isTarbiyahParentQuestion);
+  if (cadenceFilter) {
+    const catEval = evaluateParentCategorySubmitLock(
+      tarCycle,
+      parentQs,
+      prevRec,
+      studentObj.id,
+      cadenceFilter,
+      Date.now(),
+      lockEval.isLocked
+    );
+    if (catEval.fixedOpen.length === 0) {
+      return { success: false, error: "ഈ വിഭാഗത്തിൽ നിലവിൽ തുറന്ന ചോദ്യങ്ങളില്ല." };
+    }
+    if (catEval.isCategoryLocked) {
+      return {
+        success: false,
+        error: "സമർപ്പിച്ച തർബിയ്യത്ത് വിഭാഗം ഇതിനകം ലോക്ക് ചെയ്തിരിക്കുന്നു. തിരുത്തലുകൾക്ക് അൺലോക്ക് ആവശ്യമാണ്.",
+      };
+    }
+  } else {
+    const presentCads = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) =>
+      parentQs.some((q) => getQuestionCadenceBucket(q) === b)
+    );
+    if (presentCads.length > 0) {
+      const anyUnlockedOpen = presentCads.some((cad) => {
+        const ev = evaluateParentCategorySubmitLock(
+          tarCycle,
+          parentQs,
+          prevRec,
+          studentObj.id,
+          cad,
+          Date.now(),
+          lockEval.isLocked
+        );
+        return ev.fixedOpen.length > 0 && !ev.isCategoryLocked;
+      });
+      if (!anyUnlockedOpen) {
+        return {
+          success: false,
+          error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+        };
+      }
+    } else if (prevRec?.parentVerified && !(tarCycle.allowParentEditBeforeDeadline && !lockEval.isLocked)) {
+      return {
+        success: false,
+        error: "സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.",
+      };
+    }
   }
 
   const nextRec = mergeSidePeriodSubmission({
@@ -2464,6 +2516,7 @@ export function saveDemoParentTarbiyahSubmission(
     side: "parent",
     periodBaseScores: parentScores,
     periodBonusChecked: bonusCheckedMap,
+    cadenceFilter,
     studentMeta: {
       studentId: studentObj.id,
       studentName: studentObj.name,
@@ -2474,6 +2527,9 @@ export function saveDemoParentTarbiyahSubmission(
     },
     evaluatorName: parentName.trim() || studentObj.fatherName || "രക്ഷിതാവ്",
     nowIso: new Date().toISOString(),
+    cycle: tarCycle,
+    skippedDates: tarCycle.cadenceSchedules?.daily?.skippedDates,
+    skippedWeeks: tarCycle.cadenceSchedules?.weekly?.skippedWeeks,
   });
 
   tarCycle.records = tarCycle.records || {};
@@ -2506,14 +2562,18 @@ export function buildDemoUsthadPortalMeta(): {
       academicYear: DEMO_MADRASA_PROFILE.academicYear,
       usthadList: usthads
         .filter((u) => u?.isActive !== false)
-        .map((u) => ({
-          id: u.id,
-          name: u.name,
-          classLevel: normalizeHubClass(u.classLevel),
-          assignedClasses: getUsthadAssignedClasses(u),
-          division: u.division || "All",
-          role: u.role || "class_usthad",
-        })),
+        .map((u) => {
+          const cohorts = getUsthadAssignedCohorts(u);
+          return {
+            id: u.id,
+            name: u.name,
+            classLevel: cohorts[0]?.classLevel || normalizeHubClass(u.classLevel),
+            assignedClasses: getUsthadAssignedClasses(u),
+            division: cohorts[0]?.division || u.division || "All",
+            assignedCohorts: cohorts,
+            role: u.role || "class_usthad",
+          };
+        }),
     },
   };
 }
@@ -2522,18 +2582,8 @@ export function buildDemoUsthadPortalState(usthad: CentralUsthad): UsthadPortalS
   const allStudents = readLiveDemoStudents();
   const assignedClasses = getUsthadAssignedClasses(usthad);
   const targetCls = normalizeHubClass(usthad.classLevel);
-  const targetDiv =
-    usthad.division && usthad.division !== "All"
-      ? normalizeHubDivision(usthad.division)
-      : "All";
 
-  const scopedStudents = allStudents.filter((s) => {
-    if (s.isActive === false) return false;
-    const c = normalizeHubClass(s.classLevel);
-    if (!assignedClasses.includes(c)) return false;
-    if (targetDiv !== "All" && normalizeHubDivision(s.division) !== targetDiv) return false;
-    return true;
-  });
+  const scopedStudents = allStudents.filter((s) => doesStudentBelongToUsthad(s, usthad));
 
   const demoResults = readLiveDemoResults();
   const demoTarbiyah = readLiveDemoTarbiyah();
@@ -2543,17 +2593,13 @@ export function buildDemoUsthadPortalState(usthad: CentralUsthad): UsthadPortalS
   const seatFlags = readLiveDemoSeatingPublishAndMode();
 
   const demoFeeRules: FeeRule[] = readLiveDemoFeeRules().filter((r) =>
-    isFeeRuleVisibleForUsthad(r, usthad.id, targetCls)
+    assignedClasses.some((cls) => isFeeRuleVisibleForUsthad(r, usthad.id, cls))
   );
-  const demoFeePayments: FeePaymentRecord[] = readLiveDemoFeePayments().filter(
-    (p) =>
-      normalizeHubClass(p.classLevel) === targetCls &&
-      (targetDiv === "All" || normalizeHubDivision(p.division) === targetDiv)
+  const demoFeePayments: FeePaymentRecord[] = readLiveDemoFeePayments().filter((p) =>
+    isCohortInUsthadScope(usthad, p.classLevel, p.division || "A")
   );
-  const demoFeeRefunds: FeeRefundRecord[] = readLiveDemoFeeRefunds().filter(
-    (rf) =>
-      normalizeHubClass(rf.classLevel) === targetCls &&
-      (targetDiv === "All" || normalizeHubDivision(rf.division) === targetDiv)
+  const demoFeeRefunds: FeeRefundRecord[] = readLiveDemoFeeRefunds().filter((rf) =>
+    isCohortInUsthadScope(usthad, rf.classLevel, rf.division || "A")
   );
 
   const activeDemoTerm: ExamTermType = (() => {
@@ -2564,9 +2610,10 @@ export function buildDemoUsthadPortalState(usthad: CentralUsthad): UsthadPortalS
     return demoResults.term || "quarterly";
   })();
 
-  const demoByTerm = { ...(demoResults.resultsByTerm || {}) };
-  if (!demoByTerm[demoResults.term || "quarterly"]) {
-    demoByTerm[demoResults.term || "quarterly"] = {
+  const demoByTerm: Record<string, any> = {};
+  const rawByTerm = { ...(demoResults.resultsByTerm || {}) };
+  if (!rawByTerm[demoResults.term || "quarterly"]) {
+    rawByTerm[demoResults.term || "quarterly"] = {
       examTitle: demoResults.examTitle,
       classes: demoResults.classes || {},
       classSubmissions: demoResults.classSubmissions || {},
@@ -2575,6 +2622,55 @@ export function buildDemoUsthadPortalState(usthad: CentralUsthad): UsthadPortalS
       updatedAt: demoResults.updatedAt,
     };
   }
+  Object.entries(rawByTerm).forEach(([tKey, snap]: [string, any]) => {
+    if (!snap || typeof snap !== "object") return;
+    const filteredClasses: Record<string, StudentResultEntry[]> = {};
+    assignedClasses.forEach((cls) => {
+      const list: StudentResultEntry[] = Array.isArray(snap.classes?.[cls]) ? snap.classes[cls] : [];
+      filteredClasses[cls] = list.filter((e) =>
+        isCohortInUsthadScope(usthad, cls, e.division || "A")
+      );
+    });
+    const filteredSubs: Record<string, ClassSubmissionLock> = {};
+    assignedClasses.forEach((cls) => {
+      if (snap.classSubmissions?.[cls]) filteredSubs[cls] = snap.classSubmissions[cls];
+    });
+    demoByTerm[tKey] = {
+      ...snap,
+      classes: filteredClasses,
+      classSubmissions: filteredSubs,
+    };
+  });
+
+  const scopedDemoTarbiyah = {
+    ...demoTarbiyah,
+    records: Object.fromEntries(
+      assignedClasses.map((cls) => {
+        const clsRecs = demoTarbiyah.records?.[cls] || {};
+        const filteredRecs = Object.fromEntries(
+          Object.entries(clsRecs).filter(([, rec]: [string, any]) =>
+            isCohortInUsthadScope(usthad, cls, rec?.division || "A")
+          )
+        );
+        return [cls, filteredRecs];
+      })
+    ),
+  };
+
+  const scopedDemoCycles = demoTarbiyahCycles.map((cyc) => ({
+    ...cyc,
+    records: Object.fromEntries(
+      assignedClasses.map((cls) => {
+        const clsRecs = cyc.records?.[cls] || {};
+        const filteredRecs = Object.fromEntries(
+          Object.entries(clsRecs).filter(([, rec]: [string, any]) =>
+            isCohortInUsthadScope(usthad, cls, rec?.division || "A")
+          )
+        );
+        return [cls, filteredRecs];
+      })
+    ),
+  }));
 
   return {
     updatedAt: new Date().toISOString(),
@@ -2598,11 +2694,11 @@ export function buildDemoUsthadPortalState(usthad: CentralUsthad): UsthadPortalS
     examTerm: activeDemoTerm,
     examSettings: demoResults.settings,
     students: scopedStudents,
-    resultsClasses: demoByTerm[activeDemoTerm]?.classes || demoResults.classes || {},
-    classSubmissions: demoByTerm[activeDemoTerm]?.classSubmissions || demoResults.classSubmissions || {},
+    resultsClasses: demoByTerm[activeDemoTerm]?.classes || {},
+    classSubmissions: demoByTerm[activeDemoTerm]?.classSubmissions || {},
     resultsByTerm: demoByTerm,
-    tarbiyahCycle: demoTarbiyah,
-    tarbiyahCyclesList: demoTarbiyahCycles,
+    tarbiyahCycle: scopedDemoTarbiyah,
+    tarbiyahCyclesList: scopedDemoCycles,
     seatingSummary: demoSeating,
     dailySeatingSummary: demoDailySeating,
     feeRules: demoFeeRules,
@@ -2730,18 +2826,48 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
       const hasSubmitted = Boolean(rawRec?.parentVerified);
       if (!isPublished && !isInvited && !hasSubmitted && visEval.status !== "upcoming") return null;
 
-      const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
-      const hasPostSubmitUnlock = Boolean(
-        studentOv?.unlockedAt &&
-          (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
-          (!rawRec?.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
-      );
-
       const cycleQs = tc.questions || [];
-      const hasPeriodicQuestions = cycleQs
-        .filter(isTarbiyahParentQuestion)
-        .some((q) => getQuestionCadence(q) !== "term");
-      const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
+      const parentCycleQs = cycleQs.filter(isTarbiyahParentQuestion);
+      const hasPeriodicQuestions = parentCycleQs.some((q) => isPeriodicBucket(getQuestionCadenceBucket(q)));
+      const cadencesPresent = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) =>
+        parentCycleQs.some((q) => getQuestionCadenceBucket(q) === b)
+      );
+      const categoryLocks: Record<string, any> = {};
+      cadencesPresent.forEach((cad) => {
+        const ev = evaluateParentCategorySubmitLock(
+          tc,
+          parentCycleQs,
+          rawRec,
+          studentObj.id,
+          cad,
+          Date.now(),
+          lockEval.isLocked
+        );
+        categoryLocks[cad] = {
+          isSubmittedForPeriod: ev.isSubmittedForPeriod,
+          isCategoryLocked: ev.isCategoryLocked,
+          hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+          lastSubmittedAt: ev.lastSubmittedAt,
+        };
+      });
+      const anyCategoryUnlock = cadencesPresent.some((cad) => categoryLocks[cad].hasPostSubmitUnlock);
+      const allCategoriesLocked =
+        cadencesPresent.length > 0
+          ? cadencesPresent.every((cad) => categoryLocks[cad].isCategoryLocked)
+          : Boolean(
+              rawRec?.parentVerified &&
+                !(Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked)
+            );
+
+      const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
+      const hasPostSubmitUnlock =
+        anyCategoryUnlock ||
+        Boolean(
+          studentOv?.unlockedAt &&
+            (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
+            (!rawRec?.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
+        );
+
       const safeRec = scrubRecordForParentView(tc, rawRec);
 
       return {
@@ -2766,9 +2892,8 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
         publishHistory: tc.publishHistory,
         hasPeriodicQuestions,
         hasPostSubmitUnlock,
-        isPostSubmitLocked: Boolean(
-          rawRec?.parentVerified && !hasPostSubmitUnlock && !hasPeriodicQuestions && !allowPreDeadlineEdit
-        ),
+        categoryLocks,
+        isPostSubmitLocked: allCategoriesLocked,
         parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
         rawParentDeadline: tc.parentDeadline,
         allowUsthadParentUnlock: tc.allowUsthadParentUnlock,
@@ -2783,7 +2908,7 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
     .filter(Boolean) as any[];
 
   const primaryTarbiyah =
-    visibleTarbiyahCycles.find((c) => c.isParentWindowOpen && !c.record?.parentVerified) ||
+    visibleTarbiyahCycles.find((c) => c.isParentWindowOpen && !c.isPostSubmitLocked) ||
     visibleTarbiyahCycles[visibleTarbiyahCycles.length - 1] ||
     null;
 

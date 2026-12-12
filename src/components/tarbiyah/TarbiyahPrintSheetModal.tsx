@@ -1,11 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { Check, Printer, X } from "lucide-react";
+import { Check, Download, Loader2, Printer, Share2, X } from "lucide-react";
 import { TarbiyahCycle } from "../../types";
 import {
   MasterTermSummaryRow,
   RankedTarbiyahStudent,
 } from "../../utils/tarbiyahEngine";
 import { computeStudentPublishBreakdown } from "../../utils/tarbiyahCadence";
+import {
+  downloadElementAsPng,
+  shareElementPngToWhatsApp,
+} from "../../utils/pngExportShare";
 
 interface TarbiyahPrintSheetModalProps {
   isOpen: boolean;
@@ -40,6 +44,8 @@ export default function TarbiyahPrintSheetModal({
     (cycle.publishHistory?.length || 0) > 0
   );
   const [compactRows, setCompactRows] = useState(false);
+  const [pngBusy, setPngBusy] = useState<"download" | "whatsapp" | null>(null);
+  const [pngNotice, setPngNotice] = useState<string | null>(null);
 
   const hasCheckpoints = (cycle.publishHistory?.length || 0) > 0;
 
@@ -78,6 +84,67 @@ export default function TarbiyahPrintSheetModal({
 
   const cellPadCls = compactRows ? "px-2 py-1" : "px-2.5 py-1.5";
 
+  const showPngFeedback = (msg: string) => {
+    setPngNotice(msg);
+    window.setTimeout(() => {
+      setPngNotice((cur) => (cur === msg ? null : cur));
+    }, 3500);
+  };
+
+  const buildRankFileSlug = () => {
+    const cleanMadrasa = (madrasaName || "Madrasa").trim().replace(/\s+/g, "_");
+    const clsSlug =
+      mode === "cycle_ranks"
+        ? classFilter === "ALL"
+          ? "All_Classes"
+          : classFilter.replace(/\s+/g, "_")
+        : "Master_Summary";
+    return `${cleanMadrasa}_Tarbiyah_${clsSlug}_Rank_List.png`;
+  };
+
+  const handleDownloadRankPng = async () => {
+    const el = document.getElementById("real-print-content");
+    if (!el || pngBusy) return;
+    setPngBusy("download");
+    try {
+      await downloadElementAsPng(el, buildRankFileSlug());
+      showPngFeedback("റാങ്ക് പട്ടിക ചിത്രമായി (PNG) ഡൗൺലോഡ് ചെയ്തു!");
+    } catch {
+      showPngFeedback("ചിത്രം തയ്യാറാക്കുന്നതിൽ തടസ്സമുണ്ടായി.");
+    } finally {
+      setPngBusy(null);
+    }
+  };
+
+  const handleShareRankWhatsApp = async () => {
+    const el = document.getElementById("real-print-content");
+    if (!el || pngBusy) return;
+    setPngBusy("whatsapp");
+    try {
+      const scopeLabel =
+        mode === "cycle_ranks"
+          ? classFilter === "ALL"
+            ? "എല്ലാ ക്ലാസുകളും"
+            : classFilter
+          : "വാർഷിക മാസ്റ്റർ സമ്മറി";
+      const summaryText = `*${madrasaName}* — തർബിയ്യത്ത് റാങ്ക് പട്ടിക (${scopeLabel})`;
+      const shareMode = await shareElementPngToWhatsApp(el, {
+        fileName: buildRankFileSlug(),
+        title: `${madrasaName} - തർബിയ്യത്ത് റാങ്ക് പട്ടിക`,
+        text: summaryText,
+      });
+      showPngFeedback(
+        shareMode === "web_share"
+          ? "വാട്സ്ആപ്പ് ഷെയർ തുറന്നു!"
+          : "PNG ചിത്രം സേവ് ചെയ്തു — വാട്സ്ആപ്പിൽ അയക്കാം."
+      );
+    } catch {
+      showPngFeedback("വാട്സ്ആപ്പ് ഷെയർ തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല.");
+    } finally {
+      setPngBusy(null);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -94,14 +161,40 @@ export default function TarbiyahPrintSheetModal({
                 : "മാസ്റ്റർ സമ്മറി പ്രിന്റ് പ്രിവ്യൂ"}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              A4 പേപ്പറിൽ വ്യക്തമായ പ്രിന്റ് അല്ലെങ്കിൽ PDF സേവ് ചെയ്യാം.
+              A4 പ്രിന്റ് / PDF എടുക്കാനോ PNG ചിത്രമായി വാട്സ്ആപ്പിൽ അയക്കാനോ കഴിയും.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={pngBusy !== null}
+              onClick={handleDownloadRankPng}
+              className="min-h-[42px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+            >
+              {pngBusy === "download" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>ചിത്രമായി (PNG)</span>
+            </button>
+            <button
+              type="button"
+              disabled={pngBusy !== null}
+              onClick={handleShareRankWhatsApp}
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+            >
+              {pngBusy === "whatsapp" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Share2 className="w-4 h-4" />
+              )}
+              <span>വാട്സ്ആപ്പ് (PNG)</span>
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
-              className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+              className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
               <span>പ്രിന്റ് / PDF</span>
@@ -116,6 +209,11 @@ export default function TarbiyahPrintSheetModal({
             </button>
           </div>
         </div>
+        {pngNotice && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+            {pngNotice}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
           <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -199,10 +297,10 @@ export default function TarbiyahPrintSheetModal({
       >
         {/* Madrasa Official Header */}
         <div className="text-center border-b-2 border-slate-800 pb-4 space-y-1">
-          <p className="text-[10px] font-black text-emerald-800 tracking-widest uppercase">
+          <p className="text-[10px] font-black text-emerald-800 tracking-wider">
             {mode === "cycle_ranks"
-              ? "TARBIYAH EVALUATION & RANK REGISTER"
-              : "TARBIYAH ANNUAL MASTER SUMMARY"}
+              ? "തർബിയ്യത്ത് മൂല്യനിർണ്ണയ റാങ്ക് പട്ടിക"
+              : "തർബിയ്യത്ത് വാർഷിക മാസ്റ്റർ സമ്മറി"}
           </p>
           <h2 className="text-xl sm:text-2xl font-black text-slate-950 font-display">
             {madrasaName}
@@ -273,7 +371,7 @@ export default function TarbiyahPrintSheetModal({
                 </tr>
               </thead>
               <tbody className="tabular-nums">
-                {standings.map((row) => {
+                {standings.map((row, idx) => {
                   const pubBk =
                     hasCheckpoints && showCheckpointDelta
                       ? computeStudentPublishBreakdown(
@@ -285,7 +383,11 @@ export default function TarbiyahPrintSheetModal({
                         )
                       : null;
                   return (
-                    <tr key={row.studentId} className="border-b border-slate-300">
+                    <tr
+                      key={row.studentId}
+                      style={{ "--stagger-i": idx } as React.CSSProperties}
+                      className="border-b border-slate-300 print:animate-none animate-stagger-item hover:bg-slate-50/70 transition-colors"
+                    >
                       <td
                         className={`${cellPadCls} border border-slate-300 text-center font-mono font-black text-emerald-800`}
                       >
@@ -385,8 +487,12 @@ export default function TarbiyahPrintSheetModal({
               </tr>
             </thead>
             <tbody className="tabular-nums">
-              {masterRows.map((row) => (
-                <tr key={row.studentId} className="border-b border-slate-300">
+              {masterRows.map((row, idx) => (
+                <tr
+                  key={row.studentId}
+                  style={{ "--stagger-i": idx } as React.CSSProperties}
+                  className="border-b border-slate-300 print:animate-none animate-stagger-item hover:bg-slate-50/70 transition-colors"
+                >
                   <td
                     className={`${cellPadCls} border border-slate-300 text-center font-mono font-black text-emerald-800`}
                   >

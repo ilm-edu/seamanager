@@ -11,6 +11,12 @@ import { CheckCircle2, AlertTriangle, Trash2, Info } from "lucide-react";
 import { db } from "../firebase";
 import { Student as HubStudent } from "../types";
 import {
+  computeFastDigest,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "../utils/firestoreQuotaGuard";
+import {
   GenderViewFilter,
   FestTeam,
   FestCategory,
@@ -473,26 +479,47 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
       }
       return false;
     }
+    if (isFirestoreWritesPaused()) {
+      if (!silent) {
+        showFestToast(
+          "ക്ലൗഡ് ഫ്രീ ദൈനംദിന പരിധി കഴിഞ്ഞതിനാൽ ക്ലൗഡ് സിങ്ക് താൽക്കാലികമായി നിർത്തിയിരിക്കുന്നു; വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമാണ്.",
+          "amber"
+        );
+      }
+      return false;
+    }
+    const coreState = {
+      eventInfo,
+      teams,
+      categories,
+      students,
+      programs,
+      judges,
+      stages,
+      pointSettings,
+      limits,
+      classAwards,
+      financeRecords,
+      exportLogs,
+    };
+    const digest = computeFastDigest(JSON.stringify(coreState));
+    const fpKey = `meelad_fest_fp_${uid}`;
+    try {
+      if (silent && localStorage.getItem(fpKey) === digest) {
+        return true;
+      }
+    } catch {}
+
     setIsFestCloudSyncing(true);
     try {
       const payload: MeeladFestCloudData = {
-        eventInfo,
-        teams,
-        categories,
-        students,
-        programs,
-        judges,
-        stages,
-        pointSettings,
-        limits,
-        classAwards,
-        financeRecords,
-        exportLogs,
+        ...coreState,
         updatedAt: new Date().toISOString(),
       };
       await setDoc(doc(db, "institutions", uid, "data", "meeladFest"), payload, {
         merge: true,
       });
+      try { localStorage.setItem(fpKey, digest); } catch {}
       const timeStr = new Date().toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
@@ -503,6 +530,9 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
       }
       return true;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripFirestoreQuotaCircuitBreaker(err);
+      }
       console.warn("Meelad Fest cloud save error:", err);
       if (!silent) {
         showFestToast("ക്ലൗഡ് സേവിൽ പിഴവ് സംഭവിച്ചു.", "rose");

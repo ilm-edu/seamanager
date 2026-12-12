@@ -21,6 +21,14 @@ import {
 import app, { db, auth } from "./firebase";
 
 import { getSuperAdminList } from "./systemConfig";
+import {
+  getFirebaseAuthHeaders,
+  getStoredDeviceSessionToken,
+  getStoredLocalDeviceId,
+  saveStoredLocalDeviceId,
+  clearStoredDeviceSessionCredentials,
+  dispatchDeviceRevokedSignal,
+} from "./utils/adminAuthHeaders";
 
 export const SUPERADMIN_EMAILS = [
   "edavachalniyas@gmail.com"
@@ -60,6 +68,91 @@ export interface AppUserSession {
   photoURL?: string | null;
   isAnonymous?: boolean;
   emailVerified?: boolean;
+  authType?: "firebase" | "device";
+  deviceId?: string;
+  deviceName?: string;
+}
+
+export interface LinkedDeviceInfo {
+  deviceId: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  ownerDisplayName?: string;
+  authMethod: "google_primary" | "qr_link";
+  deviceName: string;
+  deviceType: "mobile" | "tablet" | "desktop";
+  browser: string;
+  os: string;
+  ipSummary: string;
+  createdAt: string;
+  lastActiveAt: string;
+  revoked?: boolean;
+  isCurrent?: boolean;
+}
+
+export interface QrPreviewResponse {
+  success: boolean;
+  code?: string;
+  shortCode?: string;
+  expiresAt?: number;
+  createdAt?: number;
+  requesterDevice?: {
+    deviceName: string;
+    deviceType: "mobile" | "tablet" | "desktop";
+    browser: string;
+    os: string;
+    ipSummary: string;
+  };
+  error?: string;
+  codeName?: string;
+}
+
+export function detectClientDeviceInfo(): {
+  deviceName: string;
+  deviceType: "mobile" | "tablet" | "desktop";
+  browser: string;
+  os: string;
+} {
+  if (typeof navigator === "undefined") {
+    return { deviceName: "Web Browser", deviceType: "desktop", browser: "Browser", os: "Unknown" };
+  }
+  const ua = navigator.userAgent || "";
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = "Opera";
+  else if (/SamsungBrowser/i.test(ua)) browser = "Samsung Internet";
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+
+  let os = "Desktop OS";
+  let deviceType: "mobile" | "tablet" | "desktop" = "desktop";
+  if (/iPad|Tablet/i.test(ua)) {
+    os = "iPadOS";
+    deviceType = "tablet";
+  } else if (/iPhone/i.test(ua)) {
+    os = "iPhone";
+    deviceType = "mobile";
+  } else if (/Android/i.test(ua)) {
+    os = /Mobile/i.test(ua) ? "Android Phone" : "Android Tablet";
+    deviceType = /Mobile/i.test(ua) ? "mobile" : "tablet";
+  } else if (/Macintosh|Mac OS X/i.test(ua)) {
+    os = "macOS";
+    deviceType = "desktop";
+  } else if (/Windows/i.test(ua)) {
+    os = "Windows";
+    deviceType = "desktop";
+  } else if (/Linux/i.test(ua)) {
+    os = "Linux";
+    deviceType = "desktop";
+  }
+
+  return {
+    deviceName: `${browser} on ${os}`,
+    deviceType,
+    browser,
+    os,
+  };
 }
 
 const LOCAL_SESSION_KEY = "melad_saas_user_session";
@@ -499,34 +592,21 @@ export async function signupInstitution(
   return { session: userSession, profile };
 }
 
-export async function quickDemoLogin(demoRole: "institution" | "superadmin"): Promise<{ session: AppUserSession; profile: SaaSInstitutionProfile }> {
-  const demoEmail = demoRole === "superadmin" ? "superadmin@meladportal.com" : "principal.anwar@madrasa.org";
-  const sessionUid = demoRole === "superadmin" ? "superadmin_state_board" : "demo_inst_anwar_madaris";
-
-  const userSession: AppUserSession = {
-    uid: sessionUid,
-    email: demoEmail,
-    displayName: demoRole === "superadmin" ? "State Central Board Admin" : "أنوار المدارس (Anwar-ul-Madaris)"
-  };
-
-  const profile: SaaSInstitutionProfile = {
-    id: sessionUid,
-    name: demoRole === "superadmin" ? "State Central Board Admin" : "أنوار المدارس (Anwar-ul-Madaris)",
-    regNo: demoRole === "superadmin" ? "STATE-BOARD-2026" : "Reg No: 4892 / SKIMVB",
-    place: "Malappuram, Kerala",
-    phone: "+91 98470 12345",
-    email: demoEmail,
-    ownerUid: sessionUid,
-    role: demoRole
-  };
-
-  localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(userSession));
-  localStorage.setItem(LOCAL_INSTITUTION_KEY, JSON.stringify(profile));
-
-  return { session: userSession, profile };
-}
 
 export async function logoutUser(): Promise<void> {
+  try {
+    const devToken = getStoredDeviceSessionToken();
+    const devId = getStoredLocalDeviceId();
+    if (devToken && devId) {
+      const headers = await getFirebaseAuthHeaders(false);
+      await fetch(`/api/auth/devices/${encodeURIComponent(devId)}`, {
+        method: "DELETE",
+        headers,
+      }).catch(() => {});
+    }
+    clearStoredDeviceSessionCredentials();
+  } catch {}
+
   try {
     await firebaseSignOut(auth);
   } catch (e) {
@@ -565,24 +645,6 @@ export async function logoutUser(): Promise<void> {
   try { sessionStorage.clear(); } catch (e) {}
 }
 
-export async function requestLicenseActivation(
-  userId: string,
-  data: {
-    madrasaName: string;
-    regNo: string;
-    place: string;
-    phone: string;
-    totalStudents: number;
-    totalHalls: number;
-  }
-): Promise<void> {
-  const reqDocRef = doc(db, "licenseRequests", userId);
-  await setDoc(reqDocRef, {
-    ...data,
-    status: "pending",
-    requestedAt: serverTimestamp(),
-  }, { merge: true });
-}
 
 export function getSavedLocalSession(): { session: AppUserSession | null; profile: SaaSInstitutionProfile | null } {
   try {
@@ -651,9 +713,10 @@ export async function saveCloudBackupByPhone(
   payload: any
 ): Promise<{ success: boolean; message: string; updatedAt?: string }> {
   try {
+    const headers = await getFirebaseAuthHeaders(true);
     const res = await fetch("/api/cloud-backup", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ phone, madrasaName, regNo, place, payload })
     });
     return await res.json();
@@ -669,7 +732,8 @@ export async function restoreCloudBackupByPhone(
   phone: string
 ): Promise<{ success: boolean; backup?: any; error?: string }> {
   try {
-    const res = await fetch(`/api/cloud-backup/${encodeURIComponent(phone)}`);
+    const headers = await getFirebaseAuthHeaders(false);
+    const res = await fetch(`/api/cloud-backup/${encodeURIComponent(phone)}`, { headers });
     const data = await res.json();
     if (res.ok && data.success) {
       return { success: true, backup: data.backup };
@@ -677,5 +741,274 @@ export async function restoreCloudBackupByPhone(
     return { success: false, error: data.error || "No backup found" };
   } catch (e: any) {
     return { success: false, error: e.message || "Network error" };
+  }
+}
+
+/**
+ * Registers or refreshes the current signed-in browser in Linked Devices registry
+ */
+export async function registerCurrentDeviceSession(
+  session?: AppUserSession | null,
+  profile?: SaaSInstitutionProfile | null
+): Promise<{ success: boolean; deviceId?: string; device?: LinkedDeviceInfo; revoked?: boolean }> {
+  try {
+    const headers = await getFirebaseAuthHeaders(true);
+    if (!headers["Authorization"] && !headers["x-device-session"]) {
+      return { success: false };
+    }
+    const existingDeviceId = session?.deviceId || getStoredLocalDeviceId();
+    const res = await fetch("/api/auth/devices/register-current", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        deviceId: existingDeviceId || undefined,
+        deviceInfo: detectClientDeviceInfo(),
+        displayName: session?.displayName || profile?.name || "",
+        profileHint: profile
+          ? {
+              name: profile.name,
+              regNo: profile.regNo,
+              place: profile.place,
+              phone: profile.phone,
+            }
+          : undefined,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, revoked: true };
+    }
+    if (res.ok && data?.success && data.deviceId) {
+      saveStoredLocalDeviceId(data.deviceId);
+      return { success: true, deviceId: data.deviceId, device: data.device };
+    }
+    return { success: false };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function fetchLinkedDevicesList(): Promise<{
+  success: boolean;
+  devices: LinkedDeviceInfo[];
+  revoked?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = await getFirebaseAuthHeaders(false);
+    if (!headers["Authorization"] && !headers["x-device-session"]) {
+      return { success: false, devices: [], error: "Not authenticated" };
+    }
+    const res = await fetch("/api/auth/devices", { headers });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, devices: [], revoked: true, error: "DEVICE_REVOKED" };
+    }
+    if (res.ok && data?.success) {
+      return { success: true, devices: Array.isArray(data.devices) ? data.devices : [] };
+    }
+    return { success: false, devices: [], error: data?.error || "Failed to load devices" };
+  } catch (e: any) {
+    return { success: false, devices: [], error: e.message || "Network error" };
+  }
+}
+
+export async function revokeLinkedDeviceById(deviceId: string): Promise<{
+  success: boolean;
+  devices?: LinkedDeviceInfo[];
+  error?: string;
+}> {
+  try {
+    const headers = await getFirebaseAuthHeaders(false);
+    const res = await fetch(`/api/auth/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+      headers,
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return { success: true, devices: Array.isArray(data.devices) ? data.devices : [] };
+    }
+    return { success: false, error: data?.error || "Failed to revoke device" };
+  } catch (e: any) {
+    return { success: false, error: e.message || "Network error" };
+  }
+}
+
+export async function revokeAllOtherDevices(): Promise<{
+  success: boolean;
+  revokedCount?: number;
+  devices?: LinkedDeviceInfo[];
+  error?: string;
+}> {
+  try {
+    const headers = await getFirebaseAuthHeaders(true);
+    const res = await fetch("/api/auth/devices/revoke-others", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ currentDeviceId: getStoredLocalDeviceId() || undefined }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return {
+        success: true,
+        revokedCount: Number(data.revokedCount || 0),
+        devices: Array.isArray(data.devices) ? data.devices : [],
+      };
+    }
+    return { success: false, error: data?.error || "Failed to revoke devices" };
+  } catch (e: any) {
+    return { success: false, error: e.message || "Network error" };
+  }
+}
+
+export async function checkDeviceSessionHeartbeat(): Promise<{
+  valid: boolean;
+  revoked?: boolean;
+}> {
+  try {
+    // Heartbeat is essential when running on a QR-linked session token
+    const devToken = getStoredDeviceSessionToken();
+    if (!devToken) return { valid: true };
+    const headers = await getFirebaseAuthHeaders(false);
+    const res = await fetch("/api/auth/devices/heartbeat", { headers });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { valid: false, revoked: true };
+    }
+    return { valid: Boolean(res.ok && data?.valid) };
+  } catch {
+    return { valid: true };
+  }
+}
+
+export async function previewQrLoginChallenge(codeOrUrl: string): Promise<QrPreviewResponse> {
+  try {
+    const headers = await getFirebaseAuthHeaders(true);
+    const res = await fetch("/api/auth/qr-preview", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ codeOrUrl }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, codeName: "DEVICE_REVOKED", error: data?.error };
+    }
+    if (res.ok && data?.success) {
+      return data;
+    }
+    return { success: false, error: data?.error || "Could not verify QR code" };
+  } catch (e: any) {
+    return { success: false, error: e.message || "Network error" };
+  }
+}
+
+export async function authorizeQrLoginChallenge(params: {
+  code: string;
+  action: "approve" | "reject";
+  profile?: SaaSInstitutionProfile | null;
+  displayName?: string | null;
+  workspaceSnapshot?: any;
+}): Promise<{ success: boolean; status?: string; device?: LinkedDeviceInfo; error?: string }> {
+  try {
+    const headers = await getFirebaseAuthHeaders(true);
+    const res = await fetch("/api/auth/qr-authorize", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        code: params.code,
+        action: params.action,
+        profileHint: params.profile
+          ? {
+              name: params.profile.name,
+              regNo: params.profile.regNo,
+              place: params.profile.place,
+              phone: params.profile.phone,
+              displayName: params.displayName || params.profile.name,
+            }
+          : undefined,
+        workspaceSnapshot: params.workspaceSnapshot,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, error: "DEVICE_REVOKED" };
+    }
+    if (res.ok && data?.success) {
+      return data;
+    }
+    return { success: false, error: data?.error || "Authorization failed" };
+  } catch (e: any) {
+    return { success: false, error: e.message || "Network error" };
+  }
+}
+
+export async function fetchSyncedWorkspaceSnapshot(): Promise<{
+  success: boolean;
+  workspace?: any;
+  revision?: number;
+  updatedAt?: string | null;
+  revoked?: boolean;
+}> {
+  try {
+    const headers = await getFirebaseAuthHeaders(false);
+    if (!headers["Authorization"] && !headers["x-device-session"]) {
+      return { success: false };
+    }
+    const res = await fetch("/api/device-sync/workspace", { headers });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, revoked: true };
+    }
+    if (res.ok && data?.success) {
+      return {
+        success: true,
+        workspace: data.workspace || null,
+        revision: Number(data.revision || 0),
+        updatedAt: data.updatedAt || null,
+      };
+    }
+    return { success: false };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function pushSyncedWorkspaceSnapshot(payload: Record<string, any>): Promise<{
+  success: boolean;
+  revision?: number;
+  updatedAt?: string;
+  revoked?: boolean;
+}> {
+  try {
+    const headers = await getFirebaseAuthHeaders(true);
+    if (!headers["Authorization"] && !headers["x-device-session"]) {
+      return { success: false };
+    }
+    const res = await fetch("/api/device-sync/workspace", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
+      dispatchDeviceRevokedSignal();
+      return { success: false, revoked: true };
+    }
+    if (res.ok && data?.success) {
+      return {
+        success: true,
+        revision: Number(data.revision || 0),
+        updatedAt: data.updatedAt,
+      };
+    }
+    return { success: false };
+  } catch {
+    return { success: false };
   }
 }

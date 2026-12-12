@@ -2,6 +2,11 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { HifzSurahItem, HifzSyllabusData } from "../types";
 import { getSuperAdminAuthHeaders } from "./adminAuthHeaders";
+import {
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./firestoreQuotaGuard";
 
 const HIFZ_LOCAL_STORAGE_KEY = "madrasa_hifz_syllabus_v1";
 
@@ -226,15 +231,21 @@ export async function saveHifzSyllabus(
   let serverSaved = false;
 
   const fsPath = "system_settings/hifz_syllabus";
-  try {
-    await setDoc(doc(db, "system_settings", "hifz_syllabus"), cleanPayload, { merge: true });
-    firestoreSaved = true;
-  } catch (err: any) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes("permission")) {
-      throw logAndBuildFirestoreError(err, OperationType.WRITE, fsPath);
+  if (!isFirestoreWritesPaused()) {
+    try {
+      await setDoc(doc(db, "system_settings", "hifz_syllabus"), cleanPayload, { merge: true });
+      firestoreSaved = true;
+    } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        tripFirestoreQuotaCircuitBreaker(err);
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes("permission")) {
+          throw logAndBuildFirestoreError(err, OperationType.WRITE, fsPath);
+        }
+        console.warn("Could not write Hifz syllabus to Firestore:", err);
+      }
     }
-    console.warn("Could not write Hifz syllabus to Firestore:", err);
   }
 
   try {

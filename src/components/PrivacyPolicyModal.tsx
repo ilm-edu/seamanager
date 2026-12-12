@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Shield, FileText, Lock, Mail, Phone, ExternalLink, X, CheckCircle2 } from "lucide-react";
+import { getLocalSystemConfig } from "../systemConfig";
 
 interface PrivacyPolicyModalProps {
   isOpen: boolean;
@@ -193,16 +194,28 @@ export default function PrivacyPolicyModal({
           )}
 
           {/* Contact Support Footer */}
-          <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-slate-500 text-[11px]">
-            <div className="flex items-center gap-2">
-              <Mail className="w-4 h-4 text-emerald-600" />
-              <span>സപ്പോർട്ട് ഇമെയിൽ: <strong>edavachalniyas@gmail.com</strong></span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Phone className="w-4 h-4 text-emerald-600" />
-              <span>വാട്സ്ആപ്പ്: <strong>9633465267</strong></span>
-            </div>
-          </div>
+          {(() => {
+            const sysCfg = getLocalSystemConfig();
+            const supportEmail = (sysCfg.supportEmail || "").trim();
+            const supportWa = (sysCfg.adminWhatsApp || sysCfg.adminPhone || "").trim();
+            if (!supportEmail && !supportWa) return null;
+            return (
+              <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-slate-500 text-[11px]">
+                {supportEmail && (
+                  <div className="flex items-center gap-2">
+                    <Mail className="w-4 h-4 text-emerald-600" />
+                    <span>സപ്പോർട്ട് ഇമെയിൽ: <strong>{supportEmail}</strong></span>
+                  </div>
+                )}
+                {supportWa && (
+                  <div className="flex items-center gap-2">
+                    <Phone className="w-4 h-4 text-emerald-600" />
+                    <span>വാട്സ്ആപ്പ്: <strong className="font-mono tabular-nums">{supportWa}</strong></span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
         </div>
 

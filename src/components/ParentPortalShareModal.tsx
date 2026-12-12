@@ -42,7 +42,7 @@ interface ParentPortalShareModalProps {
   initialClass?: string;
   initialDivision?: string;
   initialStudent?: Student | null;
-  onEnsureSnapshotPublished?: () => Promise<void> | void;
+  onEnsureSnapshotPublished?: () => Promise<boolean | void> | void;
   onOpenPinSecuritySettings?: () => void;
   isDark?: boolean;
 }

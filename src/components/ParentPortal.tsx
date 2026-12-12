@@ -38,6 +38,7 @@ import {
   TrendingDown,
   Minus,
   ReceiptText,
+  ChevronRight,
 } from "lucide-react";
 import {
   Student,
@@ -49,6 +50,8 @@ import {
   StudentTarbiyahRecord,
   TarbiyahCycle,
   TarbiyahQuestion,
+  TarbiyahQuestionCadence,
+  TarbiyahCadenceBucketKey,
   StudentSeatingSummary,
   verifyStrictStudentPin,
   deriveStudentPin,
@@ -65,29 +68,42 @@ import {
   computeTarbiyahQuestionMaxPoints,
   TarbiyahPortalVisibility,
   TarbiyahResultPublishConfig,
+  TarbiyahUiStyle,
   isClassApplicableToTarbiyahCycle,
   evaluateTarbiyahPortalVisibility,
   evaluateTarbiyahResultPublished,
 } from "../types";
 import PortalLoadingSkeleton, { InlineLoginSpinner } from "./PortalLoadingSkeleton";
 import {
-  getQuestionCadence,
+  ALL_TARBIYAH_CADENCE_BUCKETS,
+  getQuestionCadenceBucket,
+  isPeriodicBucket,
+  isCustomIntervalBucket,
+  coerceToBucketKey,
+  resolveActivePeriodKeyForQuestion,
+  getCadenceLabelMl,
   getCadenceShortMl,
-  getLocalPeriodKey,
-  resolveActiveWeeklyPeriodKey,
   getLoggedPeriodCountForQuestion,
   computeQuestionBaseMaxPoints,
   computeQuestionBonusMaxPoints,
   mergeSidePeriodSubmission,
   computeStudentPublishBreakdown,
   evaluateTarbiyahCadenceAvailability,
+  evaluateParentCategorySubmitLock,
+  ParentCategoryLockEval,
   formatPeriodKeyMl,
   sortQuestionsPinnedFirst,
   partitionQuestionsByPendingPriority,
   hasPendingQuestionsInActivePeriod,
   buildPeriodHistoryTimeline,
   PartitionedQuestionItem,
+  computeTarbiyahHomePrioritySummary,
+  TarbiyahUpcomingSlotInfo,
+  resolveParentCadenceUrgentCountdown,
+  buildParentProgramDayCalendar,
 } from "../utils/tarbiyahCadence";
+import { ParentProgramCalendarPanel } from "./tarbiyah/ParentProgramCalendarPanel";
+import { ParentTarbiyahSwipeDeck } from "./tarbiyah/ParentTarbiyahSwipeDeck";
 import {
   loadTarbiyahV2Store,
   saveTarbiyahV2StoreLocally,
@@ -110,9 +126,23 @@ import {
 } from "../utils/centralHubSync";
 import { getLocalMadrasaResults, saveLocalMadrasaResults } from "./ResultManager";
 import { renderQuestionInputWidget } from "./TarbiyahManager";
-import { TarbiyahBonusToggle } from "./tarbiyah/TarbiyahWidgets";
+import { TarbiyahBonusToggle, TarbiyahWidgetFeedbackMeta } from "./tarbiyah/TarbiyahWidgets";
+import {
+  TarbiyahConfettiCanvas,
+  TarbiyahFloatingParticle,
+  TarbiyahFlyingParticles,
+} from "./tarbiyah/TarbiyahGamifiedOverlay";
+import {
+  isTarbiyahSfxMuted,
+  playTarbiyahPointSound,
+  playTarbiyahVictoryFanfare,
+  prefersReducedMotion,
+  setTarbiyahSfxMuted,
+  triggerTarbiyahHaptic,
+} from "../utils/tarbiyahGamifiedFeedback";
 import { triggerCelebration, triggerCelebrationDebounced, shouldSkipTapCelebration, sortClassNames } from "./StudentResultPortal";
 import LiveCountdownTimer from "./LiveCountdownTimer";
+import { SavingButtonContent } from "./SavingProgressLabel";
 import { isDeadlineExpired, formatDeadlineDisplayMl } from "../utils/deadlineTime";
 import {
   evaluateSubjectScore,
@@ -137,6 +167,8 @@ interface DirectoryStudentItem {
   division: string;
   rollNo?: string | number;
   hasCustomPin?: boolean;
+  customPin?: string;
+  accessPin?: string;
 }
 
 interface PublishedResultTermSnapshot {
@@ -152,6 +184,7 @@ interface TarbiyahCyclePayload {
   id?: string;
   cycleNumber?: number;
   title?: string;
+  uiStyle?: TarbiyahUiStyle;
   status?: TarbiyahCycle["status"];
   academicYear?: string;
   frequency?: string;
@@ -173,6 +206,17 @@ interface TarbiyahCyclePayload {
   hasPeriodicQuestions?: boolean;
   hasPostSubmitUnlock?: boolean;
   isPostSubmitLocked?: boolean;
+  categoryLocks?: Partial<
+    Record<
+      TarbiyahQuestionCadence,
+      {
+        isSubmittedForPeriod: boolean;
+        isCategoryLocked: boolean;
+        hasPostSubmitUnlock: boolean;
+        lastSubmittedAt?: string;
+      }
+    >
+  >;
   parentDeadline?: string;
   rawParentDeadline?: string;
   allowUsthadParentUnlock?: boolean;
@@ -367,10 +411,47 @@ function sanitizeTarbiyahRecordForParent(
     totalScore: pTotal,
     maxTotalScore: pMax,
     percentage: pMax > 0 ? Math.round((pTotal / pMax) * 100) : 0,
-    rank: undefined,
+    rank: isPublishedBySadar === true && resultConfig?.showRank !== false ? rec.rank : undefined,
     questionRanks: undefined,
     remarks: undefined,
   };
+}
+
+function computeDynamicClassRankForStudent(
+  clsRecords: Record<string, StudentTarbiyahRecord> | undefined | null,
+  studentId: string,
+  useTeacherMarks: boolean
+): number | undefined {
+  if (!clsRecords || !studentId) return undefined;
+  const evalRows = Object.entries(clsRecords)
+    .map(([sid, r]) => {
+      if (!r) return null;
+      const score = useTeacherMarks ? Number(r.totalScore) || 0 : Number(r.totalParentPoints) || 0;
+      const maxScore = useTeacherMarks ? Number(r.maxTotalScore) || 0 : Number(r.maxParentPoints) || 0;
+      const pct = maxScore > 0 ? Math.round((score / maxScore) * 100) : Number(r.percentage) || 0;
+      const hasEval = score > 0 || Boolean(r.parentVerified) || Boolean(r.teacherEvaluatedAt);
+      if (!hasEval) return null;
+      return { sid, pct, score, name: String(r.studentName || "") };
+    })
+    .filter(Boolean) as Array<{ sid: string; pct: number; score: number; name: string }>;
+  evalRows.sort((a, b) => {
+    if (b.pct !== a.pct) return b.pct - a.pct;
+    if (b.score !== a.score) return b.score - a.score;
+    return a.name.localeCompare(b.name);
+  });
+  let curRank = 0;
+  let prevPct = -1;
+  let prevScore = -1;
+  for (let i = 0; i < evalRows.length; i++) {
+    const item = evalRows[i];
+    if (i === 0 || item.pct !== prevPct || item.score !== prevScore) {
+      curRank = i + 1;
+      prevPct = item.pct;
+      prevScore = item.score;
+    }
+    if (item.sid === studentId) return curRank;
+  }
+  return undefined;
 }
 
 function getExamTermLabelMl(term?: string): string {
@@ -392,6 +473,7 @@ function hasAnyEnteredResultMarks(entry: StudentResultEntry | null | undefined):
 interface ParentTarbiyahOutboxItem {
   cycleId: string;
   studentId: string;
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence;
   parentName: string;
   parentScores: Record<string, number>;
   bonusCheckedMap?: Record<string, boolean>;
@@ -404,20 +486,70 @@ interface ParentTarbiyahOutboxItem {
 
 const PARENT_TARBIYAH_OUTBOX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function getParentTarbiyahOutboxKey(instKey: string, studentId: string, cycleId: string): string {
-  return `tarbiyah_outbox_${instKey}_${studentId}_${cycleId || "default"}`;
+function getParentTarbiyahOutboxKey(
+  instKey: string,
+  studentId: string,
+  cycleId: string,
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
+): string {
+  return `tarbiyah_outbox_${instKey}_${studentId}_${cycleId || "default"}${
+    cadenceFilter ? `_${cadenceFilter}` : ""
+  }`;
 }
 
 function saveParentTarbiyahOutbox(instKey: string, item: ParentTarbiyahOutboxItem): void {
   try {
-    localStorage.setItem(getParentTarbiyahOutboxKey(instKey, item.studentId, item.cycleId), JSON.stringify(item));
+    localStorage.setItem(
+      getParentTarbiyahOutboxKey(instKey, item.studentId, item.cycleId, item.cadenceFilter),
+      JSON.stringify(item)
+    );
   } catch {}
 }
 
-function removeParentTarbiyahOutbox(instKey: string, studentId: string, cycleId: string): void {
+function removeParentTarbiyahOutbox(
+  instKey: string,
+  studentId: string,
+  cycleId: string,
+  cadenceFilter?: TarbiyahCadenceBucketKey | TarbiyahQuestionCadence
+): void {
   try {
-    localStorage.removeItem(getParentTarbiyahOutboxKey(instKey, studentId, cycleId));
+    localStorage.removeItem(
+      getParentTarbiyahOutboxKey(instKey, studentId, cycleId, cadenceFilter)
+    );
   } catch {}
+}
+
+function computeCycleCategoryLocksSummary(
+  tc: Partial<TarbiyahCycle>,
+  rawRec: Partial<StudentTarbiyahRecord> | null | undefined,
+  studentId: string,
+  isWindowLocked: boolean
+) {
+  const qs = (tc.questions || []).filter(isTarbiyahParentQuestion);
+  const cadencesPresent = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) =>
+    qs.some((q) => getQuestionCadenceBucket(q) === b)
+  );
+  const categoryLocks: NonNullable<TarbiyahCyclePayload["categoryLocks"]> = {};
+  const nowMs = Date.now();
+  cadencesPresent.forEach((cad) => {
+    const ev = evaluateParentCategorySubmitLock(tc, qs, rawRec, studentId, cad, nowMs, isWindowLocked);
+    categoryLocks[cad] = {
+      isSubmittedForPeriod: ev.isSubmittedForPeriod,
+      isCategoryLocked: ev.isCategoryLocked,
+      hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+      lastSubmittedAt: ev.lastSubmittedAt,
+    };
+  });
+  const anyCategoryUnlocked = cadencesPresent.some((cad) => !categoryLocks[cad]!.isCategoryLocked);
+  const allSubmittedLocked =
+    cadencesPresent.length > 0
+      ? cadencesPresent.every((cad) => categoryLocks[cad]!.isCategoryLocked)
+      : Boolean(
+          rawRec?.parentVerified &&
+            !(Boolean(tc.allowParentEditBeforeDeadline) && !isWindowLocked)
+        );
+  const anyUnlockActive = cadencesPresent.some((cad) => categoryLocks[cad]!.hasPostSubmitUnlock);
+  return { categoryLocks, allSubmittedLocked, anyCategoryUnlocked, anyUnlockActive };
 }
 
 function readParentTarbiyahOutboxesForStudent(instKey: string, studentId: string): ParentTarbiyahOutboxItem[] {
@@ -508,9 +640,15 @@ export default function ParentPortal({
 
   // Session & Multi-Child State
   const [sessionToken, setSessionToken] = useState<string>("");
+  const verifiedPinsRef = useRef<Record<string, string>>({});
+  const [pendingOutboxNonce, setPendingOutboxNonce] = useState<number>(0);
+  const [manualSyncBusy, setManualSyncBusy] = useState<boolean>(false);
+  const syncOutboxRef = useRef<((showFeedback?: boolean) => Promise<void>) | null>(null);
   const [linkedChildren, setLinkedChildren] = useState<Record<string, ScopedStudentPayload>>({});
   const [activeChildId, setActiveChildId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<ParentPortalTab>(urlParams.tab || "home");
+  const [directoryRefreshNonce, setDirectoryRefreshNonce] = useState<number>(0);
+  const [timerRefreshTick, setTimerRefreshTick] = useState<number>(0);
 
   // Toast feedback
   const [toast, setToast] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
@@ -528,13 +666,105 @@ export default function ParentPortal({
   const [tarDeclaration, setTarDeclaration] = useState<boolean>(false);
   const [tarSubmitting, setTarSubmitting] = useState<boolean>(false);
   const [confirmTarSubmitOpen, setConfirmTarSubmitOpen] = useState<boolean>(false);
+  const [activeParentCadenceTab, setActiveParentCadenceTab] = useState<TarbiyahCadenceBucketKey>("daily");
+  const [pendingSubmitCadence, setPendingSubmitCadence] = useState<TarbiyahCadenceBucketKey | null>(null);
   const [selectedTarbiyahCycleId, setSelectedTarbiyahCycleId] = useState<string>("");
+  const [isTarbiyahFocusMode, setIsTarbiyahFocusMode] = useState<boolean>(false);
   const [tarbiyahReceiptData, setTarbiyahReceiptData] = useState<TarbiyahReceiptInfo | null>(null);
   const [isTarbiyahHistoryOpen, setIsTarbiyahHistoryOpen] = useState<boolean>(false);
   const [isTarbiyahCompareOpen, setIsTarbiyahCompareOpen] = useState<boolean>(false);
   const [compareBaseCycleId, setCompareBaseCycleId] = useState<string>("");
   const [compareTargetCycleId, setCompareTargetCycleId] = useState<string>("");
   const [selectedResultTerm, setSelectedResultTerm] = useState<string>("");
+
+  useEffect(() => {
+    if (!isTarbiyahFocusMode) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsTarbiyahFocusMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isTarbiyahFocusMode]);
+
+  useEffect(() => {
+    setIsTarbiyahFocusMode(false);
+  }, [activeChildId]);
+
+  // Gamified Tarbiyah FX State
+  const [gamifiedSfxMuted, setGamifiedSfxMuted] = useState<boolean>(() => isTarbiyahSfxMuted());
+  const [floatingParticles, setFloatingParticles] = useState<TarbiyahFloatingParticle[]>([]);
+  const [gamifiedHudBumpKey, setGamifiedHudBumpKey] = useState<number>(0);
+  const [gamifiedConfettiKey, setGamifiedConfettiKey] = useState<number>(0);
+  const particleIdRef = useRef<number>(1);
+  const pendingCatFullRef = useRef<boolean>(false);
+  const celebratedCatFullKeysRef = useRef<Set<string>>(new Set());
+
+  const toggleGamifiedMute = useCallback(() => {
+    setGamifiedSfxMuted((prev) => {
+      const next = !prev;
+      setTarbiyahSfxMuted(next);
+      if (!next) {
+        playTarbiyahPointSound(1, { forcePlay: true });
+        triggerTarbiyahHaptic("collect", true);
+      }
+      return next;
+    });
+  }, []);
+
+  const spawnGamifiedParticle = useCallback(
+    (delta: number, x?: number, y?: number, isMilestone?: boolean) => {
+      if (!(delta > 0) || prefersReducedMotion()) return;
+      const id = particleIdRef.current++;
+      const safeX =
+        typeof x === "number" && x > 0
+          ? x
+          : typeof window !== "undefined"
+            ? window.innerWidth / 2
+            : 180;
+      const safeY =
+        typeof y === "number" && y > 0
+          ? y
+          : typeof window !== "undefined"
+            ? window.innerHeight * 0.45
+            : 240;
+      setFloatingParticles((prev) => [...prev.slice(-10), { id, x: safeX, y: safeY, delta, isMilestone }]);
+      setTimeout(() => {
+        setFloatingParticles((prev) => prev.filter((p) => p.id !== id));
+      }, 720);
+    },
+    []
+  );
+
+  const fireGamifiedWidgetFeedback = useCallback(
+    (meta: TarbiyahWidgetFeedbackMeta) => {
+      const catFullReached = pendingCatFullRef.current;
+      pendingCatFullRef.current = false;
+      const delta = Number(meta.delta) || 0;
+      const isMilestone = Boolean(meta.isMilestone || catFullReached);
+      if (delta > 0 || isMilestone) {
+        playTarbiyahPointSound(Math.max(1, delta), { isMilestone });
+        triggerTarbiyahHaptic(isMilestone ? "milestone" : "collect");
+        if (delta > 0) {
+          spawnGamifiedParticle(delta, meta.x, meta.y, isMilestone);
+          setGamifiedHudBumpKey((k) => k + 1);
+        }
+        if (isMilestone) {
+          setGamifiedConfettiKey((k) => k + 1);
+        }
+      } else {
+        playTarbiyahPointSound(0);
+        triggerTarbiyahHaptic("tap");
+      }
+    },
+    [spawnGamifiedParticle]
+  );
 
   // Sibling Switcher State (Pre-linked children only)
 
@@ -664,24 +894,27 @@ export default function ParentPortal({
           const hasSubmitted = Boolean(rawRec?.parentVerified);
           if (!isPublished && !isInvited && !hasSubmitted && visEval.status !== "upcoming") return null;
 
+          const catSummary = computeCycleCategoryLocksSummary(tc, rawRec, studentObj.id, lockEval.isLocked);
           const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
-          const hasPostSubmitUnlock = Boolean(
-            studentOv?.unlockedAt &&
-              (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
-              (!rawRec?.parentEvaluatedAt ||
-                new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
-          );
+          const hasPostSubmitUnlock =
+            catSummary.anyUnlockActive ||
+            Boolean(
+              studentOv?.unlockedAt &&
+                (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
+                (!rawRec?.parentEvaluatedAt ||
+                  new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
+            );
 
           const cycleQs = tc.questions || [];
           const hasPeriodicQuestions = cycleQs
             .filter(isTarbiyahParentQuestion)
-            .some((q) => getQuestionCadence(q) !== "term");
-          const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
+            .some((q) => isPeriodicBucket(getQuestionCadenceBucket(q)));
 
           return {
             id: tc.id,
             cycleNumber: tc.cycleNumber || 1,
             title: tc.title,
+            uiStyle: tc.uiStyle === "gamified" ? "gamified" : "classic",
             academicYear: tc.academicYear,
             frequency: tc.frequency,
             startDate: tc.startDate,
@@ -700,9 +933,8 @@ export default function ParentPortal({
             publishHistory: tc.publishHistory,
             hasPeriodicQuestions,
             hasPostSubmitUnlock,
-            isPostSubmitLocked: Boolean(
-              rawRec?.parentVerified && !hasPostSubmitUnlock && !hasPeriodicQuestions && !allowPreDeadlineEdit
-            ),
+            categoryLocks: catSummary.categoryLocks,
+            isPostSubmitLocked: catSummary.allSubmittedLocked,
             parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
             rawParentDeadline: tc.parentDeadline,
             allowUsthadParentUnlock: tc.allowUsthadParentUnlock,
@@ -711,7 +943,18 @@ export default function ParentPortal({
             parentLockReason: lockEval.lockReason,
             parentUnlockSource: lockEval.unlockSource,
             questions: visEval.status === "upcoming" ? [] : cycleQs,
-            record: sanitizeTarbiyahRecordForParent(rawRec, isPublished, tc.resultPublishConfig),
+            record: (() => {
+              let sanitized = sanitizeTarbiyahRecordForParent(rawRec, isPublished, tc.resultPublishConfig);
+              if (sanitized && isPublished && pubEval.showRank && !sanitized.rank) {
+                const dynRank = computeDynamicClassRankForStudent(
+                  tc.records?.[cls] || tc.records?.[studentObj.classLevel],
+                  studentObj.id,
+                  pubEval.showTeacherMarks
+                );
+                if (dynRank) sanitized = { ...sanitized, rank: dynRank };
+              }
+              return sanitized;
+            })(),
           };
         })
         .filter(Boolean) as TarbiyahCyclePayload[];
@@ -958,24 +1201,27 @@ export default function ParentPortal({
           const hasSubmitted = Boolean(rawRec?.parentVerified);
           if (!isPublished && !isInvited && !hasSubmitted && visEval.status !== "upcoming") return null;
 
+          const catSummary = computeCycleCategoryLocksSummary(tc, rawRec, studentObj.id, lockEval.isLocked);
           const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
-          const hasPostSubmitUnlock = Boolean(
-            studentOv?.unlockedAt &&
-              (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
-              (!rawRec?.parentEvaluatedAt ||
-                new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
-          );
+          const hasPostSubmitUnlock =
+            catSummary.anyUnlockActive ||
+            Boolean(
+              studentOv?.unlockedAt &&
+                (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
+                (!rawRec?.parentEvaluatedAt ||
+                  new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
+            );
 
           const cycleQs = tc.questions || [];
           const hasPeriodicQuestions = cycleQs
             .filter(isTarbiyahParentQuestion)
-            .some((q) => getQuestionCadence(q) !== "term");
-          const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
+            .some((q) => isPeriodicBucket(getQuestionCadenceBucket(q)));
 
           return {
             id: tc.id,
             cycleNumber: tc.cycleNumber || 1,
             title: tc.title,
+            uiStyle: tc.uiStyle === "gamified" ? "gamified" : "classic",
             academicYear: tc.academicYear,
             frequency: tc.frequency,
             startDate: tc.startDate,
@@ -994,9 +1240,8 @@ export default function ParentPortal({
             publishHistory: tc.publishHistory,
             hasPeriodicQuestions,
             hasPostSubmitUnlock,
-            isPostSubmitLocked: Boolean(
-              rawRec?.parentVerified && !hasPostSubmitUnlock && !hasPeriodicQuestions && !allowPreDeadlineEdit
-            ),
+            categoryLocks: catSummary.categoryLocks,
+            isPostSubmitLocked: catSummary.allSubmittedLocked,
             parentDeadline: lockEval.effectiveDeadline || tc.parentDeadline,
             rawParentDeadline: tc.parentDeadline,
             allowUsthadParentUnlock: tc.allowUsthadParentUnlock,
@@ -1005,7 +1250,18 @@ export default function ParentPortal({
             parentLockReason: lockEval.lockReason,
             parentUnlockSource: lockEval.unlockSource,
             questions: visEval.status === "upcoming" ? [] : cycleQs,
-            record: sanitizeTarbiyahRecordForParent(rawRec, isPublished, tc.resultPublishConfig),
+            record: (() => {
+              let sanitized = sanitizeTarbiyahRecordForParent(rawRec, isPublished, tc.resultPublishConfig);
+              if (sanitized && isPublished && pubEval.showRank && !sanitized.rank) {
+                const dynRank = computeDynamicClassRankForStudent(
+                  tc.records?.[cls] || tc.records?.[studentObj.classLevel],
+                  studentObj.id,
+                  pubEval.showTeacherMarks
+                );
+                if (dynRank) sanitized = { ...sanitized, rank: dynRank };
+              }
+              return sanitized;
+            })(),
           };
         })
         .filter(Boolean) as TarbiyahCyclePayload[];
@@ -1272,6 +1528,11 @@ export default function ParentPortal({
               const active = snapData.students.filter((s: any) => s && s.isActive !== false && s.name);
               if (active.length > 0) {
                 firestoreFallbackDocRef.current = { instId: resolvedInstId, data: snapData };
+                const prof = snapData.madrasaProfile || {};
+                const dirPinSource: StudentPinSourceType =
+                  prof.studentPinSource || snapData.examSettings?.studentPinSource || "dob";
+                const isSchemaV2 =
+                  Number(snapData.snapshotPinSchemaVersion ?? prof.snapshotPinSchemaVersion ?? 0) >= 2;
                 const clsMap: Record<string, DirectoryStudentItem[]> = {};
                 const divSet: Record<string, Set<string>> = {};
                 active.forEach((s: any) => {
@@ -1280,12 +1541,45 @@ export default function ParentPortal({
                   if (!clsMap[cls]) clsMap[cls] = [];
                   if (!divSet[cls]) divSet[cls] = new Set<string>();
                   divSet[cls].add(div);
+                  const hasRawPii = Boolean(
+                    s.dob !== undefined ||
+                    s.aadhaar !== undefined ||
+                    s.accessPin !== undefined ||
+                    s.customPin !== undefined
+                  );
+                  const rawCustom = String(s.customPin || "").trim();
+                  const isCustomDob = dirPinSource === "dob" && Boolean(parseDobPartsClient(rawCustom));
+                  const approvedReset = s.pinResetRequest?.status === "approved";
+                  let isCustom = false;
+                  if (hasRawPii) {
+                    isCustom = Boolean(
+                      (rawCustom && rawCustom !== "1234" && !isCustomDob) ||
+                      approvedReset
+                    );
+                  } else if (isSchemaV2) {
+                    isCustom = Boolean(
+                      s.hasCustomPin ||
+                      s.pinHashes?.custom ||
+                      s.pinHashes?.customDigits ||
+                      approvedReset
+                    );
+                  } else if (dirPinSource === "dob" && !approvedReset && (s.pinHashes?.dobCanonical || s.pinHashes?.dobDigits)) {
+                    isCustom = false;
+                  } else {
+                    isCustom = Boolean(
+                      s.hasCustomPin ||
+                      s.pinHashes?.custom ||
+                      s.pinHashes?.customDigits ||
+                      approvedReset
+                    );
+                  }
                   clsMap[cls].push({
                     id: s.id,
                     name: s.name,
                     division: div,
                     rollNo: s.rollNo ?? s.rollNumber ?? "",
-                    hasCustomPin: Boolean(s.hasCustomPin || s.customPin),
+                    hasCustomPin: isCustom,
+                    customPin: rawCustom && rawCustom !== "1234" && !isCustomDob ? rawCustom : "",
                   });
                 });
                 const divMap: Record<string, string[]> = {};
@@ -1293,7 +1587,6 @@ export default function ParentPortal({
                   divMap[k] = Array.from(v).sort();
                 });
 
-                const prof = snapData.madrasaProfile || {};
                 setDataSourceMode("firestore");
                 setMadrasaMeta({
                   madrasaName: prof.madrasaName || snapData.madrasaName || "മദ്റസ",
@@ -1302,7 +1595,7 @@ export default function ParentPortal({
                   madrasaWhatsapp: prof.madrasaWhatsapp || snapData.madrasaPhone || "",
                   academicYear: prof.academicYear || snapData.academicYear || getDynamicAcademicYear(),
                 });
-                setStudentPinSource(prof.studentPinSource || snapData.examSettings?.studentPinSource || "dob");
+                setStudentPinSource(dirPinSource);
                 setSiblingSecurityMode(prof.siblingSecurityMode || snapData.examSettings?.siblingSecurityMode || "strict_family_phone");
                 if (Array.isArray(snapData.usthads)) setMadrasaUsthads(snapData.usthads);
                 setDirectoryClasses(clsMap);
@@ -1330,6 +1623,10 @@ export default function ParentPortal({
             const parsedStudents: Student[] = rawStudents ? JSON.parse(rawStudents) : [];
             const active = parsedStudents.filter((s) => s && s.isActive !== false && s.name);
             if (active.length > 0) {
+              const rmKey = localStorage.getItem(HUB_KEYS.MADRASA_REG_NO) || defaultMadrasaId || effectiveInstKey;
+              const localRes = getLocalMadrasaResults(rmKey);
+              const localPinSrc = localRes?.settings?.studentPinSource || "dob";
+
               const clsMap: Record<string, DirectoryStudentItem[]> = {};
               const divSet: Record<string, Set<string>> = {};
               active.forEach((s) => {
@@ -1338,20 +1635,25 @@ export default function ParentPortal({
                 if (!clsMap[cls]) clsMap[cls] = [];
                 if (!divSet[cls]) divSet[cls] = new Set<string>();
                 divSet[cls].add(div);
+                const rawCustom = String(s.customPin || "").trim();
+                const isCustomDob = localPinSrc === "dob" && Boolean(parseDobPartsClient(rawCustom));
+                const isCustom = Boolean(
+                  (rawCustom && rawCustom !== "1234" && !isCustomDob) ||
+                  s.pinResetRequest?.status === "approved"
+                );
                 clsMap[cls].push({
                   id: s.id,
                   name: s.name,
                   division: div,
                   rollNo: s.rollNo ?? s.rollNumber ?? "",
-                  hasCustomPin: Boolean(s.customPin),
+                  hasCustomPin: isCustom,
+                  customPin: rawCustom && rawCustom !== "1234" && !isCustomDob ? rawCustom : "",
                 });
               });
               const divMap: Record<string, string[]> = {};
               Object.entries(divSet).forEach(([k, v]) => {
                 divMap[k] = Array.from(v).sort();
               });
-              const rmKey = localStorage.getItem(HUB_KEYS.MADRASA_REG_NO) || defaultMadrasaId || effectiveInstKey;
-              const localRes = getLocalMadrasaResults(rmKey);
 
               setDataSourceMode("local");
               setMadrasaMeta({
@@ -1361,7 +1663,7 @@ export default function ParentPortal({
                 madrasaWhatsapp: localStorage.getItem(HUB_KEYS.MADRASA_PHONE) || "",
                 academicYear: localStorage.getItem(HUB_KEYS.ACADEMIC_YEAR) || getDynamicAcademicYear(),
               });
-              setStudentPinSource(localRes?.settings?.studentPinSource || "dob");
+              setStudentPinSource(localPinSrc);
               setSiblingSecurityMode(
                 (localStorage.getItem("madrasa_sibling_security_mode") as SiblingSecurityMode) ||
                   localRes?.settings?.siblingSecurityMode ||
@@ -1421,7 +1723,7 @@ export default function ParentPortal({
     return () => {
       cancelled = true;
     };
-  }, [effectiveInstKey, defaultMadrasaId, isDemoSandbox, instId, urlParams.inst, urlParams.madrasa, urlParams.cls, urlParams.division, urlParams.student]);
+  }, [effectiveInstKey, defaultMadrasaId, isDemoSandbox, instId, urlParams.inst, urlParams.madrasa, urlParams.cls, urlParams.division, urlParams.student, directoryRefreshNonce]);
 
   const sortedClassList = useMemo(() => sortClassNames(Object.keys(directoryClasses)), [directoryClasses]);
 
@@ -1456,6 +1758,24 @@ export default function ParentPortal({
       return a.name.localeCompare(b.name);
     });
   }, [directoryClasses, divisionsByClass, selectedClass, selectedDivision]);
+
+  const selectedStudentObj = useMemo(() => {
+    if (!selectedStudentId) return null;
+    return studentsInSelectedCohort.find((s) => s.id === selectedStudentId) || null;
+  }, [studentsInSelectedCohort, selectedStudentId]);
+
+  const rawSelCustom = selectedStudentObj?.customPin ? String(selectedStudentObj.customPin).trim() : "";
+  const isSelCustomDob = studentPinSource === "dob" && Boolean(parseDobPartsClient(rawSelCustom));
+  const hasStudentCustomPin = Boolean(
+    selectedStudentObj?.hasCustomPin ||
+    (rawSelCustom && rawSelCustom !== "1234" && !isSelCustomDob)
+  );
+  const effectiveStudentPinSource: StudentPinSourceType =
+    studentPinSource === "open_access"
+      ? "open_access"
+      : hasStudentCustomPin
+      ? "custom_pin"
+      : studentPinSource;
 
   const activeChild = useMemo(
     () => (activeChildId ? linkedChildren[activeChildId] || null : null),
@@ -1540,7 +1860,7 @@ export default function ParentPortal({
         )
       : undefined;
     const openUnsubmitted = visibleTarbiyahCyclesList.find(
-      (c) => c.isParentWindowOpen && !c.record?.parentVerified
+      (c) => c.isParentWindowOpen && !c.isPostSubmitLocked
     );
     const primaryMatch =
       activeChild.tarbiyah?.id &&
@@ -1557,6 +1877,7 @@ export default function ParentPortal({
 
   useEffect(() => {
     setSelectedTarbiyahCycleId("");
+    setPendingSubmitCadence(null);
     setIsTarbiyahHistoryOpen(false);
     setIsTarbiyahCompareOpen(false);
     setTarbiyahReceiptData(null);
@@ -1590,19 +1911,33 @@ export default function ParentPortal({
   }, [visibleTarbiyahCyclesList]);
 
   const openReceiptForCycle = useCallback(
-    (cycle: TarbiyahCyclePayload, rec: StudentTarbiyahRecord) => {
+    (
+      cycle: TarbiyahCyclePayload,
+      rec: StudentTarbiyahRecord,
+      categorySummary?: { labelMl: string; earned: number; max: number },
+      celebrateSubmission: boolean = false
+    ) => {
       if (!activeChild) return;
       const parentQs = (cycle.questions || []).filter(isTarbiyahParentQuestion);
       const computedMax = parentQs.reduce((s, q) => s + computeTarbiyahQuestionMaxPoints(q), 0);
+      const baseTitle = cycle.title || `${cycle.cycleNumber || 1}-ാം ഘട്ട വിലയിരുത്തൽ`;
+      if (celebrateSubmission) {
+        setIsTarbiyahFocusMode(false);
+        if (cycle.uiStyle === "gamified") {
+          playTarbiyahVictoryFanfare();
+          triggerTarbiyahHaptic("submit");
+          setGamifiedConfettiKey((k) => k + 1);
+        }
+      }
       setTarbiyahReceiptData({
-        cycleTitle: cycle.title || `${cycle.cycleNumber || 1}-ാം ഘട്ട വിലയിരുത്തൽ`,
+        cycleTitle: categorySummary ? `${baseTitle} · ${categorySummary.labelMl}` : baseTitle,
         studentName: activeChild.student.name,
         classLevel: activeChild.student.classLevel,
         division: activeChild.student.division,
         parentEvaluatorName: rec.parentEvaluatorName || activeChild.student.fatherName || "രക്ഷിതാവ്",
         submittedAtIso: rec.parentEvaluatedAt || new Date().toISOString(),
-        totalParentPoints: rec.totalParentPoints ?? 0,
-        maxParentPoints: rec.maxParentPoints || computedMax || 0,
+        totalParentPoints: categorySummary ? categorySummary.earned : (rec.totalParentPoints ?? 0),
+        maxParentPoints: categorySummary ? categorySummary.max : (rec.maxParentPoints || computedMax || 0),
         madrasaName: madrasaMeta.madrasaName || "മദ്റസ",
       });
     },
@@ -1622,20 +1957,22 @@ export default function ParentPortal({
     setIsTarbiyahCompareOpen(true);
   }, [publishedRecurringCycles]);
 
+  const lastTarSyncKeyRef = useRef<string>("");
   // Sync Tarbiyah editable state whenever activeChild OR activeTarbiyahCycle changes
   useEffect(() => {
-    if (!activeChild) return;
+    if (!activeChild || !activeTarbiyahCycle?.id) return;
+    const syncKey = `${activeChild.student.id}_${activeTarbiyahCycle.id}`;
+    if (lastTarSyncKeyRef.current === syncKey) return;
+    lastTarSyncKeyRef.current = syncKey;
+
     const rec = activeTarbiyahCycle?.record;
     const qs = (activeTarbiyahCycle?.questions || []).filter(isTarbiyahParentQuestion);
     const nextScores: Record<string, number> = {};
     const nextBonus: Record<string, boolean> = {};
     qs.forEach((q) => {
-      const cad = getQuestionCadence(q);
-      if (cad === "daily" || cad === "weekly") {
-        const pk =
-          cad === "weekly" && activeTarbiyahCycle
-            ? resolveActiveWeeklyPeriodKey(activeTarbiyahCycle as Partial<TarbiyahCycle>, "parent")
-            : getLocalPeriodKey(cad);
+      const bucket = getQuestionCadenceBucket(q);
+      if (isPeriodicBucket(bucket)) {
+        const pk = resolveActivePeriodKeyForQuestion(activeTarbiyahCycle as Partial<TarbiyahCycle>, q, "parent");
         const periodEntry = rec?.periodLogs?.parent?.[pk]?.[q.id];
         if (periodEntry) {
           nextScores[q.id] = periodEntry.score ?? 0;
@@ -1654,7 +1991,7 @@ export default function ParentPortal({
     setTarBonusChecked(nextBonus);
     setTarDeclaration(false);
     setTarParentName(rec?.parentEvaluatorName || activeChild.student.fatherName || "");
-  }, [activeChild, activeTarbiyahCycle?.id, activeTarbiyahCycle?.record, activeTarbiyahCycle?.questions, activeTarbiyahCycle?.cadenceSchedules]);
+  }, [activeChild?.student.id, activeTarbiyahCycle?.id]);
 
   const isActiveChildResultPassed = useMemo(() => {
     const entry = activeResultSnapshot?.entry;
@@ -1725,15 +2062,20 @@ export default function ParentPortal({
     return tabs;
   }, [hasExamSeatData, hasResultsData]);
 
-  // Helper text for PIN label
+  // Helper text for PIN label (strictly follows selected student's effective PIN mode)
   const pinInputPrompt = useMemo(() => {
-    if (studentPinSource === "open_access") return "പാസ്‌വേഡ് ആവശ്യമില്ല (ഓപ്പൺ ആക്സസ്)";
-    if (studentPinSource === "custom_pin") return "മദ്റസ / രക്ഷിതാവ് സെറ്റ് ചെയ്ത PIN നൽകുക";
-    if (studentPinSource === "aadhaar_last6") return "ആധാർ നമ്പറിന്റെ അവസാന 6 അക്കം നൽകുക";
-    if (studentPinSource === "aadhaar_last4") return "ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കം നൽകുക";
-    if (studentPinSource === "adm_no") return "കുട്ടിയുടെ അഡ്മിഷൻ നമ്പർ നൽകുക";
+    const mode = activeChild
+      ? activeChild.student.hasCustomPin
+        ? "custom_pin"
+        : studentPinSource
+      : effectiveStudentPinSource;
+    if (mode === "open_access") return "പാസ്‌വേഡ് ആവശ്യമില്ല (ഓപ്പൺ ആക്സസ്)";
+    if (mode === "custom_pin") return "രക്ഷിതാവ് / മദ്റസ സെറ്റ് ചെയ്ത പുതിയ PIN നൽകുക";
+    if (mode === "aadhaar_last6") return "ആധാർ നമ്പറിന്റെ അവസാന 6 അക്കം നൽകുക";
+    if (mode === "aadhaar_last4") return "ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കം നൽകുക";
+    if (mode === "adm_no") return "കുട്ടിയുടെ അഡ്മിഷൻ നമ്പർ നൽകുക";
     return "കലണ്ടറിൽ നിന്ന് കുട്ടിയുടെ ജനനത്തീയതി തിരഞ്ഞെടുക്കുക";
-  }, [studentPinSource]);
+  }, [activeChild, effectiveStudentPinSource, studentPinSource]);
 
   // Quick 1-click Demo Login helper (also auto-links sibling so visitors experience family switcher)
   const handleDemoQuickLogin = useCallback(
@@ -1814,8 +2156,8 @@ export default function ParentPortal({
       setLoginError("ദയവായി വിദ്യാർത്ഥിയുടെ പേര് തിരഞ്ഞെടുക്കുക.");
       return;
     }
-    if (studentPinSource !== "open_access" && !enteredPin.trim()) {
-      setLoginError("ദയവായി സുരക്ഷാ PIN നൽകുക.");
+    if (effectiveStudentPinSource !== "open_access" && !enteredPin.trim()) {
+      setLoginError(effectiveStudentPinSource === "dob" ? "ദയവായി കുട്ടിയുടെ ജനനത്തീയതി തിരഞ്ഞെടുക്കുക." : "ദയവായി സുരക്ഷാ PIN നൽകുക.");
       return;
     }
 
@@ -1829,8 +2171,8 @@ export default function ParentPortal({
           return;
         }
         if (
-          studentPinSource !== "open_access" &&
-          !verifyStrictStudentPin(studentObj, enteredPin.trim(), studentPinSource)
+          effectiveStudentPinSource !== "open_access" &&
+          !verifyStrictStudentPin(studentObj, enteredPin.trim(), effectiveStudentPinSource)
         ) {
           setLoginError("നൽകിയ വിവരം ശരിയല്ല. (കലണ്ടറിൽ നിന്ന് 15/05/2018 തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ മുകളിലെ 1-ക്ലിക്ക് ഡെമോ ബട്ടൺ ഉപയോഗിക്കുക)");
           return;
@@ -1854,6 +2196,8 @@ export default function ParentPortal({
           return;
         }
 
+        const verifiedPinStr = enteredPin.trim();
+        verifiedPinsRef.current[json.data.student.id] = verifiedPinStr;
         setSessionToken(json.sessionToken || "");
         if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
         if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
@@ -1881,6 +2225,7 @@ export default function ParentPortal({
               setLoginError(srvJson.error || "ലോഗിൻ പരാജയപ്പെട്ടു. ശരിയായ PIN നൽകുക.");
               return;
             }
+            verifiedPinsRef.current[srvJson.data.student.id] = enteredPin.trim();
             setDataSourceMode("server");
             setSessionToken(srvJson.sessionToken || "");
             if (srvJson.siblingSecurityMode) setSiblingSecurityMode(srvJson.siblingSecurityMode);
@@ -1913,17 +2258,29 @@ export default function ParentPortal({
         }
 
         const pinTrim = enteredPin.trim();
-        let isMatch = studentPinSource === "open_access";
+        let isMatch = effectiveStudentPinSource === "open_access";
+        const isSnapV2 =
+          Number(snapData.snapshotPinSchemaVersion ?? snapData.madrasaProfile?.snapshotPinSchemaVersion ?? 0) >= 2;
         if (!isMatch && studentObj.pinHashes && typeof studentObj.pinHashes === "object") {
           const snapInstId = snapData.id || snapData.targetInstId || fsEntry?.instId || effectiveInstKey;
           const sid = String(studentObj.id || "").trim();
           const ph = studentObj.pinHashes as Record<string, string>;
           const pinDigits = pinTrim.replace(/\D/g, "");
+          let matchedCustomHash = false;
           if (ph.custom || ph.customDigits) {
             const hCustom = await sha256Hex(`pin:${snapInstId}:${sid}:custom:${pinTrim.toLowerCase()}`);
             const hCustomD = pinDigits ? await sha256Hex(`pin:${snapInstId}:${sid}:customd:${pinDigits}`) : "";
-            isMatch = Boolean((ph.custom && hCustom === ph.custom) || (ph.customDigits && hCustomD && hCustomD === ph.customDigits));
-          } else if (studentPinSource === "dob") {
+            matchedCustomHash = Boolean((ph.custom && hCustom === ph.custom) || (ph.customDigits && hCustomD && hCustomD === ph.customDigits));
+            if (matchedCustomHash) isMatch = true;
+          }
+          const allowLegacyDobCheck = Boolean(
+            !isMatch &&
+            !isSnapV2 &&
+            studentPinSource === "dob" &&
+            studentObj.pinResetRequest?.status !== "approved" &&
+            (ph.dobCanonical || ph.dobDigits)
+          );
+          if (((!ph.custom && !ph.customDigits) || allowLegacyDobCheck) && studentPinSource === "dob") {
             const dobP = parseDobPartsClient(pinTrim);
             if (dobP) {
               const canon = `${dobP.day}/${dobP.month}/${dobP.year}`;
@@ -1934,23 +2291,23 @@ export default function ParentPortal({
               const hDobD = await sha256Hex(`pin:${snapInstId}:${sid}:dobd:${pinDigits}`);
               if (hDobD === ph.dobDigits) isMatch = true;
             }
-          } else if (studentPinSource === "aadhaar_last6") {
+          } else if (!ph.custom && !ph.customDigits && studentPinSource === "aadhaar_last6") {
             if (pinDigits.length >= 6 && ph.aadhaar6) {
               const hA6 = await sha256Hex(`pin:${snapInstId}:${sid}:a6:${pinDigits.slice(-6)}`);
               isMatch = hA6 === ph.aadhaar6;
             }
-          } else if (studentPinSource === "aadhaar_last4") {
+          } else if (!ph.custom && !ph.customDigits && studentPinSource === "aadhaar_last4") {
             if (pinDigits.length >= 4 && ph.aadhaar4) {
               const hA4 = await sha256Hex(`pin:${snapInstId}:${sid}:a4:${pinDigits.slice(-4)}`);
               isMatch = hA4 === ph.aadhaar4;
             }
-          } else if (studentPinSource === "adm_no") {
+          } else if (!ph.custom && !ph.customDigits && studentPinSource === "adm_no") {
             const hAdm = await sha256Hex(`pin:${snapInstId}:${sid}:adm:${pinTrim.toLowerCase()}`);
             const hAdmD = pinDigits ? await sha256Hex(`pin:${snapInstId}:${sid}:admd:${pinDigits}`) : "";
             isMatch = Boolean((ph.adm && hAdm === ph.adm) || (ph.admDigits && hAdmD && hAdmD === ph.admDigits));
           }
         } else if (!isMatch) {
-          isMatch = verifyStrictStudentPin(studentObj, pinTrim, studentPinSource);
+          isMatch = verifyStrictStudentPin(studentObj, pinTrim, effectiveStudentPinSource);
         }
 
         if (!isMatch) {
@@ -1967,6 +2324,7 @@ export default function ParentPortal({
 
         setLocalFailTracker({ count: 0, lockUntil: 0 });
         const payload = buildFirestoreScopedPayload(studentObj, snapData);
+        verifiedPinsRef.current[payload.student.id] = pinTrim;
         setSessionToken(`fs_${Date.now()}`);
         setLinkedChildren({ [payload.student.id]: payload });
         setActiveChildId(payload.student.id);
@@ -1988,7 +2346,7 @@ export default function ParentPortal({
           setLoginError("വിദ്യാർത്ഥിയെ കണ്ടെത്തിയില്ല.");
           return;
         }
-        if (!verifyStrictStudentPin(studentObj, enteredPin.trim(), studentPinSource)) {
+        if (!verifyStrictStudentPin(studentObj, enteredPin.trim(), effectiveStudentPinSource)) {
           const nextCount = localFailTracker.count + 1;
           if (nextCount >= 5) {
             setLocalFailTracker({ count: 0, lockUntil: now + 120000 });
@@ -2015,10 +2373,74 @@ export default function ParentPortal({
     }
   };
 
+  const refreshParentPortalData = useCallback(async () => {
+    setDirectoryRefreshNonce((n) => n + 1);
+    setTimerRefreshTick((t) => t + 1);
+
+    try {
+      if (dataSourceMode === "server" && sessionToken && effectiveInstKey) {
+        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionToken }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success && json.children && typeof json.children === "object") {
+            if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
+            if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
+            setLinkedChildren((prev) => ({ ...prev, ...json.children }));
+            showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
+            return;
+          }
+        }
+      } else if (dataSourceMode === "firestore" && effectiveInstKey && activeChild) {
+        const resolvedId = firestoreFallbackDocRef.current?.instId || effectiveInstKey;
+        const snap = await getDoc(doc(db, "portal_snapshots", resolvedId));
+        if (snap.exists()) {
+          const snapData = snap.data() as any;
+          firestoreFallbackDocRef.current = { instId: resolvedId, data: snapData };
+          const studentsArr: any[] = Array.isArray(snapData?.students) ? snapData.students : [];
+          const refreshedMap: Record<string, ScopedStudentPayload> = {};
+          Object.keys(linkedChildren).forEach((cid) => {
+            const matched = studentsArr.find((s) => s?.id === cid);
+            if (matched) refreshedMap[cid] = buildFirestoreScopedPayload(matched, snapData);
+          });
+          if (Object.keys(refreshedMap).length > 0) {
+            setLinkedChildren((prev) => ({ ...prev, ...refreshedMap }));
+            showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
+            return;
+          }
+        }
+      } else if (dataSourceMode === "local" && activeChild) {
+        const rawSt = localStorage.getItem(HUB_KEYS.STUDENTS);
+        const list: Student[] = rawSt ? JSON.parse(rawSt) : [];
+        const refreshedMap: Record<string, ScopedStudentPayload> = {};
+        Object.keys(linkedChildren).forEach((cid) => {
+          const matched = list.find((s) => s?.id === cid);
+          if (matched) refreshedMap[cid] = buildLocalScopedPayload(matched);
+        });
+        if (Object.keys(refreshedMap).length > 0) {
+          setLinkedChildren((prev) => ({ ...prev, ...refreshedMap }));
+          showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
+          return;
+        }
+      }
+      showToast("നിലവിലെ വിവരങ്ങൾ പുതുക്കി!", "info");
+    } catch {
+      showToast("വിവരങ്ങൾ പുതുക്കാനായില്ല. ഇന്റർനെറ്റ് പരിശോധിക്കുക.", "error");
+    }
+  }, [activeChild, buildFirestoreScopedPayload, buildLocalScopedPayload, dataSourceMode, effectiveInstKey, linkedChildren, sessionToken, showToast]);
+
   const handleParentLogout = () => {
+    setIsTarbiyahFocusMode(false);
     setSessionToken("");
+    verifiedPinsRef.current = {};
     setLinkedChildren({});
     setActiveChildId("");
+    setEnteredPin("");
+    setLoginError(null);
+    setDirectoryRefreshNonce((n) => n + 1);
     showToast("പോർട്ടലിൽ നിന്ന് വിജയകരമായി പുറത്തിറങ്ങി.", "info");
   };
 
@@ -2128,6 +2550,59 @@ export default function ParentPortal({
     return sortQuestionsPinnedFirst(qs.filter(isTarbiyahParentQuestion));
   }, [activeTarbiyahCycle]);
 
+  const availableParentCadences = useMemo<TarbiyahCadenceBucketKey[]>(() => {
+    return ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) =>
+      parentTarbiyahQuestions.some((q) => getQuestionCadenceBucket(q) === b)
+    );
+  }, [parentTarbiyahQuestions]);
+
+  const activeParentCadence = useMemo<TarbiyahCadenceBucketKey>(() => {
+    if (availableParentCadences.length === 0) return "daily";
+    if (availableParentCadences.includes(activeParentCadenceTab)) return activeParentCadenceTab;
+    return availableParentCadences[0];
+  }, [availableParentCadences, activeParentCadenceTab]);
+
+  const lastAutoCadenceScopeRef = useRef<string>("");
+  useEffect(() => {
+    if (!activeChild || !activeTarbiyahCycle || availableParentCadences.length === 0) return;
+    const scopeKey = `${activeChild.student.id}:${activeTarbiyahCycle.id || "default"}`;
+    const isScopeChanged = lastAutoCadenceScopeRef.current !== scopeKey;
+    const isTabInvalid = !availableParentCadences.includes(activeParentCadenceTab);
+    if (!isScopeChanged && !isTabInvalid) return;
+    lastAutoCadenceScopeRef.current = scopeKey;
+
+    const isWinLocked = activeTarbiyahCycle.isParentWindowOpen === false;
+    const bestCadence =
+      availableParentCadences.find((cad) => {
+        const ev = evaluateParentCategorySubmitLock(
+          activeTarbiyahCycle as Partial<TarbiyahCycle>,
+          parentTarbiyahQuestions,
+          activeTarbiyahCycle.record,
+          activeChild.student.id,
+          cad,
+          Date.now(),
+          isWinLocked
+        );
+        return ev.fixedOpen.length > 0 && !ev.isCategoryLocked;
+      }) ||
+      availableParentCadences.find((cad) => {
+        const ev = evaluateParentCategorySubmitLock(
+          activeTarbiyahCycle as Partial<TarbiyahCycle>,
+          parentTarbiyahQuestions,
+          activeTarbiyahCycle.record,
+          activeChild.student.id,
+          cad,
+          Date.now(),
+          isWinLocked
+        );
+        return !ev.isCategoryLocked;
+      }) ||
+      availableParentCadences[0];
+    if (bestCadence && bestCadence !== activeParentCadenceTab) {
+      setActiveParentCadenceTab(bestCadence);
+    }
+  }, [activeChild, activeTarbiyahCycle, availableParentCadences, parentTarbiyahQuestions, activeParentCadenceTab]);
+
   const teacherTarbiyahQuestions = useMemo(() => {
     const qs = activeTarbiyahCycle?.questions || [];
     return sortQuestionsPinnedFirst(qs.filter(isTarbiyahTeacherQuestion));
@@ -2166,26 +2641,37 @@ export default function ParentPortal({
         const nextCycles = Array.isArray(cur.tarbiyahCycles)
           ? cur.tarbiyahCycles.map((c) => {
               if (cycleId && c.id !== cycleId) return c;
-              const isPeriodic =
-                c.hasPeriodicQuestions ??
-                (c.questions || []).filter(isTarbiyahParentQuestion).some((q) => getQuestionCadence(q) !== "term");
-              const allowEdit = Boolean(c.allowParentEditBeforeDeadline && c.isParentWindowOpen !== false);
-              return { ...c, record: safeRec, isPostSubmitLocked: !isPeriodic && !allowEdit, hasPostSubmitUnlock: false };
+              const sum = computeCycleCategoryLocksSummary(
+                c as Partial<TarbiyahCycle>,
+                safeRec,
+                cur.student.id,
+                c.isParentWindowOpen === false
+              );
+              return {
+                ...c,
+                record: safeRec,
+                categoryLocks: sum.categoryLocks,
+                isPostSubmitLocked: sum.allSubmittedLocked,
+                hasPostSubmitUnlock: sum.anyUnlockActive,
+              };
             })
           : undefined;
-        const curPrimaryPeriodic =
-          cur.tarbiyah?.hasPeriodicQuestions ??
-          (cur.tarbiyah?.questions || []).filter(isTarbiyahParentQuestion).some((q) => getQuestionCadence(q) !== "term");
-        const curPrimaryAllowEdit = Boolean(
-          cur.tarbiyah?.allowParentEditBeforeDeadline && cur.tarbiyah?.isParentWindowOpen !== false
-        );
+        const primarySum = cur.tarbiyah
+          ? computeCycleCategoryLocksSummary(
+              cur.tarbiyah as Partial<TarbiyahCycle>,
+              safeRec,
+              cur.student.id,
+              cur.tarbiyah.isParentWindowOpen === false
+            )
+          : null;
         const nextPrimary =
-          cur.tarbiyah && (!cycleId || cur.tarbiyah.id === cycleId)
+          cur.tarbiyah && primarySum && (!cycleId || cur.tarbiyah.id === cycleId)
             ? {
                 ...cur.tarbiyah,
                 record: safeRec,
-                isPostSubmitLocked: !curPrimaryPeriodic && !curPrimaryAllowEdit,
-                hasPostSubmitUnlock: false,
+                categoryLocks: primarySum.categoryLocks,
+                isPostSubmitLocked: primarySum.allSubmittedLocked,
+                hasPostSubmitUnlock: primarySum.anyUnlockActive,
               }
             : cur.tarbiyah;
         return {
@@ -2201,12 +2687,64 @@ export default function ParentPortal({
     []
   );
 
+  const pendingOutboxForActiveChild = useMemo(() => {
+    if (!activeChild || dataSourceMode === "demo" || dataSourceMode === "local") return [];
+    return readParentTarbiyahOutboxesForStudent(effectiveInstKey, activeChild.student.id).filter(
+      (ob) => ob.pendingRetry === true
+    );
+  }, [activeChild, dataSourceMode, effectiveInstKey, pendingOutboxNonce]);
+
+  const hasPendingSyncForCycleCat = useCallback(
+    (cycleId: string | undefined, cadence?: TarbiyahCadenceBucketKey): boolean => {
+      if (pendingOutboxForActiveChild.length === 0) return false;
+      const cid = cycleId || "default";
+      return pendingOutboxForActiveChild.some(
+        (ob) =>
+          (ob.cycleId === cid || (cid !== "default" && ob.cycleId === "default")) &&
+          (!cadence || !ob.cadenceFilter || ob.cadenceFilter === cadence)
+      );
+    },
+    [pendingOutboxForActiveChild]
+  );
+
+  const tryUpgradeFsSessionToServer = useCallback(
+    async (studentId: string, forceFresh: boolean = false): Promise<string | null> => {
+      if (dataSourceMode === "demo" || dataSourceMode === "local" || !effectiveInstKey) {
+        return null;
+      }
+      if (!forceFresh && sessionToken && !sessionToken.startsWith("fs_") && !sessionToken.startsWith("local_")) {
+        return sessionToken;
+      }
+      const savedPin = verifiedPinsRef.current[studentId];
+      if (savedPin === undefined) return null;
+      try {
+        const srvRes = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            studentId,
+            enteredPin: savedPin,
+          }),
+        });
+        if (!srvRes.ok) return null;
+        const srvJson = await srvRes.json();
+        if (!srvJson?.success || !srvJson?.sessionToken) return null;
+        setDataSourceMode("server");
+        setSessionToken(srvJson.sessionToken);
+        return String(srvJson.sessionToken);
+      } catch {
+        return null;
+      }
+    },
+    [dataSourceMode, effectiveInstKey, sessionToken]
+  );
+
   const outboxReplayInFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (
-      dataSourceMode !== "server" ||
-      !sessionToken ||
+      dataSourceMode === "demo" ||
+      dataSourceMode === "local" ||
       sessionToken.startsWith("demo_") ||
       sessionToken.startsWith("local_")
     ) {
@@ -2215,107 +2753,205 @@ export default function ParentPortal({
     const children = Object.values(linkedChildren) as ScopedStudentPayload[];
     if (children.length === 0) return;
 
-    const replayOutbox = async () => {
+    const replayOutbox = async (showManualFeedback: boolean = false) => {
+      if (showManualFeedback) setManualSyncBusy(true);
       let restoredAny = false;
-      for (const child of children) {
-        const outboxes = readParentTarbiyahOutboxesForStudent(effectiveInstKey, child.student.id);
-        for (const ob of outboxes) {
-          const cyclesList =
-            Array.isArray(child.tarbiyahCycles) && child.tarbiyahCycles.length > 0
-              ? child.tarbiyahCycles
-              : child.tarbiyah
-              ? [child.tarbiyah]
-              : [];
-          const matchedCycle =
-            cyclesList.find((c) => c.id === ob.cycleId) ||
-            (ob.cycleId === "default" ? cyclesList[cyclesList.length - 1] : undefined);
-          if (!matchedCycle) continue;
+      let attemptedPending = 0;
+      let failedPending = 0;
+      let workingToken = sessionToken;
 
-          const obTs = ob.submittedAt ? new Date(ob.submittedAt).getTime() : 0;
-          const serverVerified = Boolean(matchedCycle.record?.parentVerified);
-          const serverTs = matchedCycle.record?.parentEvaluatedAt
-            ? new Date(matchedCycle.record.parentEvaluatedAt).getTime()
-            : 0;
+      try {
+        for (const child of children) {
+          const outboxes = readParentTarbiyahOutboxesForStudent(effectiveInstKey, child.student.id);
+          for (const ob of outboxes) {
+            const cyclesList =
+              Array.isArray(child.tarbiyahCycles) && child.tarbiyahCycles.length > 0
+                ? child.tarbiyahCycles
+                : child.tarbiyah
+                ? [child.tarbiyah]
+                : [];
+            const matchedCycle =
+              cyclesList.find((c) => c.id === ob.cycleId) ||
+              (ob.cycleId === "default" ? cyclesList[cyclesList.length - 1] : undefined);
+            if (!matchedCycle) continue;
 
-          if (serverVerified && serverTs >= obTs - 2000) {
-            removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId);
-            continue;
-          }
-          if (matchedCycle.isPostSubmitLocked && !ob.pendingRetry && serverVerified) {
-            removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId);
-            continue;
-          }
+            const obTs = ob.submittedAt ? new Date(ob.submittedAt).getTime() : 0;
+            const catLockInfo = ob.cadenceFilter
+              ? matchedCycle.categoryLocks?.[ob.cadenceFilter]
+              : undefined;
+            const serverVerified = Boolean(
+              catLockInfo ? catLockInfo.isSubmittedForPeriod : matchedCycle.record?.parentVerified
+            );
+            const serverTs = catLockInfo?.lastSubmittedAt
+              ? new Date(catLockInfo.lastSubmittedAt).getTime()
+              : matchedCycle.record?.parentEvaluatedAt
+              ? new Date(matchedCycle.record.parentEvaluatedAt).getTime()
+              : 0;
 
-          const replayKey = `${child.student.id}:${ob.cycleId}`;
-          if (outboxReplayInFlightRef.current.has(replayKey)) continue;
-          outboxReplayInFlightRef.current.add(replayKey);
-          try {
-            const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                sessionToken,
-                studentId: ob.studentId,
-                cycleId: matchedCycle.id || ob.cycleId,
-                parentName: ob.parentName,
-                parentScores: ob.parentScores,
-                bonusCheckedMap: ob.bonusCheckedMap,
-                declarationAccepted: ob.declarationAccepted,
-              }),
-            });
-            if (res.status >= 400 && res.status < 500) {
-              removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId);
+            if (!ob.pendingRetry && serverVerified && serverTs >= obTs - 2000) {
+              removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter);
               continue;
             }
-            if (res.ok) {
-              const json = await res.json();
-              if (json.success && json.record) {
-                applySavedTarbiyahRecordToState(child, matchedCycle.id || ob.cycleId, json.record);
-                saveParentTarbiyahOutbox(effectiveInstKey, {
-                  ...ob,
-                  submittedAt: json.record.parentEvaluatedAt || ob.submittedAt,
-                  pendingRetry: false,
-                });
-                restoredAny = true;
+
+            if (ob.pendingRetry) attemptedPending++;
+            const replayKey = `${child.student.id}:${ob.cycleId}:${ob.cadenceFilter || "all"}`;
+            if (outboxReplayInFlightRef.current.has(replayKey)) continue;
+            outboxReplayInFlightRef.current.add(replayKey);
+            try {
+              let tokenToUse = workingToken;
+              if (!tokenToUse || tokenToUse.startsWith("fs_") || tokenToUse.startsWith("local_")) {
+                const upgraded = await tryUpgradeFsSessionToServer(child.student.id);
+                if (upgraded) {
+                  tokenToUse = upgraded;
+                  workingToken = upgraded;
+                } else {
+                  if (ob.pendingRetry) failedPending++;
+                  continue;
+                }
               }
+
+              const sendTarbiyahPost = (tok: string) =>
+                fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    sessionToken: tok,
+                    studentId: ob.studentId,
+                    cycleId: matchedCycle.id || ob.cycleId,
+                    cadenceFilter: ob.cadenceFilter,
+                    parentName: ob.parentName,
+                    parentScores: ob.parentScores,
+                    bonusCheckedMap: ob.bonusCheckedMap,
+                    declarationAccepted: ob.declarationAccepted,
+                  }),
+                });
+
+              let res = await sendTarbiyahPost(tokenToUse);
+              if (res.status === 401) {
+                const reAuthToken = await tryUpgradeFsSessionToServer(child.student.id, true);
+                if (reAuthToken) {
+                  workingToken = reAuthToken;
+                  res = await sendTarbiyahPost(reAuthToken);
+                }
+              }
+
+              if (res.status >= 400 && res.status < 500) {
+                removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter);
+                setPendingOutboxNonce((n) => n + 1);
+                continue;
+              }
+              if (res.ok) {
+                const json = await res.json();
+                if (json.success && json.record) {
+                  applySavedTarbiyahRecordToState(child, matchedCycle.id || ob.cycleId, json.record);
+                  saveParentTarbiyahOutbox(effectiveInstKey, {
+                    ...ob,
+                    submittedAt: json.record.parentEvaluatedAt || ob.submittedAt,
+                    pendingRetry: false,
+                  });
+                  setPendingOutboxNonce((n) => n + 1);
+                  restoredAny = true;
+                } else if (ob.pendingRetry) {
+                  failedPending++;
+                }
+              } else if (ob.pendingRetry) {
+                failedPending++;
+              }
+            } catch {
+              if (ob.pendingRetry) failedPending++;
+            } finally {
+              outboxReplayInFlightRef.current.delete(replayKey);
             }
-          } catch {
-          } finally {
-            outboxReplayInFlightRef.current.delete(replayKey);
           }
         }
-      }
-      if (restoredAny) {
-        showToast("മുമ്പ് രേഖപ്പെടുത്തിയ തർബിയ്യത്ത് വിവരങ്ങൾ ക്ലൗഡിലേക്ക് സുരക്ഷിതമായി പുനഃസ്ഥാപിച്ചു!", "success");
+
+        if (restoredAny) {
+          showToast("തർബിയ്യത്ത് വിവരങ്ങൾ സർവറിലേക്ക് സുരക്ഷിതമായി സിങ്ക് ചെയ്തു!", "success");
+        } else if (showManualFeedback && attemptedPending > 0 && failedPending > 0) {
+          showToast("സർവറുമായി ബന്ധപ്പെടാനായില്ല — ഇന്റർനെറ്റ് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.", "error");
+        }
+      } finally {
+        if (showManualFeedback) setManualSyncBusy(false);
       }
     };
 
-    replayOutbox();
-    window.addEventListener("online", replayOutbox);
+    syncOutboxRef.current = replayOutbox;
+    void replayOutbox(false);
+    const onOnline = () => {
+      void replayOutbox(false);
+    };
+    window.addEventListener("online", onOnline);
     return () => {
-      window.removeEventListener("online", replayOutbox);
+      syncOutboxRef.current = null;
+      window.removeEventListener("online", onOnline);
     };
-  }, [dataSourceMode, effectiveInstKey, sessionToken, linkedChildren, applySavedTarbiyahRecordToState, showToast]);
+  }, [
+    dataSourceMode,
+    effectiveInstKey,
+    sessionToken,
+    linkedChildren,
+    applySavedTarbiyahRecordToState,
+    tryUpgradeFsSessionToServer,
+    showToast,
+  ]);
 
-  const handleConfirmSubmitTarbiyah = async () => {
+  const handleManualSyncPendingOutbox = useCallback(() => {
+    if (syncOutboxRef.current) {
+      void syncOutboxRef.current(true);
+    }
+  }, []);
+
+  const handleConfirmSubmitTarbiyah = async (cadenceOverride?: TarbiyahCadenceBucketKey) => {
     if (!activeChild || !activeTarbiyahCycle) return;
     if (!tarDeclaration) {
       showToast("ദയവായി രക്ഷിതാവിന്റെ സാക്ഷ്യപ്പെടുത്തൽ ചെക്ക് ചെയ്യുക.", "error");
       return;
     }
-    const allowPreDeadlineEdit = Boolean(
-      activeTarbiyahCycle.allowParentEditBeforeDeadline && activeTarbiyahCycle.isParentWindowOpen !== false
+    const submitCadence: TarbiyahCadenceBucketKey =
+      typeof cadenceOverride === "string" ? cadenceOverride : pendingSubmitCadence || activeParentCadence;
+    const isWindowLocked = activeTarbiyahCycle.isParentWindowOpen === false;
+    const catQs = (activeTarbiyahCycle.questions || []).filter(
+      (q) => isTarbiyahParentQuestion(q) && getQuestionCadenceBucket(q) === submitCadence
     );
-    const isAlreadyLocked = Boolean(
-      activeTarbiyahCycle.isPostSubmitLocked ??
-        (activeTarbiyahCycle.record?.parentVerified && !activeTarbiyahCycle.hasPostSubmitUnlock && !allowPreDeadlineEdit)
+    const catEval = evaluateParentCategorySubmitLock(
+      activeTarbiyahCycle as Partial<TarbiyahCycle>,
+      activeTarbiyahCycle.questions,
+      activeTarbiyahCycle.record,
+      activeChild.student.id,
+      submitCadence,
+      Date.now(),
+      isWindowLocked
     );
-    if (isAlreadyLocked) {
+
+    if (catEval.isCategoryLocked) {
       setConfirmTarSubmitOpen(false);
-      showToast("സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ലോക്ക് ചെയ്തിരിക്കുന്നു.", "error");
+      setPendingSubmitCadence(null);
+      showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗം ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു.`, "error");
       return;
     }
+
+    const scopedScores: Record<string, number> = {};
+    const scopedBonus: Record<string, boolean> = {};
+    let catEarned = 0;
+    let catMax = 0;
+    catQs.forEach((q) => {
+      const base = tarScores[q.id] ?? 0;
+      const bMax = computeQuestionBonusMaxPoints(q);
+      const bChecked = Boolean(tarBonusChecked[q.id]);
+      scopedScores[q.id] = base;
+      if (bChecked) scopedBonus[q.id] = true;
+      catEarned += base + (bChecked && bMax > 0 ? bMax : 0);
+      catMax += computeQuestionBaseMaxPoints(q) + bMax;
+    });
+
+    const receiptSummary = {
+      labelMl: getCadenceShortMl(submitCadence),
+      earned: catEarned,
+      max: catMax,
+    };
+
     setConfirmTarSubmitOpen(false);
+    setPendingSubmitCadence(null);
     setTarSubmitting(true);
     const targetCycleId = activeTarbiyahCycle.id;
     const pName = tarParentName.trim() || activeChild.student.fatherName || "രക്ഷിതാവ്";
@@ -2324,14 +2960,15 @@ export default function ParentPortal({
     const outboxDraft: ParentTarbiyahOutboxItem = {
       cycleId: outboxKeyCycleId,
       studentId: activeChild.student.id,
+      cadenceFilter: submitCadence,
       parentName: pName,
-      parentScores: { ...tarScores },
-      bonusCheckedMap: { ...tarBonusChecked },
+      parentScores: scopedScores,
+      bonusCheckedMap: scopedBonus,
       submittedAt: submittedAtIso,
       declarationAccepted: tarDeclaration,
       pendingRetry: true,
-      totalParentPoints: earnedParentTarbiyah,
-      maxParentPoints: maxParentTarbiyah,
+      totalParentPoints: catEarned,
+      maxParentPoints: catMax,
     };
 
     const buildOptimisticMergedRec = (): StudentTarbiyahRecord =>
@@ -2339,8 +2976,9 @@ export default function ParentPortal({
         questions: activeTarbiyahCycle.questions || [],
         existingRec: activeTarbiyahCycle.record,
         side: "parent",
-        periodBaseScores: tarScores,
-        periodBonusChecked: tarBonusChecked,
+        periodBaseScores: scopedScores,
+        periodBonusChecked: scopedBonus,
+        cadenceFilter: submitCadence,
         studentMeta: {
           studentId: activeChild.student.id,
           studentName: activeChild.student.name,
@@ -2361,9 +2999,10 @@ export default function ParentPortal({
         const demoSave = saveDemoParentTarbiyahSubmission(
           activeChild.student.id,
           pName,
-          tarScores,
+          scopedScores,
           targetCycleId,
-          tarBonusChecked
+          scopedBonus,
+          submitCadence
         );
         if (!demoSave.success || !demoSave.record) {
           showToast(demoSave.error || "തർബിയ്യത്ത് സേവ് ചെയ്യാനായില്ല.", "error");
@@ -2371,50 +3010,73 @@ export default function ParentPortal({
         }
         const mergedDemoRec = buildOptimisticMergedRec();
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, mergedDemoRec);
-        openReceiptForCycle(activeTarbiyahCycle, mergedDemoRec);
-        showToast("തർബിയ്യത്ത് വിലയിരുത്തൽ വിജയകരമായി സമർപ്പിച്ചു!", "success");
+        openReceiptForCycle(activeTarbiyahCycle, mergedDemoRec, receiptSummary, true);
+        showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗം വിജയകരമായി സമർപ്പിച്ച് ലോക്ക് ചെയ്തു!`, "success");
         return;
       }
       if (dataSourceMode === "server" || dataSourceMode === "firestore") {
         saveParentTarbiyahOutbox(effectiveInstKey, outboxDraft);
-        if (!sessionToken || sessionToken.startsWith("fs_") || sessionToken.startsWith("local_")) {
+        setPendingOutboxNonce((n) => n + 1);
+
+        let tokenForSubmit = sessionToken;
+        if (!tokenForSubmit || tokenForSubmit.startsWith("fs_") || tokenForSubmit.startsWith("local_")) {
+          const upgraded = await tryUpgradeFsSessionToServer(activeChild.student.id);
+          if (upgraded) {
+            tokenForSubmit = upgraded;
+          }
+        }
+
+        if (!tokenForSubmit || tokenForSubmit.startsWith("fs_") || tokenForSubmit.startsWith("local_")) {
           const optimisticRec = buildOptimisticMergedRec();
           applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
-          openReceiptForCycle(activeTarbiyahCycle, optimisticRec);
+          setIsTarbiyahFocusMode(false);
           showToast(
-            "വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു — സർവർ ഓൺലൈൻ ആകുമ്പോൾ തനിയെ സിങ്ക് ആകും.",
+            "ഫോണിൽ സൂക്ഷിച്ചു — ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്. സർവർ ലഭ്യമാകുമ്പോൾ പച്ച ടിക്ക് (✓) ലഭിക്കും.",
             "info"
           );
           return;
         }
-        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionToken,
-            studentId: activeChild.student.id,
-            cycleId: targetCycleId,
-            parentName: pName,
-            parentScores: tarScores,
-            bonusCheckedMap: tarBonusChecked,
-            declarationAccepted: tarDeclaration,
-          }),
-        });
+
+        const postTarbiyah = (tok: string) =>
+          fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              sessionToken: tok,
+              studentId: activeChild.student.id,
+              cycleId: targetCycleId,
+              cadenceFilter: submitCadence,
+              parentName: pName,
+              parentScores: scopedScores,
+              bonusCheckedMap: scopedBonus,
+              declarationAccepted: tarDeclaration,
+            }),
+          });
+
+        let res = await postTarbiyah(tokenForSubmit);
+        if (res.status === 401) {
+          const freshTok = await tryUpgradeFsSessionToServer(activeChild.student.id, true);
+          if (freshTok) {
+            res = await postTarbiyah(freshTok);
+          }
+        }
+
         let json: any = {};
         try {
           json = await res.json();
         } catch {}
         if (res.status >= 400 && res.status < 500) {
-          removeParentTarbiyahOutbox(effectiveInstKey, activeChild.student.id, outboxKeyCycleId);
+          removeParentTarbiyahOutbox(effectiveInstKey, activeChild.student.id, outboxKeyCycleId, submitCadence);
+          setPendingOutboxNonce((n) => n + 1);
           showToast(json.error || "തർബിയ്യത്ത് സേവ് ചെയ്യാനായില്ല.", "error");
           return;
         }
-        if (!res.ok || !json.success) {
+        if (!res.ok || !json.success || !json.record) {
           const optimisticRec = buildOptimisticMergedRec();
           applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
-          openReceiptForCycle(activeTarbiyahCycle, optimisticRec);
+          setIsTarbiyahFocusMode(false);
           showToast(
-            "സർവർ താൽക്കാലികമായി തിരക്കിലാണ് — വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു, ഉടൻ ക്ലൗഡിലേക്ക് അയക്കും.",
+            "ഫോണിൽ സൂക്ഷിച്ചു — സർവർ തിരക്കിലായതിനാൽ ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്.",
             "info"
           );
           return;
@@ -2425,9 +3087,10 @@ export default function ParentPortal({
           submittedAt: savedRec.parentEvaluatedAt || submittedAtIso,
           pendingRetry: false,
         });
+        setPendingOutboxNonce((n) => n + 1);
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, savedRec);
-        openReceiptForCycle(activeTarbiyahCycle, savedRec);
-        showToast("ജസാക്കല്ലാഹു ഖൈർ! തർബിയ്യത്ത് വിലയിരുത്തൽ മദ്റസയിലേക്ക് സമർപ്പിച്ചു.", "success");
+        openReceiptForCycle(activeTarbiyahCycle, savedRec, receiptSummary, true);
+        showToast(`സർവറിൽ സേവ് ആയി! ${getCadenceShortMl(submitCadence)} വിഭാഗം സമർപ്പിച്ചു.`, "success");
       } else {
         // Local v2 store fallback
         const rawReg = localStorage.getItem(HUB_KEYS.MADRASA_REG_NO)?.trim();
@@ -2466,25 +3129,26 @@ export default function ParentPortal({
           return;
         }
         const prevRec = cycleObj.records?.[cls]?.[activeChild.student.id];
-        const studentOv = cycleObj.unlockedParentStudentIds?.[activeChild.student.id];
-        const hasUnlock = Boolean(
-          studentOv?.unlockedAt &&
-            (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
-            (!prevRec?.parentEvaluatedAt ||
-              new Date(studentOv.unlockedAt).getTime() > new Date(prevRec.parentEvaluatedAt).getTime())
+        const localCatEval = evaluateParentCategorySubmitLock(
+          cycleObj,
+          cycleObj.questions,
+          prevRec,
+          activeChild.student.id,
+          submitCadence,
+          Date.now(),
+          lockEval.isLocked
         );
-        const hasPeriodic = (cycleObj.questions || []).filter(isTarbiyahParentQuestion).some((q) => getQuestionCadence(q) !== "term");
-        const allowPreDeadlineEdit = Boolean(cycleObj.allowParentEditBeforeDeadline) && !lockEval.isLocked;
-        if (prevRec?.parentVerified && !hasUnlock && !hasPeriodic && !allowPreDeadlineEdit) {
-          showToast("സമർപ്പിച്ച തർബിയ്യത്ത് രേഖ ഇതിനകം പൂർത്തിയാക്കി ഉറപ്പാക്കിയിരിക്കുന്നു. തിരുത്തലുകൾ അനുവദനീയമല്ല.", "error");
+        if (localCatEval.isCategoryLocked) {
+          showToast(`${getCadenceShortMl(submitCadence)} വിഭാഗത്തിലെ രേഖ ഇതിനകം സമർപ്പിച്ച് ലോക്ക് ചെയ്തിരിക്കുന്നു.`, "error");
           return;
         }
         const nextRec = mergeSidePeriodSubmission({
           questions: cycleObj.questions || [],
           existingRec: prevRec,
           side: "parent",
-          periodBaseScores: tarScores,
-          periodBonusChecked: tarBonusChecked,
+          periodBaseScores: scopedScores,
+          periodBonusChecked: scopedBonus,
+          cadenceFilter: submitCadence,
           studentMeta: {
             studentId: activeChild.student.id,
             studentName: activeChild.student.name,
@@ -2517,16 +3181,18 @@ export default function ParentPortal({
         });
         dispatchHubSyncEvent("parent_portal", "tarbiyah_updated");
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, nextRec);
-        openReceiptForCycle(activeTarbiyahCycle, nextRec);
-        showToast("ജസാക്കല്ലാഹു ഖൈർ! തർബിയ്യത്ത് വിലയിരുത്തൽ സമർപ്പിച്ചു.", "success");
+        openReceiptForCycle(activeTarbiyahCycle, nextRec, receiptSummary, true);
+        showToast(`ജസാക്കല്ലാഹു ഖൈർ! ${getCadenceShortMl(submitCadence)} വിഭാഗം സമർപ്പിച്ച് ലോക്ക് ചെയ്തു.`, "success");
       }
     } catch {
       if ((dataSourceMode === "server" || dataSourceMode === "firestore") && activeChild && activeTarbiyahCycle) {
+        saveParentTarbiyahOutbox(effectiveInstKey, outboxDraft);
+        setPendingOutboxNonce((n) => n + 1);
         const optimisticRec = buildOptimisticMergedRec();
         applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
-        openReceiptForCycle(activeTarbiyahCycle, optimisticRec);
+        setIsTarbiyahFocusMode(false);
         showToast(
-          "ഇന്റർനെറ്റ് തടസ്സം — തർബിയ്യത്ത് വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചു, ഓൺലൈൻ ആകുമ്പോൾ തനിയെ സിങ്ക് ആകും.",
+          "ഇന്റർനെറ്റ് തടസ്സം — വിവരങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്.",
           "info"
         );
       } else {
@@ -2912,6 +3578,7 @@ export default function ParentPortal({
                   value={selectedStudentId}
                   onChange={(e) => {
                     setSelectedStudentId(e.target.value);
+                    setEnteredPin("");
                     setLoginError(null);
                   }}
                   disabled={
@@ -2931,14 +3598,14 @@ export default function ParentPortal({
               </div>
 
               {/* 4. Strict Security Input: Single Date Picker for DOB, Single Password/PIN box otherwise */}
-              {studentPinSource !== "open_access" && (
+              {effectiveStudentPinSource !== "open_access" && (
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">
-                    {studentPinSource === "dob"
+                    {effectiveStudentPinSource === "dob"
                       ? `4. കുട്ടിയുടെ ജനനത്തീയതി (${pinInputPrompt}) *`
                       : `4. സുരക്ഷാ PIN (${pinInputPrompt}) *`}
                   </label>
-                  {studentPinSource === "dob" ? (
+                  {effectiveStudentPinSource === "dob" ? (
                     <input
                       type="date"
                       required
@@ -2955,7 +3622,7 @@ export default function ParentPortal({
                       <input
                         type={showPinText ? "text" : "password"}
                         inputMode={
-                          studentPinSource === "aadhaar_last4" || studentPinSource === "aadhaar_last6"
+                          effectiveStudentPinSource === "aadhaar_last4" || effectiveStudentPinSource === "aadhaar_last6"
                             ? "numeric"
                             : "text"
                         }
@@ -2964,7 +3631,7 @@ export default function ParentPortal({
                           setEnteredPin(e.target.value);
                           setLoginError(null);
                         }}
-                        placeholder="PIN / പാസ്‌വേഡ് നൽകുക..."
+                        placeholder={hasStudentCustomPin ? "റീസെറ്റ് ചെയ്ത പുതിയ PIN നൽകുക..." : "PIN / പാസ്‌വേഡ് നൽകുക..."}
                         className="w-full min-h-[46px] pl-3.5 pr-12 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-600 text-sm font-mono font-bold tracking-wider outline-none tabular-nums"
                       />
                       <button
@@ -2983,7 +3650,7 @@ export default function ParentPortal({
                     const demoStuObj = dataSourceMode === "demo"
                       ? buildDemoParentDirectory().students.find((s) => s.id === selectedStudentId)
                       : null;
-                    const demoStrictPin = demoStuObj ? deriveStudentPin(demoStuObj, studentPinSource) : "15/05/2018";
+                    const demoStrictPin = demoStuObj ? deriveStudentPin(demoStuObj, effectiveStudentPinSource) : "15/05/2018";
                     const isAlreadyPrefilled = enteredPin.trim() === demoStrictPin;
                     return (
                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1">
@@ -3010,16 +3677,14 @@ export default function ParentPortal({
                           )}
                         </div>
                       ) : <div />}
-                      {studentPinSource !== "open_access" && (
-                        <button
-                          type="button"
-                          onClick={() => openResetPinModal(selectedStudentId)}
-                          className="text-xs font-bold text-emerald-700 hover:underline flex items-center gap-1 cursor-pointer shrink-0"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>PIN മറന്നുപോയോ? (Reset)</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => openResetPinModal(selectedStudentId)}
+                        className="text-xs font-bold text-emerald-700 hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>PIN മറന്നുപോയോ? (Reset)</span>
+                      </button>
                     </div>
                     );
                   })()}
@@ -3036,10 +3701,14 @@ export default function ParentPortal({
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full min-h-[50px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-extrabold rounded-2xl text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-60"
+                className={`w-full min-h-[50px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-extrabold rounded-2xl text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-75 ${isLoggingIn ? "btn-saving-active" : ""}`}
               >
-                {isLoggingIn ? <InlineLoginSpinner className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                <span>{isLoggingIn ? "പരിശോധിക്കുന്നു..." : "പോർട്ടലിൽ പ്രവേശിക്കുക"}</span>
+                <SavingButtonContent
+                  isSaving={isLoggingIn}
+                  savingLabel="പരിശോധിക്കുന്നു..."
+                  idleLabel="പോർട്ടലിൽ പ്രവേശിക്കുക"
+                  icon={<Unlock className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </form>
           )}
@@ -3095,12 +3764,13 @@ export default function ParentPortal({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {/* Sibling Switcher Chips (Only when 2+ children verified) */}
                   {Object.keys(linkedChildren).length > 1 &&
-                    (Object.values(linkedChildren) as ScopedStudentPayload[]).map((child) => {
+                    (Object.values(linkedChildren) as ScopedStudentPayload[]).map((child, idx) => {
                       const isCur = child.student.id === activeChild.student.id;
                       return (
                         <div
                           key={child.student.id}
-                          className={`inline-flex items-center gap-1 min-h-[44px] px-3 rounded-xl text-xs font-bold border transition ${
+                          style={{ "--stagger-i": idx } as React.CSSProperties}
+                          className={`inline-flex items-center gap-1 min-h-[44px] px-3 rounded-xl text-xs font-bold border transition animate-stagger-item interactive-card ${
                             isCur
                               ? "bg-emerald-600 border-emerald-600 text-white shadow-2xs"
                               : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
@@ -3187,18 +3857,48 @@ export default function ParentPortal({
               const publishedMeeladItems = (meeladInfo?.myPrograms || []).filter(
                 (p: any) => p.isPublished === true || p.status === "Published"
               );
-              const openTarCycle = visibleTarbiyahCyclesList.find((c) => {
-                const locked = Boolean(c.isPostSubmitLocked ?? (c.record?.parentVerified && !c.hasPostSubmitUnlock));
-                if (c.isParentWindowOpen === false || locked) return false;
-                if (!c.record?.parentVerified || c.hasPostSubmitUnlock) return true;
-                const pend = hasPendingQuestionsInActivePeriod(
-                  (c.questions || []).filter(isTarbiyahParentQuestion),
-                  c.record,
-                  "parent",
-                  c as Partial<TarbiyahCycle>
+              const nowHomeMs = Date.now();
+              const evaluatedCycles = visibleTarbiyahCyclesList.map((cycle) => {
+                const lockEval = evaluateParentEntryLockStatus(
+                  {
+                    isParentWindowOpen: cycle.isParentWindowOpen,
+                    parentDeadline: cycle.parentDeadline,
+                    classParentOverrides: cycle.classParentOverrides,
+                    unlockedParentStudentIds: cycle.unlockedParentStudentIds,
+                  },
+                  activeChild.student.classLevel,
+                  activeChild.student.id
                 );
-                return pend.hasPending;
+                const visEvalStatus =
+                  cycle.portalVisibilityStatus || evaluateTarbiyahPortalVisibility(cycle).status;
+                const effectiveHomeCycle = {
+                  ...cycle,
+                  isParentWindowOpen:
+                    visEvalStatus === "visible" &&
+                    cycle.isParentWindowOpen !== false &&
+                    !lockEval.isLocked,
+                };
+                return {
+                  cycle,
+                  evalInfo: computeTarbiyahHomePrioritySummary(
+                    effectiveHomeCycle as Partial<TarbiyahCycle>,
+                    cycle.record,
+                    activeChild.student.id,
+                    nowHomeMs
+                  ),
+                };
               });
+              const openTarCards = evaluatedCycles.filter((item) => item.evalInfo.isOpenNow);
+              const upcomingTarCards: Array<{ cycle: TarbiyahCyclePayload; slot: TarbiyahUpcomingSlotInfo }> = [];
+              evaluatedCycles.forEach(({ cycle, evalInfo }) => {
+                evalInfo.upcomingSlots.forEach((slot) => {
+                  upcomingTarCards.push({ cycle, slot });
+                });
+              });
+              upcomingTarCards.sort(
+                (a, b) => Date.parse(a.slot.targetIso) - Date.parse(b.slot.targetIso)
+              );
+
               const publishedTarCycle = visibleTarbiyahCyclesList.find((c) => c.isPublishedBySadar === true);
               const latestResultTermSnap = activeResultSnapshot;
               const isResultWithheld = latestResultTermSnap?.entry?.status === "withheld";
@@ -3215,9 +3915,10 @@ export default function ParentPortal({
                   : undefined;
 
               const hasAnyPriorityAction =
+                openTarCards.length > 0 ||
+                upcomingTarCards.length > 0 ||
                 publishedResultTerms.length > 0 ||
                 Boolean(scheduledPublishTarget) ||
-                Boolean(openTarCycle) ||
                 Boolean(publishedTarCycle) ||
                 isSeatingPub ||
                 isTimetablePub ||
@@ -3225,6 +3926,32 @@ export default function ParentPortal({
 
               return (
                 <div className="space-y-4">
+                  {/* Pending Cloud Sync Warning Banner (Never show Green Tick until server confirms) */}
+                  {pendingOutboxForActiveChild.length > 0 && (
+                    <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Clock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                        <div className="min-w-0 space-y-0.5">
+                          <h4 className="text-xs sm:text-sm font-extrabold text-amber-950">
+                            ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
+                          </h4>
+                          <p className="text-[11px] font-medium text-amber-900/90 leading-relaxed">
+                            നിങ്ങളുടെ തർബിയ്യത്ത് രേഖ സർവറിലേക്ക് അയച്ചാലേ പച്ച ടിക്ക് (✓) ലഭിക്കൂ. ഉസ്താദിനും സദറിനും കാണാൻ താഴെ സിങ്ക് ചെയ്യുക.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={manualSyncBusy}
+                        onClick={handleManualSyncPendingOutbox}
+                        className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs"
+                      >
+                        <RefreshCw className={`w-4 h-4 ${manualSyncBusy ? "animate-spin" : ""}`} />
+                        <span>{manualSyncBusy ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* TOP SECTION: ACTION-FIRST PENDING TASKS, ALERTS & LIVE COUNTDOWNS */}
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -3232,14 +3959,6 @@ export default function ParentPortal({
                         <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>ഇപ്പോൾ ചെയ്യേണ്ടവ & പ്രധാന അറിയിപ്പുകൾ</span>
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab("profile")}
-                        className="text-xs font-bold text-indigo-700 hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <User className="w-3.5 h-3.5" />
-                        <span>പ്രൊഫൈൽ</span>
-                      </button>
                     </div>
 
                     {!hasAnyPriorityAction ? (
@@ -3251,66 +3970,142 @@ export default function ParentPortal({
                         </p>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                        {/* Priority Card A: Open Pending Tarbiyah Invitation + Live Animated Countdown */}
-                        {openTarCycle && (() => {
-                          const openDeadline = openTarCycle.parentDeadline || openTarCycle.rawParentDeadline;
-                          const openPendInfo = hasPendingQuestionsInActivePeriod(
-                            (openTarCycle.questions || []).filter(isTarbiyahParentQuestion),
-                            openTarCycle.record,
-                            "parent",
-                            openTarCycle as Partial<TarbiyahCycle>
-                          );
-                          return (
-                            <div className="bg-emerald-50/85 border border-emerald-200 rounded-2xl p-5 space-y-3 shadow-2xs">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                                    <HeartHandshake className="w-5 h-5" />
+                      <div className="space-y-3.5">
+                        {/* HIGHEST PRIORITY: ALL CURRENTLY OPEN TARBIYAH TASKS FIRST */}
+                        {openTarCards.length > 0 && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                            {openTarCards.map(({ cycle: openTarCycle, evalInfo }) => {
+                              const openDeadline = openTarCycle.parentDeadline || openTarCycle.rawParentDeadline;
+                              const primaryCad = evalInfo.openCadences[0] || "daily";
+                              const urgentCd = resolveParentCadenceUrgentCountdown(
+                                openTarCycle,
+                                primaryCad,
+                                openTarCycle.questions || [],
+                                null,
+                                openDeadline
+                              );
+                              const openCadLabels = evalInfo.openCadences.map(getCadenceShortMl).join(" · ");
+                              return (
+                                <div
+                                  key={`open-tar-${openTarCycle.id || openTarCycle.cycleNumber}`}
+                                  className="bg-emerald-50/90 border-2 border-emerald-400 rounded-2xl p-5 space-y-3 shadow-sm"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                        <HeartHandshake className="w-5 h-5" />
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700">
+                                          ഇപ്പോൾ തുറന്നത് · മുൻഗണന{openCadLabels ? ` · ${openCadLabels}` : ""}
+                                        </div>
+                                        <h4 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
+                                          {evalInfo.hasUnlockedEdit
+                                            ? "തർബിയ്യത്ത് തിരുത്താൻ തുറന്നിരിക്കുന്നു"
+                                            : evalInfo.openPendingCount > 0
+                                            ? `ഇപ്പോൾ ചെയ്യേണ്ടത്: ${evalInfo.openPendingCount} ചോദ്യങ്ങൾ`
+                                            : "തർബിയ്യത്ത് രേഖപ്പെടുത്താൻ തുറന്നിരിക്കുന്നു"}
+                                        </h4>
+                                        <p className="text-[11px] font-bold text-emerald-800 truncate">
+                                          {openTarCycle.title || `${openTarCycle.cycleNumber || 1}-ാം ഘട്ടം`}
+                                          {urgentCd.windowInfoMl ? ` · ${urgentCd.windowInfoMl}` : ""}
+                                        </p>
+                                      </div>
+                                    </div>
                                   </div>
-                                  <div className="min-w-0">
-                                    <h4 className="font-extrabold text-xs sm:text-sm text-emerald-950 truncate">
-                                      {openTarCycle.hasPostSubmitUnlock
-                                        ? "തർബിയ്യത്ത് തിരുത്താൻ തുറന്നിരിക്കുന്നു"
-                                        : openPendInfo.pendingCount > 0
-                                        ? `ചെയ്യാൻ ബാക്കിയുള്ളവ: ${openPendInfo.pendingCount} ചോദ്യങ്ങൾ`
-                                        : "തർബിയ്യത്ത് രേഖപ്പെടുത്താൻ ബാക്കിയുണ്ട്"}
-                                    </h4>
-                                    <p className="text-[11px] font-bold text-emerald-700 truncate">
-                                      {openTarCycle.title || `${openTarCycle.cycleNumber || 1}-ാം ഘട്ടം`}
-                                      {openDeadline ? ` · അവസാന സമയം: ${formatDeadlineDisplayMl(openDeadline)}` : ""}
-                                    </p>
-                                  </div>
+
+                                  {urgentCd.targetIso && (
+                                    <LiveCountdownTimer
+                                      refreshNonce={timerRefreshTick}
+                                      target={urgentCd.targetIso}
+                                      label={urgentCd.labelMl}
+                                      variant="cards"
+                                      tone="emerald"
+                                      expiredLabel="സമയം അവസാനിച്ചു — പുതിയ നില അറിയാൻ റീഫ്രഷ് ചെയ്യുക"
+                                      refreshLabel="ഇപ്പോൾ റീഫ്രഷ് ചെയ്യുക"
+                                      onRefresh={refreshParentPortalData}
+                                    />
+                                  )}
+
+                                  <p className="text-xs text-emerald-900/90 leading-relaxed">
+                                    {activeChild.student.name}-ന്റെ വീട്ടിലെ ദൈനംദിന സ്വഭാവവും ഇബാദത്തുകളും ഇപ്പോൾ തന്നെ രേഖപ്പെടുത്തി സമർപ്പിക്കുക.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (openTarCycle.id) setSelectedTarbiyahCycleId(openTarCycle.id);
+                                      if (evalInfo.openCadences[0]) {
+                                        setActiveParentCadenceTab(evalInfo.openCadences[0]);
+                                      }
+                                      setActiveTab("tarbiyah");
+                                      setIsTarbiyahFocusMode(true);
+                                    }}
+                                    className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                                  >
+                                    <HeartHandshake className="w-4 h-4" />
+                                    <span>ഇപ്പോൾ രേഖപ്പെടുത്തുക</span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* SECONDARY GRID: UPCOMING TARBIYAH TIME SLOTS + RESULTS / SEATING / OTHER PRIORITY NOTICES */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                          {/* Priority Card A-2: Upcoming Tarbiyah / Next Time Slot Cards with Live Countdown & Return Prompt */}
+                          {upcomingTarCards.map(({ cycle: upCycle, slot }) => (
+                            <div
+                              key={slot.key}
+                              className="bg-amber-50/85 border border-amber-200 rounded-2xl p-5 space-y-3 shadow-2xs"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+                                  <Clock className="w-5 h-5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <h4 className="font-extrabold text-xs sm:text-sm text-amber-950 truncate">
+                                    {slot.titleMl}
+                                  </h4>
+                                  <p className="text-[11px] font-bold text-amber-800 truncate">
+                                    {upCycle.title || `${upCycle.cycleNumber || 1}-ാം ഘട്ടം`} · {slot.subtitleMl}
+                                  </p>
+                                  <p className="text-[11px] font-semibold text-amber-700 truncate">
+                                    തുറക്കുന്ന സമയം: {formatDeadlineDisplayMl(slot.targetIso)}
+                                  </p>
                                 </div>
                               </div>
 
-                              {openDeadline && !isDeadlineExpired(openDeadline) && (
-                                <LiveCountdownTimer
-                                  target={openDeadline}
-                                  label="അവസാനിക്കാൻ ബാക്കി സമയം"
-                                  variant="cards"
-                                  tone="emerald"
-                                  expiredLabel="സമയം അവസാനിച്ചു"
-                                />
-                              )}
+                              <LiveCountdownTimer
+                                refreshNonce={timerRefreshTick}
+                                target={slot.targetIso}
+                                label="അടുത്ത സ്ലോട്ട് തുറക്കാൻ ബാക്കി സമയം"
+                                variant="cards"
+                                tone="amber"
+                                expiredLabel="സ്ലോട്ട് സമയം എത്തി — എൻട്രി ചെയ്യാൻ റീഫ്രഷ് ചെയ്യുക"
+                                refreshLabel="റീഫ്രഷ് ചെയ്ത് തുറക്കുക"
+                                onRefresh={refreshParentPortalData}
+                              />
 
-                              <p className="text-xs text-emerald-900/90 leading-relaxed">
-                                {activeChild.student.name}-ന്റെ വീട്ടിലെ ദൈനംദിന സ്വഭാവവും ഇബാദത്തുകളും രേഖപ്പെടുത്തി സമർപ്പിക്കുക.
+                              <p className="text-xs font-semibold text-amber-950/90 leading-relaxed bg-white/70 border border-amber-200/80 rounded-xl p-2.5">
+                                {slot.instructionMl}
                               </p>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (openTarCycle.id) setSelectedTarbiyahCycleId(openTarCycle.id);
+                                  if (upCycle.id) setSelectedTarbiyahCycleId(upCycle.id);
+                                  if (slot.cadence !== "cycle") {
+                                    setActiveParentCadenceTab(coerceToBucketKey(slot.cadence));
+                                  }
                                   setActiveTab("tarbiyah");
                                 }}
-                                className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                                className="w-full min-h-[44px] px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                               >
-                                <HeartHandshake className="w-4 h-4" />
-                                <span>ഇപ്പോൾ രേഖപ്പെടുത്തുക</span>
+                                <Clock className="w-4 h-4" />
+                                <span>സമയക്രമം കാണുക</span>
                               </button>
                             </div>
-                          );
-                        })()}
+                          ))}
 
                         {/* Priority Card F: Upcoming Scheduled Exam Result Countdown */}
                         {scheduledPublishTarget && (
@@ -3330,11 +4125,14 @@ export default function ParentPortal({
                             </div>
 
                             <LiveCountdownTimer
+                              refreshNonce={timerRefreshTick}
                               target={scheduledPublishTarget}
                               label="ഫലപ്രഖ്യാപന കൗണ്ട്ഡൗൺ"
                               variant="cards"
                               tone="indigo"
-                              expiredLabel="ഫലം പ്രസിദ്ധീകരിച്ചു"
+                              expiredLabel="ഫലപ്രഖ്യാപന സമയം എത്തി — ഫലം ലഭിക്കാൻ റീഫ്രഷ് ചെയ്യുക"
+                              refreshLabel="ഫലം റീഫ്രഷ് ചെയ്യുക"
+                              onRefresh={refreshParentPortalData}
                             />
 
                             <p className="text-xs text-indigo-900/85 leading-relaxed">
@@ -3446,6 +4244,9 @@ export default function ParentPortal({
                                 <p className="text-[11px] font-bold text-emerald-700 truncate">
                                   {publishedTarCycle.title || `${publishedTarCycle.cycleNumber || 1}-ാം ഘട്ടം`}
                                   {publishedTarCycle.record ? ` · ആകെ ${publishedTarCycle.record.percentage ?? 0}%` : ""}
+                                  {evaluateTarbiyahResultPublished(publishedTarCycle).showRank && publishedTarCycle.record?.rank
+                                    ? ` · ക്ലാസ് റാങ്ക് #${publishedTarCycle.record.rank}`
+                                    : ""}
                                 </p>
                               </div>
                             </div>
@@ -3492,6 +4293,7 @@ export default function ParentPortal({
                             </button>
                           </div>
                         )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -3568,29 +4370,17 @@ export default function ParentPortal({
                             <div className="min-w-0 w-full">
                               <h3 className="font-extrabold text-[11px] sm:text-xs text-slate-900 truncate">തർബിയ്യത്ത്</h3>
                               <p className="text-[10px] sm:text-[11px] text-slate-600 tabular-nums truncate hidden xs:block">
-                                {openTarCycle
+                                {hasPendingSyncForCycleCat(activeTarbiyahCycle?.id)
+                                  ? "സിങ്ക് ബാക്കി"
+                                  : openTarCards.length > 0
                                   ? "എൻട്രി തുറന്നു"
+                                  : upcomingTarCards.length > 0
+                                  ? "സ്ലോട്ട് ഉടൻ"
                                   : publishedTarCycle
                                   ? "റിപ്പോർട്ട് ലഭ്യം"
                                   : activeTarbiyahCycle?.record?.parentVerified
                                   ? "സമർപ്പിച്ചു"
                                   : "വിവരങ്ങൾ"}
-                              </p>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab("profile")}
-                            className="p-2 sm:p-4 rounded-xl sm:rounded-3xl bg-white border border-slate-200 hover:border-slate-400 flex flex-col items-center sm:items-start text-center sm:text-left gap-1 sm:gap-2 shadow-2xs group transition cursor-pointer active:scale-95"
-                          >
-                            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-slate-100 text-slate-700 flex items-center justify-center group-hover:scale-105 transition">
-                              <User className="w-4 h-4 sm:w-5 sm:h-5" />
-                            </div>
-                            <div className="min-w-0 w-full">
-                              <h3 className="font-extrabold text-[11px] sm:text-xs text-slate-900 truncate">പ്രൊഫൈൽ</h3>
-                              <p className="text-[10px] sm:text-[11px] text-slate-600 tabular-nums truncate hidden xs:block">
-                                PIN & വിവരങ്ങൾ
                               </p>
                             </div>
                           </button>
@@ -3628,10 +4418,13 @@ export default function ParentPortal({
                       </div>
                       <div className="max-w-md mx-auto">
                         <LiveCountdownTimer
+                          refreshNonce={timerRefreshTick}
                           target={scheduledPublishTarget}
                           variant="cards"
                           tone="indigo"
-                          expiredLabel="ഫലം പ്രസിദ്ധീകരിച്ചു"
+                          expiredLabel="ഫലപ്രഖ്യാപന സമയം എത്തി — ഫലം ലോഡ് ചെയ്യാൻ റീഫ്രഷ് ചെയ്യുക"
+                          refreshLabel="ഫലം റീഫ്രഷ് ചെയ്യുക"
+                          onRefresh={refreshParentPortalData}
                         />
                       </div>
                       <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
@@ -3868,7 +4661,13 @@ export default function ParentPortal({
                                 hasAnyComp;
 
                               return (
-                                <tr key={sub} className={!subjectPassed || isAbsent ? "bg-rose-50/40" : ""}>
+                                <tr
+                                  key={sub}
+                                  style={{ "--stagger-i": idx } as React.CSSProperties}
+                                  className={`animate-stagger-item transition-colors ${
+                                    !subjectPassed || isAbsent ? "bg-rose-50/40" : "hover:bg-slate-50/70"
+                                  }`}
+                                >
                                   <td className="py-2.5 px-1.5 sm:px-3 text-center font-mono text-slate-500 tabular-nums">
                                     {idx + 1}
                                   </td>
@@ -4050,12 +4849,14 @@ export default function ParentPortal({
                         <p className="text-[11px] text-slate-500 font-semibold truncate">
                           {visStatus === "upcoming"
                             ? "ഉടൻ ആരംഭിക്കുന്നു"
+                            : hasPendingSyncForCycleCat(tc.id)
+                            ? "ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി"
                             : isPublishedBySadar
                             ? "ഫലം പ്രസിദ്ധീകരിച്ചു"
                             : isPostSubmitLocked
-                            ? "സമർപ്പിച്ചു · രേഖ ഉറപ്പാക്കിയിരിക്കുന്നു"
+                            ? "✓ സർവറിൽ സേവ് ആയി · ലോക്ക് ചെയ്തു"
                             : rec?.parentVerified
-                            ? "സമർപ്പിച്ചു"
+                            ? "✓ സർവറിൽ സേവ് ആയി"
                             : "രക്ഷിതാവിന്റെ വിലയിരുത്തൽ തുറന്നിരിക്കുന്നു"}
                         </p>
                       </div>
@@ -4148,11 +4949,14 @@ export default function ParentPortal({
                       {tc.portalVisibility?.visibleFrom && tc.portalVisibility?.showUpcomingCountdown !== false && (
                         <div className="max-w-sm mx-auto">
                           <LiveCountdownTimer
+                            refreshNonce={timerRefreshTick}
                             target={tc.portalVisibility.visibleFrom}
                             label="തുറക്കാൻ ബാക്കി സമയം:"
                             variant="cards"
                             tone="emerald"
                             expiredLabel="ഇപ്പോൾ തുറന്നു — റീഫ്രഷ് ചെയ്യുക"
+                            refreshLabel="ഇപ്പോൾ റീഫ്രഷ് ചെയ്യുക"
+                            onRefresh={refreshParentPortalData}
                           />
                         </div>
                       )}
@@ -4195,12 +4999,89 @@ export default function ParentPortal({
                         </div>
                         <div>
                           <span className="text-[11px] font-bold text-slate-500 block">നില / ശതമാനം</span>
-                          <span className="text-sm sm:text-base font-extrabold text-slate-900 font-mono tabular-nums block mt-0.5">
+                          <span
+                            className={`text-sm sm:text-base font-extrabold font-mono tabular-nums block mt-0.5 ${
+                              hasPendingSyncForCycleCat(tc.id)
+                                ? "text-amber-700"
+                                : rec?.parentVerified
+                                ? "text-emerald-700"
+                                : "text-slate-900"
+                            }`}
+                          >
                             {isPublishedBySadar && showTeacherMarks ? `${rec?.percentage ?? 0}% · ` : ""}
-                            {rec?.parentVerified ? "✓ സമർപ്പിച്ചു" : "പെൻഡിംഗ്"}
+                            {hasPendingSyncForCycleCat(tc.id)
+                              ? "⏳ സിങ്ക് ബാക്കി"
+                              : rec?.parentVerified
+                              ? "✓ സമർപ്പിച്ചു"
+                              : "പെൻഡിംഗ്"}
                           </span>
                         </div>
                       </div>
+
+                      {isPublishedBySadar && (showRank || showTeacherMarks) && rec && (() => {
+                        const pct = rec.percentage ?? 0;
+                        const rankNum = showRank ? rec.rank : undefined;
+                        const gradeLabelMl =
+                          pct >= 90
+                            ? "മുമ്താസ് (A+)"
+                            : pct >= 75
+                            ? "ജയ്യിദ് ജിദ്ദൻ (A)"
+                            : pct >= 50
+                            ? "ജയ്യിദ് (B)"
+                            : "ശ്രദ്ധിക്കണം";
+                        return (
+                          <div className="bg-gradient-to-br from-emerald-50/90 via-white to-amber-50/70 border border-emerald-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-2xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                                  <Trophy className="w-5 h-5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                                    തർബിയ്യത്ത് ഫലവും ക്ലാസ് റാങ്കും
+                                  </h4>
+                                  <p className="text-[11px] font-bold text-slate-600 truncate">
+                                    {activeChild.student.name} · {activeChild.student.classLevel}
+                                    {activeChild.student.division ? ` (ഡിവിഷൻ ${activeChild.student.division})` : ""}
+                                  </p>
+                                </div>
+                              </div>
+                              {rankNum ? (
+                                <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 font-black text-xs sm:text-sm font-mono tabular-nums">
+                                  <Award className="w-4 h-4 text-amber-700 shrink-0" />
+                                  <span>ക്ലാസ് റാങ്ക് #{rankNum}</span>
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
+                              <div className="bg-white rounded-xl px-3.5 py-2.5 border border-slate-200">
+                                <span className="text-[10px] font-bold text-slate-500 block">ആകെ സ്കോർ</span>
+                                <span className="text-base font-black font-mono text-emerald-700">
+                                  {rec.totalScore ?? 0} / {rec.maxTotalScore || maxParentTarbiyah}
+                                </span>
+                              </div>
+                              <div className="bg-white rounded-xl px-3.5 py-2.5 border border-slate-200">
+                                <span className="text-[10px] font-bold text-slate-500 block">ശതമാനം & പദവി</span>
+                                <span className="text-base font-black font-mono text-slate-900">
+                                  {pct}%
+                                </span>
+                                <span className="text-[11px] font-extrabold text-emerald-700 ml-1.5">
+                                  · {gradeLabelMl}
+                                </span>
+                              </div>
+                              {showRank && (
+                                <div className="bg-white rounded-xl px-3.5 py-2.5 border border-amber-200 col-span-2 sm:col-span-1">
+                                  <span className="text-[10px] font-bold text-amber-800 block">ക്ലാസിലെ സ്ഥാനം</span>
+                                  <span className="text-base font-black font-mono text-amber-700">
+                                    {rankNum ? `#${rankNum} റാങ്ക്` : "വിലയിരുത്തൽ തുടരുന്നു"}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {isPublishedBySadar && showTeacherMarks && (() => {
                         const pubBreakdown = computeStudentPublishBreakdown(
@@ -4270,331 +5151,465 @@ export default function ParentPortal({
                         </div>
                       )}
 
-                      {/* Parent Questionnaire Form OR Read-Only Submitted View */}
-                      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                              രക്ഷിതാവിന്റെ തർബിയ്യത്ത് വിലയിരുത്തൽ ({tc.title || "നിരന്തര മൂല്യനിർണ്ണയം"})
-                            </h3>
-                            <p className="text-xs text-slate-500">
-                              കുട്ടിയുടെ വീട്ടിലെ ദൈനംദിന സ്വഭാവവും ഇബാദത്തുകളും സത്യസന്ധമായി രേഖപ്പെടുത്തുക.
-                            </p>
-                          </div>
-                          <span className="text-xs font-mono font-extrabold text-emerald-700 tabular-nums">
-                            {rec?.parentVerified && isPostSubmitLocked
-                              ? `${rec.totalParentPoints ?? 0} / ${rec.maxParentPoints || maxParentTarbiyah} pt`
-                              : `${earnedParentTarbiyah} / ${maxParentTarbiyah} pt`}
-                          </span>
-                        </div>
+                      {/* Parent Questionnaire Form + 30-Day Program Calendar & Upcoming Days */}
+                      {(() => {
+                        const calendarData = buildParentProgramDayCalendar(
+                          tc as Partial<TarbiyahCycle>,
+                          parentTarbiyahQuestions,
+                          rec,
+                          {
+                            isPublishedBySadar,
+                            showTeacherMarks,
+                            showQuestionBreakdown,
+                            allQuestions: tc.questions,
+                          }
+                        );
+                        const hasMultiDayCalendar = calendarData.days.length > 1;
 
-                        {(() => {
-                          const lockEval = evaluateParentEntryLockStatus(
-                            {
-                              isParentWindowOpen: tc.isParentWindowOpen,
-                              parentDeadline: tc.parentDeadline,
-                              classParentOverrides: tc.classParentOverrides,
-                              unlockedParentStudentIds: tc.unlockedParentStudentIds,
-                            },
-                            activeChild.student.classLevel,
-                            activeChild.student.id
-                          );
-                          const isEntryLocked = tc.isParentWindowOpen === false || lockEval.isLocked;
-                          const lockReason = tc.parentLockReason || lockEval.lockReason;
-                          const unlockSource = tc.parentUnlockSource || lockEval.unlockSource;
-                          const deadlineText = tc.rawParentDeadline || tc.parentDeadline;
-                          const extendedUntil = lockEval.effectiveDeadline || tc.parentDeadline;
+                        const lockEval = evaluateParentEntryLockStatus(
+                          {
+                            isParentWindowOpen: tc.isParentWindowOpen,
+                            parentDeadline: tc.parentDeadline,
+                            classParentOverrides: tc.classParentOverrides,
+                            unlockedParentStudentIds: tc.unlockedParentStudentIds,
+                          },
+                          activeChild.student.classLevel,
+                          activeChild.student.id
+                        );
+                        const isEntryLocked = tc.isParentWindowOpen === false || lockEval.isLocked;
+                        const lockReason = tc.parentLockReason || lockEval.lockReason;
+                        const unlockSource = tc.parentUnlockSource || lockEval.unlockSource;
+                        const deadlineText = tc.rawParentDeadline || tc.parentDeadline;
+                        const extendedUntil = lockEval.effectiveDeadline || tc.parentDeadline;
 
-                          const {
-                            pendingPriority,
-                            completedCurrent,
-                            lockedOrClosed,
-                          } = partitionQuestionsByPendingPriority(
-                            parentTarbiyahQuestions,
-                            rec,
-                            "parent",
-                            tc as Partial<TarbiyahCycle>
+                        const categoryEvalsByCad = new Map<TarbiyahCadenceBucketKey, ParentCategoryLockEval>();
+                        availableParentCadences.forEach((cad) => {
+                          categoryEvalsByCad.set(
+                            cad,
+                            evaluateParentCategorySubmitLock(
+                              tc as Partial<TarbiyahCycle>,
+                              parentTarbiyahQuestions,
+                              rec,
+                              activeChild.student.id,
+                              cad,
+                              Date.now(),
+                              isEntryLocked
+                            )
                           );
-                          const hasAnyOpenCadenceQuestion =
-                            pendingPriority.length > 0 || completedCurrent.length > 0;
-                          const pastPeriodHistory = buildPeriodHistoryTimeline(
-                            rec,
-                            "parent",
-                            tc as Partial<TarbiyahCycle>,
-                            14
-                          );
+                        });
 
-                          const renderParentQuestionCard = (
-                            { q, cad, avail, submittedCurrent }: PartitionedQuestionItem,
-                            idx: number,
-                            isPendingHighlight: boolean
-                          ) => {
-                            const rawVal = tarScores[q.id];
-                            const curBaseVal = rawVal ?? 0;
-                            const bonusMax = computeQuestionBonusMaxPoints(q);
-                            const bonusEarnedNow = bonusMax > 0 && tarBonusChecked[q.id] ? bonusMax : 0;
-                            const loggedCount = getLoggedPeriodCountForQuestion(rec, "parent", q.id, cad);
-                            const accumulatedPts = (rec?.parentScores?.[q.id] || 0) + (rec?.parentBonusScores?.[q.id] || 0);
-                            return (
-                              <div
-                                key={q.id}
-                                className={`p-3.5 sm:p-4 rounded-2xl border space-y-2.5 ${
-                                  !avail.isOpen
-                                    ? "bg-slate-100/80 border-slate-200 opacity-80"
-                                    : isPendingHighlight
-                                    ? "bg-amber-50/60 border-amber-300"
-                                    : "bg-slate-50 border-slate-200"
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <span className="text-[11px] font-bold text-emerald-700 font-mono tabular-nums block">
-                                      {q.pinned ? "📌 പ്രധാനം · " : ""}
-                                      ചോദ്യം {String(idx + 1).padStart(2, "0")} · {getCadenceShortMl(cad)}
-                                      {submittedCurrent ? " · ഈ പിരീഡ് രേഖപ്പെടുത്തി" : ""}
-                                      {cad !== "term" && loggedCount > 0 ? ` · ആകെ ${loggedCount} രേഖ (${accumulatedPts} pt)` : ""}
-                                      {avail.windowLabelMl ? ` · ${avail.windowLabelMl}` : ""}
-                                    </span>
-                                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5">{q.titleMl}</h4>
-                                    {q.descriptionMl && (
-                                      <p className="text-[11px] text-slate-500 mt-0.5">{q.descriptionMl}</p>
-                                    )}
-                                  </div>
-                                  <span className="text-xs font-mono font-bold text-emerald-700 shrink-0 tabular-nums">
-                                    {curBaseVal + bonusEarnedNow}/{computeQuestionBaseMaxPoints(q) + bonusMax}
+                        const curCad: TarbiyahCadenceBucketKey = availableParentCadences.includes(activeParentCadence)
+                          ? activeParentCadence
+                          : availableParentCadences[0] || "daily";
+                        const activeCatEval = categoryEvalsByCad.get(curCad);
+                        const catQuestions = activeCatEval?.questions || [];
+                        const pendingPriority = activeCatEval?.pendingPriority || [];
+                        const fixedOpen = activeCatEval?.fixedOpen || [];
+                        const lockedOrClosed = activeCatEval?.lockedOrClosed || [];
+
+                        const pastPeriodHistory = isPeriodicBucket(curCad)
+                          ? buildPeriodHistoryTimeline(
+                              rec,
+                              "parent",
+                              tc as Partial<TarbiyahCycle>,
+                              14
+                            ).filter((entry) => entry.cadence === curCad)
+                          : [];
+
+                        const activeSlotForCat =
+                          fixedOpen[0]?.avail?.activeSlot ||
+                          lockedOrClosed[0]?.avail?.activeSlot ||
+                          null;
+                        const catLabelMl = activeSlotForCat
+                          ? `${getCadenceShortMl(curCad)} · ${activeSlotForCat.labelMl}`
+                          : getCadenceLabelMl(curCad);
+
+                        const catEarnedPts = catQuestions.reduce((s, q) => {
+                          const base = tarScores[q.id] || 0;
+                          const bMax = computeQuestionBonusMaxPoints(q);
+                          const bonus = bMax > 0 && tarBonusChecked[q.id] ? bMax : 0;
+                          return s + base + bonus;
+                        }, 0);
+                        const catMaxPts = catQuestions.reduce(
+                          (s, q) => s + computeQuestionBaseMaxPoints(q) + computeQuestionBonusMaxPoints(q),
+                          0
+                        );
+
+                        const activePk = resolveActivePeriodKeyForQuestion(
+                          tc as Partial<TarbiyahCycle>,
+                          curCad,
+                          "parent"
+                        );
+
+                        const catSubmittedEarnedPts = catQuestions.reduce((s, q) => {
+                          if (isPeriodicBucket(curCad)) {
+                            const entry = rec?.periodLogs?.parent?.[activePk]?.[q.id];
+                            return s + (entry?.score ?? 0) + (entry?.bonusScore ?? 0);
+                          }
+                          return s + (rec?.parentScores?.[q.id] ?? 0) + (rec?.parentBonusScores?.[q.id] ?? 0);
+                        }, 0);
+
+                        const isGamifiedTerm = tc.uiStyle === "gamified";
+                        const completedCatQuestions = fixedOpen.filter(
+                          (item) => typeof tarScores[item.q.id] === "number"
+                        ).length;
+                        const checkCatFullMilestone = (
+                          nextScoreMap: Record<string, number>,
+                          nextBonusMap: Record<string, boolean>
+                        ) => {
+                          if (!isGamifiedTerm || catMaxPts <= 0) return;
+                          const nextEarned = catQuestions.reduce((s, cq) => {
+                            const b = nextScoreMap[cq.id] || 0;
+                            const bM = computeQuestionBonusMaxPoints(cq);
+                            const bn = bM > 0 && nextBonusMap[cq.id] ? bM : 0;
+                            return s + b + bn;
+                          }, 0);
+                          const key = `${tc.id || "c"}::${curCad}`;
+                          if (catEarnedPts < catMaxPts && nextEarned >= catMaxPts && !celebratedCatFullKeysRef.current.has(key)) {
+                            celebratedCatFullKeysRef.current.add(key);
+                            pendingCatFullRef.current = true;
+                          }
+                        };
+
+                        const urgentCountdown = resolveParentCadenceUrgentCountdown(
+                          tc as Partial<TarbiyahCycle>,
+                          curCad,
+                          catQuestions,
+                          activeSlotForCat,
+                          deadlineText
+                        );
+
+                        const renderParentQuestionCard = (
+                          { q, bucket, avail, submittedCurrent }: PartitionedQuestionItem,
+                          idx: number,
+                          isPendingHighlight: boolean
+                        ) => {
+                          const rawVal = tarScores[q.id];
+                          const curBaseVal = rawVal ?? 0;
+                          const bonusMax = computeQuestionBonusMaxPoints(q);
+                          const bonusEarnedNow = bonusMax > 0 && tarBonusChecked[q.id] ? bonusMax : 0;
+                          const loggedCount = getLoggedPeriodCountForQuestion(rec, "parent", q.id, bucket);
+                          const accumulatedPts = (rec?.parentScores?.[q.id] || 0) + (rec?.parentBonusScores?.[q.id] || 0);
+                          const qTotalNow = curBaseVal + bonusEarnedNow;
+                          const qMaxNow = computeQuestionBaseMaxPoints(q) + bonusMax;
+                          return (
+                            <div
+                              key={q.id}
+                              className={`p-3.5 sm:p-4 rounded-2xl border space-y-2.5 transition ${
+                                !avail.isOpen
+                                  ? "bg-slate-100/80 border-slate-200 opacity-80"
+                                  : isPendingHighlight
+                                  ? "bg-amber-50/60 border-amber-300"
+                                  : isGamifiedTerm
+                                  ? "bg-gradient-to-br from-emerald-50/75 via-white to-amber-50/40 border-emerald-300 shadow-2xs"
+                                  : "bg-emerald-50/35 border-emerald-200"
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <span className="text-[11px] font-bold text-emerald-700 font-mono tabular-nums block">
+                                    {q.pinned ? "📌 പ്രധാനം · " : ""}
+                                    ചോദ്യം {String(idx + 1).padStart(2, "0")} · {getCadenceShortMl(bucket)}
+                                    {avail.activeSlot?.labelMl ? ` · ${avail.activeSlot.labelMl}` : ""}
+                                    {submittedCurrent ? " · ഈ പിരീഡ് രേഖപ്പെടുത്തി" : ""}
+                                    {bucket !== "term" && loggedCount > 0 ? ` · ആകെ ${loggedCount} രേഖ (${accumulatedPts} pt)` : ""}
+                                    {avail.windowLabelMl ? ` · ${avail.windowLabelMl}` : ""}
                                   </span>
-                                </div>
-                                {!avail.isOpen && (
-                                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="flex items-center gap-1.5">
-                                      <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                                      <span>{avail.reasonMl}</span>
-                                    </span>
-                                    {avail.status === "upcoming" && avail.targetCountdown && (
-                                      <LiveCountdownTimer
-                                        target={avail.targetCountdown}
-                                        label="തുറക്കാൻ:"
-                                        variant="compact"
-                                        tone="amber"
-                                        expiredLabel="തുറന്നു"
-                                      />
-                                    )}
-                                  </div>
-                                )}
-                                <div className={!avail.isOpen ? "opacity-60 pointer-events-none" : ""}>
-                                  {renderQuestionInputWidget(
-                                    q,
-                                    rawVal,
-                                    (val) => {
-                                      if (!avail.isOpen) return;
-                                      setTarScores((prev) => ({ ...prev, [q.id]: val }));
-                                    },
-                                    false
+                                  <h4 className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5">{q.titleMl}</h4>
+                                  {q.descriptionMl && (
+                                    <p className="text-[11px] text-slate-500 mt-0.5">{q.descriptionMl}</p>
                                   )}
                                 </div>
+                                <span className="text-xs font-mono font-bold text-emerald-700 shrink-0 tabular-nums">
+                                  {qTotalNow}/{qMaxNow}
+                                </span>
+                              </div>
+                              {!avail.isOpen && (
+                                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5">
+                                    <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                    <span>{avail.reasonMl}</span>
+                                  </span>
+                                  {avail.status === "upcoming" && avail.targetCountdown && (
+                                    <LiveCountdownTimer
+                                      refreshNonce={timerRefreshTick}
+                                      target={avail.targetCountdown}
+                                      label="തുറക്കാൻ:"
+                                      variant="compact"
+                                      tone="amber"
+                                      expiredLabel="തുറന്നു"
+                                      refreshLabel="റീഫ്രഷ്"
+                                      onRefresh={refreshParentPortalData}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                              <div className={!avail.isOpen ? "opacity-60 pointer-events-none" : ""}>
+                                {renderQuestionInputWidget(
+                                  q,
+                                  rawVal,
+                                  (val) => {
+                                    if (!avail.isOpen) return;
+                                    const nextScores = { ...tarScores, [q.id]: val };
+                                    checkCatFullMilestone(nextScores, tarBonusChecked);
+                                    setTarScores(nextScores);
+                                  },
+                                  false,
+                                  {
+                                    widgetKey: `${activeChild.student.id}_${curCad}_${q.id}`,
+                                    ...(isGamifiedTerm
+                                      ? { uiStyle: "gamified", onFeedback: fireGamifiedWidgetFeedback }
+                                      : {}),
+                                  }
+                                )}
+                              </div>
+                              {q.answerType !== "namaz_options" && (
                                 <TarbiyahBonusToggle
                                   question={q}
                                   checked={Boolean(tarBonusChecked[q.id])}
                                   disabled={!avail.isOpen}
-                                  onToggle={(next) =>
-                                    setTarBonusChecked((prev) => ({
-                                      ...prev,
+                                  uiStyle={isGamifiedTerm ? "gamified" : "classic"}
+                                  onFeedback={isGamifiedTerm ? fireGamifiedWidgetFeedback : undefined}
+                                  onToggle={(next) => {
+                                    const nextBonus = {
+                                      ...tarBonusChecked,
                                       [q.id]: next,
-                                    }))
-                                  }
+                                    };
+                                    checkCatFullMilestone(tarScores, nextBonus);
+                                    setTarBonusChecked(nextBonus);
+                                  }}
                                 />
-                              </div>
-                            );
-                          };
+                              )}
+                            </div>
+                          );
+                        };
 
-                          if (isPostSubmitLocked && rec) {
+                        const renderCategorySelector = () => {
+                          if (availableParentCadences.length === 0) return null;
+                          if (availableParentCadences.length === 1) {
+                            const singlePendingSync = hasPendingSyncForCycleCat(tc.id, curCad);
                             return (
-                              <div className="space-y-3">
-                                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                  <div className="space-y-1 min-w-0">
-                                    <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-900">
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                                      <span>സമർപ്പിച്ചു · രേഖ ഉറപ്പാക്കിയിരിക്കുന്നു</span>
-                                    </div>
-                                    <p className="text-[11px] font-medium text-emerald-800 leading-relaxed">
-                                      വിലയിരുത്തിയത്: <strong>{rec.parentEvaluatorName || "രക്ഷിതാവ്"}</strong>
-                                      {rec.parentEvaluatedAt
-                                        ? ` · ${formatReceiptDateTime(rec.parentEvaluatedAt)}`
-                                        : ""}
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => openReceiptForCycle(tc, rec)}
-                                    className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
-                                  >
-                                    <ReceiptText className="w-4 h-4 shrink-0" />
-                                    <span>രസീത് കാണുക</span>
-                                  </button>
-                                </div>
-                                {parentTarbiyahQuestions.length > 0 && (
-                                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
-                                    {parentTarbiyahQuestions.map((q, idx) => {
-                                      const submittedScore = rec.parentScores?.[q.id] ?? 0;
-                                      return (
-                                        <div key={q.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs bg-slate-50/70">
-                                          <span className="font-bold text-slate-800">
-                                            {idx + 1}. {q.titleMl}
-                                          </span>
-                                          <span className="font-mono font-extrabold text-emerald-700 tabular-nums shrink-0">
-                                            {submittedScore} / {computeTarbiyahQuestionMaxPoints(q)}
-                                          </span>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
+                              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                                <span className="font-extrabold text-slate-800">{catLabelMl}</span>
+                                <span
+                                  className={`font-bold ${
+                                    singlePendingSync
+                                      ? "text-amber-700"
+                                      : activeCatEval?.isCategoryLocked
+                                      ? "text-emerald-700"
+                                      : activeCatEval && activeCatEval.fixedOpen.length === 0
+                                      ? "text-slate-500"
+                                      : "text-amber-700"
+                                  }`}
+                                >
+                                  {singlePendingSync
+                                    ? "⏳ ക്ലൗഡ് സിങ്ക് ബാക്കി"
+                                    : activeCatEval?.isCategoryLocked
+                                    ? "✓ സർവറിൽ സേവ് ആയി · ലോക്ക്"
+                                    : activeCatEval && activeCatEval.fixedOpen.length === 0
+                                    ? "നിലവിൽ തുറന്നിട്ടില്ല"
+                                    : `${pendingPriority.length > 0 ? `${pendingPriority.length} ബാക്കി` : "തുറന്നിരിക്കുന്നു"}`}
+                                </span>
                               </div>
                             );
                           }
-
-                          if (isEntryLocked) {
-                            return (
-                              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1.5">
-                                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
-                                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                                  <span>
-                                    {lockReason === "deadline_expired"
-                                      ? `രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി അവസാന സമയം (${deadlineText ? formatDeadlineDisplayMl(deadlineText) : ""}) കഴിഞ്ഞു.`
-                                      : "ഈ വിലയിരുത്തലിലെ രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി നിലവിൽ അവസാനിച്ചിരിക്കുന്നു."}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] font-medium text-amber-800 leading-relaxed">
-                                  ഈ വിലയിരുത്തലിലേക്ക് ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല.
-                                </p>
-                              </div>
-                            );
-                          }
-
                           return (
-                            <>
-                              {deadlineText && !isDeadlineExpired(deadlineText) && (
-                                <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-emerald-950">
-                                    <span>
-                                      അവസാന സമയം: <span className="font-mono">{formatDeadlineDisplayMl(deadlineText)}</span>
+                            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                              {availableParentCadences.map((cad) => {
+                                const ev = categoryEvalsByCad.get(cad);
+                                const isSel = cad === curCad;
+                                const isCatPendingSync = hasPendingSyncForCycleCat(tc.id, cad);
+                                const label = getCadenceShortMl(cad);
+                                const statusTxt = isCatPendingSync
+                                  ? "⏳ സിങ്ക് ബാക്കി"
+                                  : ev?.isCategoryLocked
+                                  ? "✓ ലോക്ക്"
+                                  : ev && ev.fixedOpen.length === 0
+                                  ? "അവധി"
+                                  : ev && ev.pendingPriority.length > 0
+                                  ? `${ev.pendingPriority.length} ബാക്കി`
+                                  : "തുറന്നു";
+                                return (
+                                  <button
+                                    key={cad}
+                                    type="button"
+                                    onClick={() => setActiveParentCadenceTab(cad)}
+                                    className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-extrabold whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition ${
+                                      isSel
+                                        ? isCatPendingSync
+                                          ? "bg-amber-600 text-white border-amber-600 shadow-2xs"
+                                          : "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
+                                        : isCatPendingSync
+                                        ? "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                                        : ev?.isCategoryLocked
+                                        ? "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70"
+                                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    <span>{label}</span>
+                                    <span
+                                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                                        isSel
+                                          ? "bg-white/20 text-white"
+                                          : isCatPendingSync
+                                          ? "bg-amber-200 text-amber-900"
+                                          : ev?.isCategoryLocked
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : ev && ev.fixedOpen.length === 0
+                                          ? "bg-slate-200 text-slate-600"
+                                          : "bg-amber-100 text-amber-800"
+                                      }`}
+                                    >
+                                      {statusTxt}
                                     </span>
-                                  </div>
-                                  <LiveCountdownTimer
-                                    target={deadlineText}
-                                    label="അവസാനിക്കാൻ ബാക്കി:"
-                                    variant="compact"
-                                    tone="emerald"
-                                    expiredLabel="സമയം അവസാനിച്ചു"
-                                  />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        };
+
+                        const isActiveCatPendingSync = hasPendingSyncForCycleCat(tc.id, curCad);
+
+                        return (
+                          <div className={hasMultiDayCalendar ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" : ""}>
+                            <div
+                              id="parent-tarbiyah-entry-card"
+                              className={`bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs space-y-4 ${
+                                hasMultiDayCalendar ? "lg:col-span-7" : ""
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                                    രക്ഷിതാവിന്റെ തർബിയ്യത്ത് വിലയിരുത്തൽ ({tc.title || "നിരന്തര മൂല്യനിർണ്ണയം"})
+                                  </h3>
+                                  <p className="text-xs text-slate-500">
+                                    ഓരോ ചോദ്യവും കാർഡ് സ്വൈപ്പ് ചെയ്ത് വേഗത്തിൽ രേഖപ്പെടുത്താം.
+                                  </p>
                                 </div>
-                              )}
-                              {(unlockSource === "student_override" || unlockSource === "class_override" || tc.hasPostSubmitUnlock) && (
-                                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-900">
-                                  <Unlock className="w-4 h-4 text-emerald-700 shrink-0" />
-                                  <span>
-                                    {tc.hasPostSubmitUnlock
-                                      ? "തിരുത്തലിനായി ഈ രേഖ താൽക്കാലികമായി തുറന്നിരിക്കുന്നു. പരിശോധിച്ച് സമർപ്പിക്കുക."
-                                      : unlockSource === "student_override"
-                                      ? `ഈ കുട്ടിക്കായി പ്രത്യേക സമയം അനുവദിച്ചിരിക്കുന്നു${extendedUntil ? ` (${formatDeadlineDisplayMl(extendedUntil)} വരെ)` : ""}.`
-                                      : `ക്ലാസ്സിനായി സമയം നീട്ടി അനുവദിച്ചിരിക്കുന്നു${extendedUntil ? ` (${formatDeadlineDisplayMl(extendedUntil)} വരെ)` : ""}.`}
-                                  </span>
-                                </div>
-                              )}
+                                <span className="text-xs font-mono font-extrabold text-emerald-700 tabular-nums">
+                                  {rec?.parentVerified && isPostSubmitLocked
+                                    ? `${rec.totalParentPoints ?? 0} / ${rec.maxParentPoints || maxParentTarbiyah} pt`
+                                    : `${earnedParentTarbiyah} / ${maxParentTarbiyah} pt`}
+                                </span>
+                              </div>
+
                               {parentTarbiyahQuestions.length === 0 ? (
                                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
                                   രക്ഷിതാക്കൾക്കുള്ള തർബിയ്യത്ത് ചോദ്യങ്ങൾ ലഭ്യമല്ല.
                                 </div>
-                              ) : (
-                                <div className="space-y-4">
-                                  <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                                      വിലയിരുത്തുന്ന രക്ഷിതാവിന്റെ പേര്
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={tarParentName}
-                                      onChange={(e) => setTarParentName(e.target.value)}
-                                      placeholder="ഉദാ: അബ്ദുല്ല (പിതാവ് / മാതാവ്)"
-                                      className="w-full min-h-[44px] px-3.5 rounded-2xl border border-slate-200 bg-slate-50 text-sm outline-none focus:border-emerald-600"
-                                    />
-                                  </div>
-
-                                  {pendingPriority.length > 0 && (
-                                    <div className="space-y-2.5">
-                                      <div className="flex items-center justify-between gap-2 px-1">
-                                        <h4 className="text-xs font-extrabold text-amber-900">
-                                          ചെയ്യാൻ ബാക്കിയുള്ളവ ({pendingPriority.length})
-                                        </h4>
-                                        <span className="text-[11px] font-bold text-amber-700">
-                                          നിലവിലെ പിരീഡ്
-                                        </span>
+                              ) : activeCatEval?.isCategoryLocked && rec ? (
+                                <div className="space-y-3">
+                                  {renderCategorySelector()}
+                                  {isActiveCatPendingSync ? (
+                                    <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                      <div className="space-y-1 min-w-0">
+                                        <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+                                          <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                                          <span>ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി</span>
+                                        </div>
+                                        <p className="text-[11px] font-medium text-amber-900 leading-relaxed">
+                                          നിങ്ങളുടെ വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമാണ്. സർവറിലേക്ക് എത്തുമ്പോൾ മാത്രമേ പച്ച ടിക്ക് (✓) ലഭിക്കൂ — എങ്കിൽ മാത്രമേ സദറിനും ഉസ്താദിനും കാണാനാകൂ.
+                                        </p>
                                       </div>
-                                      <div className="space-y-2.5">
-                                        {pendingPriority.map((item, idx) =>
-                                          renderParentQuestionCard(item, idx, true)
-                                        )}
+                                      <button
+                                        type="button"
+                                        disabled={manualSyncBusy}
+                                        onClick={handleManualSyncPendingOutbox}
+                                        className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
+                                      >
+                                        <RefreshCw className={`w-4 h-4 shrink-0 ${manualSyncBusy ? "animate-spin" : ""}`} />
+                                        <span>{manualSyncBusy ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}</span>
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                      <div className="space-y-1 min-w-0">
+                                        <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-900">
+                                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                                          <span>
+                                            {curCad === "daily"
+                                              ? "ഇന്നത്തെ ദൈനംദിന വിവരങ്ങൾ സർവറിൽ സേവ് ആയി · ലോക്ക് ചെയ്തു"
+                                              : curCad === "weekly"
+                                              ? "ഈ ആഴ്ചയിലെ വിവരങ്ങൾ സർവറിൽ സേവ് ആയി · ലോക്ക് ചെയ്തു"
+                                              : isCustomIntervalBucket(curCad)
+                                              ? `${activeSlotForCat?.labelMl || getCadenceShortMl(curCad)} വിവരങ്ങൾ സർവറിൽ സേവ് ആയി · ലോക്ക് ചെയ്തു`
+                                              : "ടേം തല വിവരങ്ങൾ സർവറിൽ സേവ് ആയി · ലോക്ക് ചെയ്തു"}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] font-medium text-emerald-800 leading-relaxed">
+                                          വിലയിരുത്തിയത്: <strong>{rec.parentEvaluatorName || "രക്ഷിതാവ്"}</strong>
+                                          {(activeCatEval.lastSubmittedAt || rec.parentEvaluatedAt)
+                                            ? ` · ${formatReceiptDateTime(activeCatEval.lastSubmittedAt || rec.parentEvaluatedAt)}`
+                                            : ""}
+                                        </p>
+                                        <p className="text-[11px] font-semibold text-emerald-900/85 leading-relaxed">
+                                          {curCad === "daily"
+                                            ? "നാളത്തെ ദിവസത്തേക്കുള്ള എൻട്രി നാളെ സ്വയം തുറക്കും."
+                                            : curCad === "weekly"
+                                            ? "അടുത്ത ആഴ്ചയിലെ എൻട്രി അടുത്ത ആഴ്ച സ്വയം തുറക്കും."
+                                            : isCustomIntervalBucket(curCad)
+                                            ? "അടുത്ത ടാസ്ക് / പിരീഡ് സമയം എത്തുമ്പോൾ സ്വയം തുറക്കും."
+                                            : "ഈ ടേം വിഭാഗം ഒരിക്കൽ മാത്രം സമർപ്പിക്കാവുന്നതാണ്."}{" "}
+                                          തിരുത്തണമെങ്കിൽ സദർ ഉസ്താദിനെയോ (സദർ അനുമതി നൽകിയ) ക്ലാസ് ഉസ്താദിനെയോ ബന്ധപ്പെടുക.
+                                        </p>
                                       </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openReceiptForCycle(tc, rec, {
+                                            labelMl: catLabelMl,
+                                            earned: catSubmittedEarnedPts,
+                                            max: catMaxPts,
+                                          })
+                                        }
+                                        className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs shrink-0 whitespace-nowrap"
+                                      >
+                                        <ReceiptText className="w-4 h-4 shrink-0" />
+                                        <span>രസീത് കാണുക</span>
+                                      </button>
                                     </div>
                                   )}
-
-                                  {completedCurrent.length > 0 && (
-                                    <div className="space-y-2.5">
-                                      <div className="flex items-center justify-between gap-2 px-1">
-                                        <h4 className="text-xs font-extrabold text-emerald-900">
-                                          ഈ പിരീഡിൽ രേഖപ്പെടുത്തിയത് ({completedCurrent.length})
-                                        </h4>
-                                        <span className="text-[11px] font-bold text-emerald-700">
-                                          തിരുത്തി സേവ് ചെയ്യാം
-                                        </span>
-                                      </div>
-                                      <div className="space-y-2.5">
-                                        {completedCurrent.map((item, idx) =>
-                                          renderParentQuestionCard(item, pendingPriority.length + idx, false)
-                                        )}
-                                      </div>
+                                  {catQuestions.length > 0 && (
+                                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                                      {catQuestions.map((q, idx) => {
+                                        const periodEntry = isPeriodicBucket(curCad)
+                                          ? rec.periodLogs?.parent?.[activePk]?.[q.id]
+                                          : undefined;
+                                        const submittedScore = periodEntry
+                                          ? (periodEntry.score ?? 0) + (periodEntry.bonusScore ?? 0)
+                                          : (rec.parentScores?.[q.id] ?? 0) + (rec.parentBonusScores?.[q.id] ?? 0);
+                                        const qTotalMax = computeQuestionBaseMaxPoints(q) + computeQuestionBonusMaxPoints(q);
+                                        return (
+                                          <div
+                                            key={q.id}
+                                            style={{ "--stagger-i": idx } as React.CSSProperties}
+                                            className="px-4 py-3 flex items-center justify-between gap-3 text-xs bg-slate-50/70 hover:bg-slate-100/70 transition-colors animate-stagger-item"
+                                          >
+                                            <span className="font-bold text-slate-800">
+                                              {idx + 1}. {q.titleMl}
+                                            </span>
+                                            <span className="font-mono font-extrabold text-emerald-700 tabular-nums shrink-0">
+                                              {submittedScore} / {qTotalMax}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
                                     </div>
                                   )}
-
-                                  {lockedOrClosed.length > 0 && (
-                                    <div className="space-y-2.5">
-                                      <div className="flex items-center justify-between gap-2 px-1">
-                                        <h4 className="text-xs font-extrabold text-slate-600">
-                                          നിലവിൽ തുറക്കാത്തത് / അവധി ({lockedOrClosed.length})
-                                        </h4>
-                                        <span className="text-[11px] font-semibold text-slate-500">
-                                          വായിക്കാൻ മാത്രം
-                                        </span>
-                                      </div>
-                                      <div className="space-y-2.5">
-                                        {lockedOrClosed.map((item, idx) =>
-                                          renderParentQuestionCard(
-                                            item,
-                                            pendingPriority.length + completedCurrent.length + idx,
-                                            false
-                                          )
-                                        )}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {pastPeriodHistory.length > 0 && (
+                                  {pastPeriodHistory.length > 0 && !(hasMultiDayCalendar && curCad === "daily") && (
                                     <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
                                       <div className="flex items-center justify-between gap-2">
                                         <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
                                           <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                                           <span>മുൻ പിരീഡുകൾ (ലോക്കാണ്)</span>
                                         </p>
-                                        <span className="text-[11px] font-semibold text-slate-500">
-                                          പഴയ പിരീഡ് തിരുത്താനാവില്ല
-                                        </span>
                                       </div>
                                       <div className="divide-y divide-slate-200/70 text-[11px] tabular-nums">
                                         {pastPeriodHistory.map((entry) => (
                                           <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
-                                            <span className="font-bold text-slate-700">
-                                              {entry.labelMl} · {entry.cadence === "daily" ? "പ്രതിദിനം" : "ആഴ്ചതോറും"}
-                                            </span>
+                                            <span className="font-bold text-slate-700">{entry.labelMl}</span>
                                             <span
                                               className={`font-mono font-bold ${
                                                 entry.status === "skipped" ? "text-amber-700" : "text-slate-800"
@@ -4607,40 +5622,254 @@ export default function ParentPortal({
                                       </div>
                                     </div>
                                   )}
-
-                                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 flex items-start gap-2">
-                                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                                    <span>
-                                      {tc.allowParentEditBeforeDeadline
-                                        ? "അവസാന സമയം വരെ സമർപ്പിച്ച വിവരങ്ങൾ തിരുത്താൻ സാധിക്കുന്നതാണ്. അടുത്ത ഘട്ടത്തിൽ മുഴുവൻ വിവരങ്ങളും ഒരിക്കൽ കൂടി പരിശോധിച്ച് ഉറപ്പിക്കാം."
-                                        : "സമർപ്പിച്ചതിന് ശേഷം തിരുത്തലുകൾ അനുവദനീയമല്ല. അടുത്ത ഘട്ടത്തിൽ മുഴുവൻ വിവരങ്ങളും ഒരിക്കൽ കൂടി പരിശോധിച്ച് ഉറപ്പിക്കാം."}
-                                    </span>
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    disabled={tarSubmitting || !hasAnyOpenCadenceQuestion}
-                                    onClick={() => {
-                                      setTarDeclaration(false);
-                                      setConfirmTarSubmitOpen(true);
-                                    }}
-                                    className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold rounded-2xl text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-2xs"
-                                  >
-                                    <Eye className="w-4 h-4" />
-                                    <span>
-                                      {!hasAnyOpenCadenceQuestion
-                                        ? "എൻട്രി സമയം തുറന്നിട്ടില്ല"
-                                        : tarSubmitting
-                                        ? "സമർപ്പിക്കുന്നു..."
-                                        : "പരിശോധിച്ച് സമർപ്പിക്കുക"}
-                                    </span>
-                                  </button>
                                 </div>
+                              ) : isEntryLocked ? (
+                                <div className="space-y-3">
+                                  {renderCategorySelector()}
+                                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1.5">
+                                    <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
+                                      <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                                      <span>
+                                        {lockReason === "deadline_expired"
+                                          ? `രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി അവസാന സമയം (${deadlineText ? formatDeadlineDisplayMl(deadlineText) : ""}) കഴിഞ്ഞു.`
+                                          : "ഈ വിലയിരുത്തലിലെ രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി നിലവിൽ അവസാനിച്ചിരിക്കുന്നു."}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] font-medium text-amber-800 leading-relaxed">
+                                      ഈ വിലയിരുത്തലിലേക്ക് ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല.
+                                    </p>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {renderCategorySelector()}
+                                  {urgentCountdown.targetIso && (
+                                    <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-2">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-emerald-950">
+                                        <span>
+                                          {curCad === "daily" ? "ഇന്നത്തെ സമയം:" : "സമയപരിധി:"}{" "}
+                                          <span className="font-mono">{urgentCountdown.windowInfoMl}</span>
+                                        </span>
+                                        {curCad !== "term" && urgentCountdown.overallEndText && (
+                                          <span className="text-[11px] font-semibold text-emerald-800/80 tabular-nums">
+                                            പ്രോഗ്രാം അവസാനം: {formatDeadlineDisplayMl(urgentCountdown.overallEndText)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <LiveCountdownTimer
+                                        refreshNonce={timerRefreshTick}
+                                        target={urgentCountdown.targetIso}
+                                        label={urgentCountdown.labelMl}
+                                        variant="compact"
+                                        tone="emerald"
+                                        expiredLabel={curCad === "daily" ? "ഇന്നത്തെ സമയം അവസാനിച്ചു" : "സമയം അവസാനിച്ചു"}
+                                        refreshLabel="റീഫ്രഷ് ചെയ്യുക"
+                                        onRefresh={refreshParentPortalData}
+                                      />
+                                    </div>
+                                  )}
+                                  {(unlockSource === "student_override" || unlockSource === "class_override" || activeCatEval?.hasPostSubmitUnlock) && (
+                                    <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-900">
+                                      <Unlock className="w-4 h-4 text-emerald-700 shrink-0" />
+                                      <span>
+                                        {activeCatEval?.hasPostSubmitUnlock
+                                          ? `തിരുത്തലിനായി ഈ ${catLabelMl} വിഭാഗം താൽക്കാലികമായി തുറന്നിരിക്കുന്നു. പരിശോധിച്ച് സമർപ്പിക്കുക.`
+                                          : unlockSource === "student_override"
+                                          ? `ഈ കുട്ടിക്കായി പ്രത്യേക സമയം അനുവദിച്ചിരിക്കുന്നു${extendedUntil ? ` (${formatDeadlineDisplayMl(extendedUntil)} വരെ)` : ""}.`
+                                          : `ക്ലാസ്സിനായി സമയം നീട്ടി അനുവദിച്ചിരിക്കുന്നു${extendedUntil ? ` (${formatDeadlineDisplayMl(extendedUntil)} വരെ)` : ""}.`}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="space-y-4">
+                                    {fixedOpen.length > 0 ? (
+                                      <>
+                                        <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-3">
+                                          <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                                            <div className="min-w-0">
+                                              <p className="text-sm font-extrabold text-emerald-950">
+                                                {fixedOpen.length} ചോദ്യങ്ങൾ രേഖപ്പെടുത്താനുണ്ട്
+                                              </p>
+                                              <p className="text-xs font-semibold text-emerald-800/90 mt-0.5">
+                                                {completedCatQuestions}/{fixedOpen.length} പൂർത്തിയായി · സ്കോർ {Number(catEarnedPts.toFixed(2))}/{Number(catMaxPts.toFixed(2))} pt
+                                              </p>
+                                            </div>
+                                          </div>
+                                          <p className="text-xs text-emerald-900/85 leading-relaxed">
+                                            മറ്റു വിവരങ്ങളൊന്നും ശ്രദ്ധ തിരിക്കാതെ, ഓരോ ചോദ്യവും ഇടത്-വലത് സ്വൈപ്പ് ചെയ്ത് വേഗത്തിൽ അടയാളപ്പെടുത്താൻ ഫോക്കസ് വ്യൂ തുറക്കുക.
+                                          </p>
+                                          <button
+                                            type="button"
+                                            onClick={() => setIsTarbiyahFocusMode(true)}
+                                            className="w-full min-h-[48px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-sm"
+                                          >
+                                            <HeartHandshake className="w-4 h-4 shrink-0" />
+                                            <span>
+                                              {completedCatQuestions > 0
+                                                ? "തുടർന്ന് രേഖപ്പെടുത്തുക (ഫോക്കസ് വ്യൂ)"
+                                                : "ഇപ്പോൾ രേഖപ്പെടുത്തുക (ഫോക്കസ് വ്യൂ)"}
+                                            </span>
+                                            <ChevronRight className="w-4 h-4 shrink-0" />
+                                          </button>
+                                        </div>
+
+                                        {isTarbiyahFocusMode && (
+                                          <ParentTarbiyahSwipeDeck
+                                            variant="focus"
+                                            resetKey={`${activeChild.student.id}::${tc.id || "c"}::${curCad}`}
+                                            studentId={activeChild.student.id}
+                                            studentName={activeChild.student.name}
+                                            cycle={tc as Partial<TarbiyahCycle>}
+                                            record={rec}
+                                            curCad={curCad}
+                                            catLabelMl={catLabelMl}
+                                            fixedOpen={fixedOpen}
+                                            tarScores={tarScores}
+                                            tarBonusChecked={tarBonusChecked}
+                                            tarParentName={tarParentName}
+                                            setTarParentName={setTarParentName}
+                                            defaultParentNameFallback={activeChild.student.fatherName || "രക്ഷിതാവ്"}
+                                            tarDeclaration={tarDeclaration}
+                                            setTarDeclaration={setTarDeclaration}
+                                            isGamifiedTerm={isGamifiedTerm}
+                                            catEarnedPts={Number(catEarnedPts.toFixed(2))}
+                                            catMaxPts={Number(catMaxPts.toFixed(2))}
+                                            tarSubmitting={tarSubmitting}
+                                            activeSlotLabelMl={activeSlotForCat?.labelMl}
+                                            sfxMuted={gamifiedSfxMuted}
+                                            onToggleMute={toggleGamifiedMute}
+                                            hudBumpKey={gamifiedHudBumpKey}
+                                            onCloseFocus={() => setIsTarbiyahFocusMode(false)}
+                                            focusCountdownNode={
+                                              urgentCountdown.targetIso ? (
+                                                <LiveCountdownTimer
+                                                  refreshNonce={timerRefreshTick}
+                                                  target={urgentCountdown.targetIso}
+                                                  variant="compact"
+                                                  tone="emerald"
+                                                  expiredLabel="സമയം തീർന്നു"
+                                                  refreshLabel="റീഫ്രഷ്"
+                                                  onRefresh={refreshParentPortalData}
+                                                  className="py-1 px-2 text-[11px]"
+                                                />
+                                              ) : null
+                                            }
+                                            fireGamifiedWidgetFeedback={isGamifiedTerm ? fireGamifiedWidgetFeedback : undefined}
+                                            onChangeScore={(q, val) => {
+                                              const nextScores = { ...tarScores, [q.id]: val };
+                                              checkCatFullMilestone(nextScores, tarBonusChecked);
+                                              setTarScores(nextScores);
+                                            }}
+                                            onToggleBonus={(q, next) => {
+                                              const nextBonus = {
+                                                ...tarBonusChecked,
+                                                [q.id]: next,
+                                              };
+                                              checkCatFullMilestone(tarScores, nextBonus);
+                                              setTarBonusChecked(nextBonus);
+                                            }}
+                                            onSubmitCategory={() => {
+                                              setPendingSubmitCadence(curCad);
+                                              handleConfirmSubmitTarbiyah(curCad);
+                                            }}
+                                          />
+                                        )}
+                                      </>
+                                    ) : (
+                                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600 flex items-center justify-center gap-2">
+                                        <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                                        <span>ഈ വിഭാഗത്തിൽ നിലവിൽ എൻട്രി തുറന്നിട്ടില്ല</span>
+                                      </div>
+                                    )}
+
+                                    {lockedOrClosed.length > 0 && (
+                                      <div className="space-y-2.5">
+                                        <div className="flex items-center justify-between gap-2 px-1">
+                                          <h4 className="text-xs font-extrabold text-slate-600">
+                                            നിലവിൽ തുറക്കാത്തത് / അവധി ({lockedOrClosed.length})
+                                          </h4>
+                                          <span className="text-[11px] font-semibold text-slate-500">
+                                            വായിക്കാൻ മാത്രം
+                                          </span>
+                                        </div>
+                                        <div className="space-y-2.5">
+                                          {lockedOrClosed.map((item, idx) =>
+                                            renderParentQuestionCard(
+                                              item,
+                                              fixedOpen.length + idx,
+                                              false
+                                            )
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {pastPeriodHistory.length > 0 && !(hasMultiDayCalendar && curCad === "daily") && (
+                                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                                            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                            <span>മുൻ പിരീഡുകൾ (ലോക്കാണ്)</span>
+                                          </p>
+                                          <span className="text-[11px] font-semibold text-slate-500">
+                                            പഴയ പിരീഡ് തിരുത്താനാവില്ല
+                                          </span>
+                                        </div>
+                                        <div className="divide-y divide-slate-200/70 text-[11px] tabular-nums">
+                                          {pastPeriodHistory.map((entry) => (
+                                            <div key={entry.periodKey} className="py-1.5 flex items-center justify-between gap-2">
+                                              <span className="font-bold text-slate-700">
+                                                {entry.labelMl}
+                                              </span>
+                                              <span
+                                                className={`font-mono font-bold ${
+                                                  entry.status === "skipped" ? "text-amber-700" : "text-slate-800"
+                                                }`}
+                                              >
+                                                {entry.status === "skipped" ? "അവധി / ഒഴിവാക്കി" : `${entry.earnedPoints} pt`}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </>
                               )}
-                            </>
-                          );
-                        })()}
-                      </div>
+                            </div>
+
+                            {hasMultiDayCalendar && (
+                              <div className="lg:col-span-5">
+                                <ParentProgramCalendarPanel
+                                  cycle={tc as Partial<TarbiyahCycle>}
+                                  parentQuestions={parentTarbiyahQuestions}
+                                  allQuestions={tc.questions}
+                                  record={rec}
+                                  days={calendarData.days}
+                                  upcomingDays={calendarData.upcomingDays}
+                                  summary={calendarData.summary}
+                                  todayYmd={calendarData.todayYmd}
+                                  isPublishedBySadar={isPublishedBySadar}
+                                  showTeacherMarks={showTeacherMarks}
+                                  showQuestionBreakdown={showQuestionBreakdown}
+                                  isTodayStillOpen={
+                                    !isEntryLocked &&
+                                    Boolean(categoryEvalsByCad.get("daily")?.fixedOpen.length) &&
+                                    !categoryEvalsByCad.get("daily")?.isCategoryLocked
+                                  }
+                                  onJumpToTodayEntry={() => {
+                                    setActiveParentCadenceTab("daily");
+                                    if (typeof document !== "undefined") {
+                                      document
+                                        .getElementById("parent-tarbiyah-entry-card")
+                                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                    }
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Published Teacher Report (Strictly only when published & showTeacherMarks) */}
                       {isPublishedBySadar &&
@@ -5164,7 +6393,11 @@ export default function ParentPortal({
                           const dayNum = Number(row.dayNum ?? row.day ?? i + 1);
                           const daySeat = isSeatingPub && isDailyShuffle ? att.dailySeating?.[dayNum] : null;
                           return (
-                            <div key={i} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                            <div
+                              key={i}
+                              style={{ "--stagger-i": i } as React.CSSProperties}
+                              className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs animate-stagger-item hover:bg-slate-50/70 transition-colors"
+                            >
                               <div className="min-w-0">
                                 <span className="font-mono font-bold text-slate-500 mr-2 tabular-nums">
                                   Day {dayNum}
@@ -5228,7 +6461,21 @@ export default function ParentPortal({
       )}
 
       {/* ========================= MODAL 1: TARBIYAH PREVIEW & VERIFY CONFIRMATION ========================= */}
-      {confirmTarSubmitOpen && activeChild && (
+      {confirmTarSubmitOpen && activeChild && (() => {
+        const modalCadence: TarbiyahCadenceBucketKey = pendingSubmitCadence || activeParentCadence;
+        const modalCadLabel = getCadenceShortMl(modalCadence);
+        const modalQs = parentTarbiyahQuestions.filter((q) => getQuestionCadenceBucket(q) === modalCadence);
+        const modalEarned = modalQs.reduce((s, q) => {
+          const base = tarScores[q.id] || 0;
+          const bMax = computeQuestionBonusMaxPoints(q);
+          const bonus = bMax > 0 && tarBonusChecked[q.id] ? bMax : 0;
+          return s + base + bonus;
+        }, 0);
+        const modalMax = modalQs.reduce(
+          (s, q) => s + computeQuestionBaseMaxPoints(q) + computeQuestionBonusMaxPoints(q),
+          0
+        );
+        return (
         <div
           className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setConfirmTarSubmitOpen(false)}
@@ -5244,7 +6491,7 @@ export default function ParentPortal({
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-extrabold text-sm text-slate-900 truncate">
-                    തർബിയ്യത്ത് വിവരങ്ങൾ പരിശോധിക്കുക
+                    {modalCadLabel} · തർബിയ്യത്ത് വിവരങ്ങൾ പരിശോധിക്കുക
                   </h3>
                   <p className="text-[11px] text-slate-500 truncate">
                     {activeChild.student.name} · വിലയിരുത്തുന്നത്: {tarParentName.trim() || activeChild.student.fatherName || "രക്ഷിതാവ്"}
@@ -5262,14 +6509,14 @@ export default function ParentPortal({
 
             <div className="p-5 overflow-y-auto space-y-3.5 text-xs">
               <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
-                <span className="font-bold text-emerald-900">രക്ഷിതാവിന്റെ ആകെ പോയിന്റ്:</span>
+                <span className="font-bold text-emerald-900">{modalCadLabel} പോയിന്റ്:</span>
                 <strong className="font-mono text-base font-black text-emerald-800 tabular-nums">
-                  {earnedParentTarbiyah} / {maxParentTarbiyah}
+                  {modalEarned} / {modalMax}
                 </strong>
               </div>
 
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
-                {parentTarbiyahQuestions.map((q, idx) => {
+                {modalQs.map((q, idx) => {
                   const baseVal = tarScores[q.id] || 0;
                   const bonusMax = computeQuestionBonusMaxPoints(q);
                   const bonusVal = q.bonusConfig?.enabled && tarBonusChecked[q.id] ? bonusMax : 0;
@@ -5296,7 +6543,9 @@ export default function ParentPortal({
               <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 font-bold flex items-start gap-2">
                 <Lock className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
                 <span>
-                  സമർപ്പിച്ചതിന് ശേഷം തിരുത്തലുകൾ അനുവദനീയമല്ല. വിവരങ്ങൾ കൃത്യമാണെന്ന് ഉറപ്പാക്കുക.
+                  {activeTarbiyahCycle?.allowParentEditBeforeDeadline
+                    ? "സമർപ്പിച്ചതിന് ശേഷം അവസാന തീയതിക്ക് മുമ്പ് തിരുത്താവുന്നതാണ്."
+                    : `സമർപ്പിച്ച ഉടൻ ഈ ${modalCadLabel} വിഭാഗം ലോക്ക് ആകുന്നതാണ്. തിരുത്തണമെങ്കിൽ സദർ ഉസ്താദിന്റെയോ (അനുമതിയുള്ള) ക്ലാസ് ഉസ്താദിന്റെയോ അൺലോക്ക് ആവശ്യമാണ്.`}
                 </span>
               </div>
 
@@ -5324,16 +6573,21 @@ export default function ParentPortal({
               <button
                 type="button"
                 disabled={!tarDeclaration || tarSubmitting}
-                onClick={handleConfirmSubmitTarbiyah}
-                className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                onClick={() => handleConfirmSubmitTarbiyah()}
+                className={`min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-65 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition ${tarSubmitting ? "btn-saving-active" : ""}`}
               >
-                <Send className="w-4 h-4" />
-                <span>ഉറപ്പാണ്, സമർപ്പിക്കുക</span>
+                <SavingButtonContent
+                  isSaving={tarSubmitting}
+                  savingLabel="സേവ് ചെയ്യുന്നു..."
+                  idleLabel="ഉറപ്പാണ്, Submit & Lock ചെയ്യുക"
+                  icon={<Send className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ========================= MODAL: REQUEST PIN RESET (USTHAD APPROVAL) ========================= */}
       {isResetPinOpen && (() => {
@@ -5493,10 +6747,14 @@ export default function ParentPortal({
                         type="button"
                         disabled={isResettingPin || !resetNewPin || !resetConfirmPin}
                         onClick={handleConfirmPinReset}
-                        className="w-full min-h-[46px] rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
+                        className={`w-full min-h-[46px] rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-65 transition ${isResettingPin ? "btn-saving-active" : ""}`}
                       >
-                        <KeyRound className="w-4 h-4" />
-                        <span>{isResettingPin ? "സമർപ്പിക്കുന്നു..." : "അപേക്ഷ സമർപ്പിക്കുക (Request PIN Reset)"}</span>
+                        <SavingButtonContent
+                          isSaving={isResettingPin}
+                          savingLabel="സമർപ്പിക്കുന്നു..."
+                          idleLabel="അപേക്ഷ സമർപ്പിക്കുക (Request PIN Reset)"
+                          icon={<KeyRound className="w-4 h-4 shrink-0" />}
+                        />
                       </button>
 
                       <a
@@ -5527,8 +6785,18 @@ export default function ParentPortal({
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl overflow-hidden animate-tarbiyah-pop"
           >
-            <div className="px-5 pt-6 pb-4 text-center bg-gradient-to-b from-emerald-50/90 to-white border-b border-slate-100">
-              <div className="w-20 h-20 mx-auto mb-3 rounded-full bg-emerald-100/80 flex items-center justify-center">
+            <div
+              className={`px-5 pt-6 pb-4 text-center border-b border-slate-100 ${
+                activeTarbiyahCycle?.uiStyle === "gamified"
+                  ? "bg-gradient-to-b from-amber-50/95 via-emerald-50/60 to-white"
+                  : "bg-gradient-to-b from-emerald-50/90 to-white"
+              }`}
+            >
+              <div
+                className={`w-20 h-20 mx-auto mb-3 rounded-full flex items-center justify-center ${
+                  activeTarbiyahCycle?.uiStyle === "gamified" ? "bg-amber-100/90" : "bg-emerald-100/80"
+                }`}
+              >
                 <svg
                   viewBox="0 0 72 72"
                   className="w-16 h-16"
@@ -5561,7 +6829,11 @@ export default function ParentPortal({
                 തർബിയ്യത്ത് സമർപ്പിച്ചു
               </h3>
               <p className="text-xs font-semibold text-emerald-700 mt-0.5">
-                വിലയിരുത്തൽ രേഖ വിജയകരമായി രേഖപ്പെടുത്തി
+                {dataSourceMode === "demo"
+                  ? "✓ ഡെമോ പ്രിവ്യൂവിൽ രേഖപ്പെടുത്തി"
+                  : dataSourceMode === "local"
+                  ? "✓ ലോക്കൽ ഹബ്ബിൽ സേവ് ആയി"
+                  : "✓ സർവറിൽ സുരക്ഷിതമായി സേവ് ആയി"}
               </p>
             </div>
 
@@ -5959,6 +7231,9 @@ export default function ParentPortal({
           </div>
         );
       })()}
+
+      <TarbiyahFlyingParticles particles={floatingParticles} />
+      <TarbiyahConfettiCanvas burstKey={gamifiedConfettiKey} />
     </div>
   );
 }

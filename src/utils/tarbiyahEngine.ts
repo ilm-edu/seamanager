@@ -23,9 +23,12 @@ import {
   recalculateStudentTarbiyahRecord,
 } from "../types";
 import { parseDeadlineTimestampMs } from "./deadlineTime";
-import { getLocalMadrasaResults } from "../components/ResultManager";
-import { calculateStudentOverallResult } from "./resultUtils";
-import { getQuestionCadence, hasPendingQuestionsInActivePeriod } from "./tarbiyahCadence";
+import { calculateStudentOverallResult, getLocalMadrasaResults } from "./resultUtils";
+import {
+  evaluateSideActivePeriodCompletion,
+  hasPendingQuestionsInActivePeriod,
+} from "./tarbiyahCadence";
+import { formatUsthadAssignmentsSummary, getUsthadAssignedCohorts } from "./centralHubSync";
 
 export const DEFAULT_CYCLE_NAMES = [
   "1-ആം മാസം (റബീഉൽ അവ്വൽ മൂല്യനിർണ്ണയം)",
@@ -117,6 +120,13 @@ export const DEFAULT_TARBIYAH_QUESTIONS: TarbiyahQuestion[] = [
     answerType: "namaz_options",
     cadence: "daily",
     maxPoints: 10,
+    namazConfig: {
+      mode: "five_waqt",
+      fardPoints: { jamaath: 2, adaa: 1.5, qaza: 1, missed: 0 },
+      rawatibPoints: 1,
+      rawatibWaqtConfig: { subh: true, dhuhrBefore: true, dhuhrAfter: true, asr: false, maghrib: true, isha: true },
+      extraWaqtItems: [],
+    },
     options: [
       { label: "jamaath", labelMl: "ജമാഅത്തായി പള്ളിയിൽ", points: 10 },
       { label: "adaa", labelMl: "കൃത്യസമയത്ത് അദാആയി", points: 7 },
@@ -236,6 +246,23 @@ export function cloneTarbiyahQuestions(questions: TarbiyahQuestion[]): TarbiyahQ
     if (q.quickPresets) cloned.quickPresets = [...q.quickPresets];
     if (q.tierLabels) cloned.tierLabels = [...q.tierLabels];
     if (q.bonusConfig) cloned.bonusConfig = { ...q.bonusConfig };
+    if (q.namazConfig) {
+      cloned.namazConfig = {
+        ...q.namazConfig,
+        ...(q.namazConfig.simplePoints ? { simplePoints: { ...q.namazConfig.simplePoints } } : {}),
+        ...(q.namazConfig.fardPoints ? { fardPoints: { ...q.namazConfig.fardPoints } } : {}),
+        ...(q.namazConfig.simpleRawatibWaqts ? { simpleRawatibWaqts: { ...q.namazConfig.simpleRawatibWaqts } } : {}),
+        ...(q.namazConfig.rawatibWaqtConfig ? { rawatibWaqtConfig: { ...q.namazConfig.rawatibWaqtConfig } } : {}),
+        ...(Array.isArray(q.namazConfig.extraWaqtItems)
+          ? {
+              extraWaqtItems: q.namazConfig.extraWaqtItems.map((it) => ({
+                ...it,
+                waqts: Array.isArray(it.waqts) ? [...it.waqts] : [],
+              })),
+            }
+          : {}),
+      };
+    }
     if (hasDailyTime && dailyTime) cloned.dailyTimeBySide = dailyTime;
     return cloned;
   });
@@ -246,12 +273,20 @@ export function createQuestionDefaultsForType(answerType: TarbiyahAnswerType): P
     return {
       answerType,
       cadence: "daily",
-      maxPoints: 10,
+      maxPoints: 15,
+      namazConfig: {
+        mode: "five_waqt_rawatib",
+        simplePoints: { yes: 10, no: 0 },
+        fardPoints: { jamaath: 2, adaa: 1.5, qaza: 1, missed: 0 },
+        rawatibStyle: "simple_binary",
+        rawatibPoints: 1,
+        simpleRawatibWaqts: { subh: true, dhuhr: true, asr: true, maghrib: true, isha: true },
+        rawatibWaqtConfig: { subh: true, dhuhrBefore: true, dhuhrAfter: true, asr: false, maghrib: true, isha: true },
+        extraWaqtItems: [],
+      },
       options: [
-        { label: "jamaath", labelMl: "ജമാഅത്തായി പള്ളിയിൽ", points: 10 },
-        { label: "adaa", labelMl: "കൃത്യസമയത്ത് അദാആയി", points: 7 },
-        { label: "qaza", labelMl: "ഖളാആയി നിസ്കരിച്ചു", points: 4 },
-        { label: "missed", labelMl: "ഉപേക്ഷിച്ചു / നിർവ്വഹിച്ചില്ല", points: 0 },
+        { label: "yes", labelMl: "നിസ്കരിച്ചു", points: 10 },
+        { label: "no", labelMl: "ഇല്ല", points: 0 },
       ],
     };
   }
@@ -334,6 +369,7 @@ export function createBlankTarbiyahCycle(params: {
   questions?: TarbiyahQuestion[];
   sortOrder?: number;
   status?: TarbiyahLifecycleStatus;
+  uiStyle?: "classic" | "gamified";
 }): TarbiyahCycle {
   const now = new Date();
   const startDt = params.startDate || now.toISOString().split("T")[0];
@@ -351,6 +387,7 @@ export function createBlankTarbiyahCycle(params: {
     sortOrder,
     cycleNumber: sortOrder,
     status: params.status || "active",
+    uiStyle: params.uiStyle === "gamified" ? "gamified" : "classic",
     title: (params.title || "").trim() || `തർബിയ്യത്ത് പ്രോഗ്രാം ${sortOrder}`,
     frequency: params.frequency || "term_based",
     repeatRule: false,
@@ -364,8 +401,8 @@ export function createBlankTarbiyahCycle(params: {
     isTeacherWindowOpen: true,
     isPublishedBySadar: false,
     isArchived: params.status === "archived",
-    allowParentEditBeforeDeadline: true,
-    allowUsthadParentUnlock: true,
+    allowParentEditBeforeDeadline: false,
+    allowUsthadParentUnlock: false,
     applicableClasses: params.applicableClasses ?? "ALL",
     portalVisibility: {
       mode: params.portalVisibilityMode || "immediate",
@@ -409,12 +446,14 @@ export function deriveCycleLifecycleStatus(
   if (cycle.isArchived || cycle.status === "archived") return "archived";
   if (cycle.status === "draft") return "draft";
   const visEval = evaluateTarbiyahPortalVisibility(cycle, nowMs);
-  if (visEval.status === "upcoming" || cycle.status === "scheduled") {
+  if (visEval.status === "upcoming") {
+    return "scheduled";
+  }
+  if (cycle.status === "scheduled" && cycle.portalVisibility?.mode === "scheduled") {
     const fromMs = cycle.portalVisibility?.visibleFrom
       ? parseDeadlineTimestampMs(cycle.portalVisibility.visibleFrom)
       : null;
     if (fromMs !== null && nowMs < fromMs) return "scheduled";
-    if (cycle.status === "scheduled" && cycle.portalVisibility?.mode === "scheduled") return "scheduled";
   }
   return "active";
 }
@@ -542,10 +581,10 @@ export function computeClassProgressMatrix(
 
     grp.students.forEach((st) => {
       const rec = cycle.records?.[grp.classLevel]?.[st.id] || cycle.records?.[st.classLevel]?.[st.id];
-      const pPeriod = hasPendingQuestionsInActivePeriod(qs, rec, "parent", cycle);
-      const tPeriod = hasPendingQuestionsInActivePeriod(qs, rec, "teacher", cycle);
-      const pDone = pPeriod.openQuestionCount > 0 ? !pPeriod.hasPending : hasTarbiyahParentCompleted(rec);
-      const tDone = tPeriod.openQuestionCount > 0 ? !tPeriod.hasPending : hasTarbiyahTeacherCompleted(rec, qs);
+      const pEval = evaluateSideActivePeriodCompletion(qs, rec, "parent", cycle);
+      const tEval = evaluateSideActivePeriodCompletion(qs, rec, "teacher", cycle);
+      const pDone = pEval.openQuestionCount > 0 ? pEval.isDone : hasTarbiyahParentCompleted(rec);
+      const tDone = tEval.openQuestionCount > 0 ? tEval.isDone : hasTarbiyahTeacherCompleted(rec, qs);
       if (pDone) completedParentsCount++;
       else pendingParents.push(st);
       if (tDone) completedUsthadsCount++;
@@ -598,22 +637,19 @@ export function computeStaffEffortLeaderboard(
   const qs = cycle.questions || [];
   const activeUsthads = (usthads || []).filter((u) => u && u.isActive !== false);
   const rows: StaffEffortRow[] = activeUsthads.map((u) => {
-    const clsList = (
-      Array.isArray(u.assignedClasses) && u.assignedClasses.length > 0
-        ? u.assignedClasses
-        : [u.classLevel]
-    )
-      .filter(Boolean)
-      .map((c) => normalizeTarbiyahClassName(c));
+    const cohorts = getUsthadAssignedCohorts(u).map((c) => ({
+      classLevel: normalizeTarbiyahClassName(c.classLevel),
+      division: c.division && c.division !== "All" ? c.division.trim().toUpperCase() : "All",
+    }));
 
-    const divFilter = u.division && u.division !== "All" ? u.division.trim().toUpperCase() : "";
     const assignedStudents = (students || []).filter((st) => {
       if (!st || st.isActive === false) return false;
       const stCls = normalizeTarbiyahClassName(st.classLevel);
-      if (!clsList.includes(stCls)) return false;
       if (!isClassApplicableToTarbiyahCycle(cycle, stCls)) return false;
-      if (divFilter && String(st.division || "A").trim().toUpperCase() !== divFilter) return false;
-      return true;
+      const stDiv = String(st.division || "A").trim().toUpperCase() || "A";
+      return cohorts.some(
+        (c) => c.classLevel === stCls && (c.division === "All" || c.division === stDiv)
+      );
     });
 
     let evaluatedCount = 0;
@@ -621,12 +657,12 @@ export function computeStaffEffortLeaderboard(
     assignedStudents.forEach((st) => {
       const cls = normalizeTarbiyahClassName(st.classLevel);
       const rec = cycle.records?.[cls]?.[st.id];
-      const tPeriod = hasPendingQuestionsInActivePeriod(qs, rec, "teacher", cycle);
-      const pPeriod = hasPendingQuestionsInActivePeriod(qs, rec, "parent", cycle);
-      const tDone = tPeriod.openQuestionCount > 0
-        ? !tPeriod.hasPending
+      const tEval = evaluateSideActivePeriodCompletion(qs, rec, "teacher", cycle);
+      const pEval = evaluateSideActivePeriodCompletion(qs, rec, "parent", cycle);
+      const tDone = tEval.openQuestionCount > 0
+        ? tEval.isDone
         : hasTarbiyahTeacherCompleted(rec, qs) || hasTarbiyahTeacherProgress(rec, qs);
-      const pDone = pPeriod.openQuestionCount > 0 ? !pPeriod.hasPending : hasTarbiyahParentCompleted(rec);
+      const pDone = pEval.openQuestionCount > 0 ? pEval.isDone : hasTarbiyahParentCompleted(rec);
       if (tDone) evaluatedCount++;
       if (pDone) parentVerifiedCount++;
     });
@@ -636,7 +672,7 @@ export function computeStaffEffortLeaderboard(
       usthadId: u.id,
       usthadName: u.name,
       phone: u.phone,
-      classLabel: clsList.join(", ") + (divFilter ? ` (${divFilter})` : ""),
+      classLabel: formatUsthadAssignmentsSummary(u),
       totalAssigned,
       evaluatedCount,
       parentVerifiedCount,
@@ -701,12 +737,7 @@ export function computeBestStudentStandings(params: {
   const list: RankedTarbiyahStudent[] = eligible.map((st) => {
     const cls = normalizeTarbiyahClassName(st.classLevel);
     const rawRec = cycle.records?.[cls]?.[st.id] || cycle.records?.[st.classLevel]?.[st.id];
-    const hasDailyOrWeekly = qs.some((q) => getQuestionCadence(q) !== "term");
-    const rec = rawRec
-      ? hasDailyOrWeekly
-        ? rawRec
-        : recalculateStudentTarbiyahRecord(rawRec, qs)
-      : undefined;
+    const rec = rawRec ? recalculateStudentTarbiyahRecord(rawRec, qs, cycle) : undefined;
 
     const tarbiyahScore = rec?.totalScore || 0;
     const tarbiyahMaxScore = rec?.maxTotalScore || computeCycleMaxPoints(qs).totalMax || 1;
@@ -915,6 +946,10 @@ export function scrubRecordForParentView(
 ): StudentTarbiyahRecord | null {
   if (!record) return null;
   const pub = evaluateTarbiyahResultPublished(cycle, nowMs);
+  const parentOnlyPeriodLogs = record.periodLogs?.parent
+    ? { parent: record.periodLogs.parent }
+    : undefined;
+
   if (!pub.isPublished) {
     return {
       ...record,
@@ -922,6 +957,7 @@ export function scrubRecordForParentView(
       teacherBonusScores: {},
       teacherEvaluatedAt: undefined,
       teacherEvaluatorName: undefined,
+      periodLogs: parentOnlyPeriodLogs,
       totalTeacherPoints: 0,
       maxTeacherPoints: 0,
       totalScore: record.totalParentPoints || 0,
@@ -936,10 +972,14 @@ export function scrubRecordForParentView(
     };
   }
 
+  const allowTeacherBreakdown = pub.showTeacherMarks && pub.showQuestionBreakdown;
   return {
     ...record,
-    teacherScores: pub.showTeacherMarks && pub.showQuestionBreakdown ? record.teacherScores : {},
-    teacherBonusScores: pub.showTeacherMarks && pub.showQuestionBreakdown ? record.teacherBonusScores : {},
+    teacherScores: allowTeacherBreakdown ? record.teacherScores : {},
+    teacherBonusScores: allowTeacherBreakdown ? record.teacherBonusScores : {},
+    teacherEvaluatedAt: pub.showTeacherMarks ? record.teacherEvaluatedAt : undefined,
+    teacherEvaluatorName: pub.showTeacherMarks ? record.teacherEvaluatorName : undefined,
+    periodLogs: allowTeacherBreakdown ? record.periodLogs : parentOnlyPeriodLogs,
     totalTeacherPoints: pub.showTeacherMarks ? record.totalTeacherPoints : 0,
     maxTeacherPoints: pub.showTeacherMarks ? record.maxTeacherPoints : 0,
     totalScore: pub.showTeacherMarks ? record.totalScore : record.totalParentPoints || 0,
@@ -954,3 +994,64 @@ export function scrubRecordForParentView(
     remarks: pub.showRemarks ? record.remarks : undefined,
   };
 }
+
+export function stampTarbiyahClassRanksInCycle(cycle: TarbiyahCycle): TarbiyahCycle {
+  if (!cycle || !cycle.records) return cycle;
+  const nextRecords: Record<string, Record<string, StudentTarbiyahRecord>> = {};
+
+  Object.entries(cycle.records).forEach(([clsKey, clsRecs]) => {
+    if (!clsRecs || typeof clsRecs !== "object") return;
+    const nextClsRecs: Record<string, StudentTarbiyahRecord> = {};
+    const evaluated: Array<{
+      sid: string;
+      rec: StudentTarbiyahRecord;
+      pct: number;
+      score: number;
+      name: string;
+    }> = [];
+
+    Object.entries(clsRecs).forEach(([sid, rec]) => {
+      if (!rec) return;
+      const hasEval = Boolean(
+        (rec.totalScore || 0) > 0 || rec.parentVerified || rec.teacherEvaluatedAt
+      );
+      if (hasEval) {
+        evaluated.push({
+          sid,
+          rec,
+          pct: Number(rec.percentage) || 0,
+          score: Number(rec.totalScore) || 0,
+          name: String(rec.studentName || ""),
+        });
+      } else {
+        nextClsRecs[sid] = { ...rec, rank: undefined };
+      }
+    });
+
+    evaluated.sort((a, b) => {
+      if (b.pct !== a.pct) return b.pct - a.pct;
+      if (b.score !== a.score) return b.score - a.score;
+      return a.name.localeCompare(b.name);
+    });
+
+    let currentRank = 0;
+    let prevPct = -1;
+    let prevScore = -1;
+    evaluated.forEach((item, idx) => {
+      if (idx === 0 || item.pct !== prevPct || item.score !== prevScore) {
+        currentRank = idx + 1;
+        prevPct = item.pct;
+        prevScore = item.score;
+      }
+      nextClsRecs[item.sid] = { ...item.rec, rank: currentRank };
+    });
+
+    nextRecords[clsKey] = nextClsRecs;
+  });
+
+  return {
+    ...cycle,
+    records: nextRecords,
+  };
+}
+

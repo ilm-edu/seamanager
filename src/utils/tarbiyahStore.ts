@@ -1,10 +1,20 @@
 import {
+  StudentTarbiyahRecord,
   TarbiyahCycle,
+  TarbiyahPeriodLogEntry,
+  TarbiyahQuestion,
   normalizeTarbiyahMadrasaId,
+  recalculateStudentTarbiyahRecord,
 } from "../types";
 import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import { doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
-import { getFirebaseAuthHeaders } from "./adminAuthHeaders";
+import { getFirebaseAuthHeaders, dispatchDeviceRevokedSignal } from "./adminAuthHeaders";
+import {
+  computeFastDigest,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./firestoreQuotaGuard";
 
 export const TARBIYAH_V2_CLEAN_SLATE_KEY = "tarbiyah_v2_clean_slate_done";
 
@@ -140,11 +150,242 @@ export function collectStoredTarbiyahCycles(madrasaId?: string | null): Tarbiyah
   return loadTarbiyahV2Store(madrasaId).cycles;
 }
 
+function mergePeriodLogsSideMap(
+  exSide?: Record<string, Record<string, TarbiyahPeriodLogEntry>>,
+  inSide?: Record<string, Record<string, TarbiyahPeriodLogEntry>>
+): Record<string, Record<string, TarbiyahPeriodLogEntry>> | undefined {
+  if (!exSide && !inSide) return undefined;
+  const ex = exSide && typeof exSide === "object" ? exSide : {};
+  const inc = inSide && typeof inSide === "object" ? inSide : {};
+  const allPks = new Set([...Object.keys(ex), ...Object.keys(inc)]);
+  if (allPks.size === 0) return undefined;
+  const out: Record<string, Record<string, TarbiyahPeriodLogEntry>> = {};
+  allPks.forEach((pk) => {
+    const exPk = ex[pk] && typeof ex[pk] === "object" ? ex[pk] : {};
+    const inPk = inc[pk] && typeof inc[pk] === "object" ? inc[pk] : {};
+    const allQids = new Set([...Object.keys(exPk), ...Object.keys(inPk)]);
+    const nextPk: Record<string, TarbiyahPeriodLogEntry> = {};
+    allQids.forEach((qid) => {
+      const exE = exPk[qid];
+      const inE = inPk[qid];
+      if (!inE) {
+        if (exE) nextPk[qid] = exE;
+        return;
+      }
+      if (!exE) {
+        nextPk[qid] = inE;
+        return;
+      }
+      const exTs = exE.updatedAt ? Date.parse(exE.updatedAt) || 0 : 0;
+      const inTs = inE.updatedAt ? Date.parse(inE.updatedAt) || 0 : 0;
+      nextPk[qid] = exTs > inTs ? exE : inE;
+    });
+    if (Object.keys(nextPk).length > 0) out[pk] = nextPk;
+  });
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function mergeTarbiyahStudentRecords(
+  exRec: StudentTarbiyahRecord | undefined | null,
+  inRec: StudentTarbiyahRecord | undefined | null,
+  questions?: TarbiyahQuestion[],
+  cycle?: Partial<TarbiyahCycle> | null
+): StudentTarbiyahRecord {
+  if (!inRec) return exRec as StudentTarbiyahRecord;
+  if (!exRec) return inRec;
+
+  const exPTime = exRec.parentEvaluatedAt ? Date.parse(exRec.parentEvaluatedAt) || 0 : 0;
+  const inPTime = inRec.parentEvaluatedAt ? Date.parse(inRec.parentEvaluatedAt) || 0 : 0;
+  const takeExParent = Boolean(
+    exRec.parentVerified && (!inRec.parentVerified || exPTime > inPTime)
+  );
+
+  const exTTime = exRec.teacherEvaluatedAt ? Date.parse(exRec.teacherEvaluatedAt) || 0 : 0;
+  const inTTime = inRec.teacherEvaluatedAt ? Date.parse(inRec.teacherEvaluatedAt) || 0 : 0;
+  const exHasTeacher = Boolean(
+    exRec.teacherEvaluatedAt || Object.keys(exRec.teacherScores || {}).length > 0
+  );
+  const inHasTeacher = Boolean(
+    inRec.teacherEvaluatedAt || Object.keys(inRec.teacherScores || {}).length > 0
+  );
+  const takeExTeacher = Boolean(exHasTeacher && (!inHasTeacher || exTTime > inTTime));
+
+  const pSrc = takeExParent ? exRec : inRec;
+  const tSrc = takeExTeacher ? exRec : inRec;
+
+  const mergedParentLogs = mergePeriodLogsSideMap(exRec.periodLogs?.parent, inRec.periodLogs?.parent);
+  const mergedTeacherLogs = mergePeriodLogsSideMap(exRec.periodLogs?.teacher, inRec.periodLogs?.teacher);
+  const mergedPeriodLogs =
+    mergedParentLogs || mergedTeacherLogs
+      ? {
+          ...(mergedParentLogs ? { parent: mergedParentLogs } : {}),
+          ...(mergedTeacherLogs ? { teacher: mergedTeacherLogs } : {}),
+        }
+      : undefined;
+
+  const nextParentBonus = { ...(pSrc.parentBonusScores || {}) };
+  const nextTeacherBonus = { ...(tSrc.teacherBonusScores || {}) };
+  const sumVals = (m: Record<string, number>) =>
+    Object.values(m).reduce((s, v) => s + (Number(v) || 0), 0);
+  const fallbackBonusTotal = sumVals(nextParentBonus) + sumVals(nextTeacherBonus);
+
+  const base: StudentTarbiyahRecord = {
+    ...inRec,
+    parentScores: { ...(pSrc.parentScores || {}) },
+    ...(Object.keys(nextParentBonus).length > 0 ? { parentBonusScores: nextParentBonus } : {}),
+    parentVerified: Boolean(pSrc.parentVerified),
+    parentEvaluatedAt: pSrc.parentEvaluatedAt,
+    termEvaluatedAt: pSrc.termEvaluatedAt,
+    parentEvaluatorName: pSrc.parentEvaluatorName,
+    totalParentPoints: Number(pSrc.totalParentPoints) || 0,
+    maxParentPoints: Number(pSrc.maxParentPoints) || 0,
+    teacherScores: { ...(tSrc.teacherScores || {}) },
+    ...(Object.keys(nextTeacherBonus).length > 0 ? { teacherBonusScores: nextTeacherBonus } : {}),
+    teacherEvaluatedAt: tSrc.teacherEvaluatedAt,
+    teacherEvaluatorName: tSrc.teacherEvaluatorName,
+    totalTeacherPoints: Number(tSrc.totalTeacherPoints) || 0,
+    maxTeacherPoints: Number(tSrc.maxTeacherPoints) || 0,
+    ...(mergedPeriodLogs ? { periodLogs: mergedPeriodLogs } : {}),
+    bonusPointsTotal: fallbackBonusTotal,
+    totalScore: (Number(pSrc.totalParentPoints) || 0) + (Number(tSrc.totalTeacherPoints) || 0),
+    maxTotalScore: (Number(pSrc.maxParentPoints) || 0) + (Number(tSrc.maxTeacherPoints) || 0),
+    remarks: pSrc.remarks ?? tSrc.remarks ?? inRec.remarks ?? exRec.remarks,
+    customPin: exRec.customPin ?? inRec.customPin,
+    accessPin: exRec.accessPin ?? inRec.accessPin,
+  };
+
+  if (Array.isArray(questions) && questions.length > 0) {
+    return recalculateStudentTarbiyahRecord(base, questions, cycle);
+  }
+  return {
+    ...base,
+    percentage: base.maxTotalScore > 0 ? Math.round((base.totalScore / base.maxTotalScore) * 100) : 0,
+  };
+}
+
+export function mergeTarbiyahCyclesClient(
+  existingCycle: TarbiyahCycle,
+  incomingCycle: TarbiyahCycle
+): TarbiyahCycle {
+  if (!existingCycle || existingCycle.id !== incomingCycle.id) return incomingCycle;
+  const exNewerMeta = (existingCycle.updatedAt || "") > (incomingCycle.updatedAt || "");
+  const metaSrc = exNewerMeta ? existingCycle : incomingCycle;
+  const qs =
+    Array.isArray(metaSrc.questions) && metaSrc.questions.length > 0
+      ? metaSrc.questions
+      : Array.isArray(existingCycle.questions)
+      ? existingCycle.questions
+      : incomingCycle.questions || [];
+
+  const exRecs = existingCycle.records || {};
+  const inRecs = incomingCycle.records || {};
+  const allClasses = new Set([...Object.keys(exRecs), ...Object.keys(inRecs)]);
+  const mergedRecords: Record<string, Record<string, StudentTarbiyahRecord>> = {};
+
+  allClasses.forEach((cls) => {
+    const exCls = exRecs[cls] || {};
+    const inCls = inRecs[cls] || {};
+    const allSids = new Set([...Object.keys(exCls), ...Object.keys(inCls)]);
+    const nextCls: Record<string, StudentTarbiyahRecord> = {};
+    allSids.forEach((sid) => {
+      const exR = exCls[sid];
+      const inR = inCls[sid];
+      if (!inR) {
+        if (exR) nextCls[sid] = exR;
+        return;
+      }
+      if (!exR) {
+        nextCls[sid] = inR;
+        return;
+      }
+      nextCls[sid] = mergeTarbiyahStudentRecords(exR, inR, qs, metaSrc);
+    });
+    if (Object.keys(nextCls).length > 0) {
+      mergedRecords[cls] = nextCls;
+    }
+  });
+
+  const mergedHistory =
+    (incomingCycle.publishHistory?.length || 0) >= (existingCycle.publishHistory?.length || 0)
+      ? incomingCycle.publishHistory
+      : existingCycle.publishHistory;
+
+  return {
+    ...metaSrc,
+    ...(Array.isArray(mergedHistory) ? { publishHistory: mergedHistory } : {}),
+    records: mergedRecords,
+  };
+}
+
+export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
+  const rawStr =
+    rawErr instanceof Error
+      ? rawErr.message
+      : typeof rawErr === "string"
+        ? rawErr
+        : String(rawErr || "");
+
+  let innerMsg = rawStr;
+  if (rawStr.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawStr);
+      if (parsed && typeof parsed === "object" && parsed.error) {
+        innerMsg = String(parsed.error);
+      }
+    } catch {}
+  }
+
+  const lower = innerMsg.toLowerCase();
+
+  if (lower.includes("quota exceeded") || lower.includes("resource-exhausted")) {
+    return "വിവരങ്ങൾ ഈ ഉപകരണത്തിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചിട്ടുണ്ട്.";
+  }
+  if (
+    lower.includes("missing or insufficient permissions") ||
+    lower.includes("permission-denied")
+  ) {
+    return "ക്ലൗഡ് ഡാറ്റാബേസ് അനുമതി ലഭിച്ചില്ല (മറ്റൊരു അഡ്മിൻ അക്കൗണ്ടിൽ നിന്നാണ് ഈ ടേം ഉണ്ടാക്കിയതെങ്കിലോ ലോഗിൻ സെഷൻ പുതുക്കേണ്ടതുണ്ടെങ്കിലോ ഇങ്ങനെ വരാം). ദയവായി സൈൻ ഔട്ട് ചെയ്ത് ശരിയായ അക്കൗണ്ടിൽ വീണ്ടും ലോഗിൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.";
+  }
+  if (
+    lower.includes("unauthorized") ||
+    lower.includes("sign in required") ||
+    lower.includes("(401")
+  ) {
+    return "നിങ്ങളുടെ ലോഗിൻ സെഷൻ കാലഹരണപ്പെട്ടിരിക്കുന്നു (401). ദയവായി മുകളിൽ പോയി വീണ്ടും സൈൻ ഇൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.";
+  }
+  if (lower.includes("forbidden") || lower.includes("(403")) {
+    return "ഈ മദ്രസയുടെ തർബിയ്യത്ത് വിവരങ്ങൾ തിരുത്താൻ നിലവിലെ അക്കൗണ്ടിന് അനുമതിയില്ല (403). സ്ഥാപനത്തിന്റെ ഉടമസ്ഥതയുള്ള അക്കൗണ്ടിൽ ലോഗിൻ ചെയ്യുക.";
+  }
+  if (
+    lower.includes("offline") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("network") ||
+    lower.includes("unavailable")
+  ) {
+    return "ഇന്റർനെറ്റ് കണക്ഷൻ അല്ലെങ്കിൽ ക്ലൗഡ് സെർവറുമായുള്ള ബന്ധം താൽക്കാലികമായി തടസ്സപ്പെട്ടിരിക്കുന്നു. കണക്ഷൻ പരിശോധിച്ച് 'വീണ്ടും ശ്രമിക്കുക' അമർത്തുക.";
+  }
+  if (lower.includes("invalid-argument") || lower.includes("document to update")) {
+    return "ഡാറ്റയുടെ ഫോർമാറ്റിലോ ഫീൽഡ് പരിധിയിലോ പൊരുത്തക്കേടുണ്ട് (ഉദാ: പേരിന്റെ നീളമോ ചോദ്യങ്ങളുടെ എണ്ണമോ പരിധി കടന്നു). ദയവായി ക്രമീകരണങ്ങൾ പരിശോധിച്ച് വീണ്ടും സേവ് ചെയ്യുക.";
+  }
+
+  return innerMsg || "ക്ലൗഡിലേക്ക് ഡാറ്റ സേവ് ചെയ്യുന്നതിൽ സാങ്കേതിക തടസ്സം നേരിട്ടു. വീണ്ടും ശ്രമിക്കുക.";
+}
+
 export async function syncTarbiyahCycleToFirestore(
   cycle: TarbiyahCycle,
   ownerUid?: string | null
-): Promise<boolean> {
-  if (!db || !ownerUid || !cycle?.id) return false;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!db || !ownerUid || !cycle?.id) {
+    return {
+      ok: false,
+      error: !ownerUid
+        ? "ക്ലൗഡിൽ സേവ് ചെയ്യാൻ ലോഗിൻ സെഷൻ ആവശ്യമാണ്. ദയവായി വീണ്ടും സൈൻ ഇൻ ചെയ്യുക."
+        : "ടേം ഐഡി കണ്ടെത്താനായില്ല.",
+    };
+  }
+  if (isFirestoreWritesPaused()) {
+    return { ok: true };
+  }
   const path = `tarbiyah_cycles/${cycle.id}`;
   try {
     const payload = stripUndefinedDeep({
@@ -153,46 +394,79 @@ export async function syncTarbiyahCycleToFirestore(
       ownerUid,
       updatedAt: cycle.updatedAt || new Date().toISOString(),
     });
+    const { updatedAt: _omit, ...fpBody } = payload;
+    const digest = computeFastDigest(JSON.stringify(fpBody));
+    const fpKey = `tarbiyah_cycle_fp_${cycle.id}`;
+    try {
+      if (localStorage.getItem(fpKey) === digest) return { ok: true };
+    } catch {}
     await setDoc(doc(db, "tarbiyah_cycles", cycle.id), payload, { merge: false });
-    return true;
+    try { localStorage.setItem(fpKey, digest); } catch {}
+    return { ok: true };
   } catch (err: any) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaCircuitBreaker(err);
+      return { ok: true };
+    }
     const msg = String(err?.message || "");
     if (msg.includes("Missing or insufficient permissions") || err?.code === "permission-denied") {
-      handleFirestoreError(err, OperationType.WRITE, path);
+      try {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      } catch (wrappedErr) {
+        return { ok: false, error: formatTarbiyahPersistenceErrorMl(wrappedErr) };
+      }
     }
-    return false;
+    return { ok: false, error: formatTarbiyahPersistenceErrorMl(err) };
   }
 }
 
 export async function deleteTarbiyahCycleFromFirestore(
   cycleId: string,
   ownerUid?: string | null
-): Promise<boolean> {
-  if (!db || !ownerUid || !cycleId) return false;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!db || !ownerUid || !cycleId) return { ok: false };
+  if (isFirestoreWritesPaused()) {
+    return { ok: true };
+  }
   const path = `tarbiyah_cycles/${cycleId}`;
   try {
     await deleteDoc(doc(db, "tarbiyah_cycles", cycleId));
-    return true;
+    try { localStorage.removeItem(`tarbiyah_cycle_fp_${cycleId}`); } catch {}
+    return { ok: true };
   } catch (err: any) {
-    if (err?.code === "not-found") return true;
+    if (err?.code === "not-found") return { ok: true };
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaCircuitBreaker(err);
+      return { ok: true };
+    }
     const msg = String(err?.message || "");
     if (msg.includes("Missing or insufficient permissions") || err?.code === "permission-denied") {
-      handleFirestoreError(err, OperationType.DELETE, path);
+      try {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      } catch (wrappedErr) {
+        return { ok: false, error: formatTarbiyahPersistenceErrorMl(wrappedErr) };
+      }
     }
-    return false;
+    return { ok: false, error: formatTarbiyahPersistenceErrorMl(err) };
   }
+}
+
+export interface PersistTarbiyahResult {
+  saved: TarbiyahV2Store;
+  success: boolean;
+  error?: string | null;
 }
 
 export async function syncTarbiyahStoreToServer(
   madrasaId: string,
   store: TarbiyahV2Store
-): Promise<void> {
-  if (typeof window === "undefined") return;
+): Promise<{ success: boolean; error?: string }> {
+  if (typeof window === "undefined") return { success: true };
   try {
     const headers = await getFirebaseAuthHeaders();
     const activeCycle =
       store.cycles.find((c) => c.id === store.activeCycleId) || store.cycles[0] || null;
-    await fetch(`/api/tarbiyah/${encodeURIComponent(madrasaId)}`, {
+    const res = await fetch(`/api/tarbiyah/${encodeURIComponent(madrasaId)}`, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -203,7 +477,18 @@ export async function syncTarbiyahStoreToServer(
         deletedIds: store.deletedIds,
       }),
     });
-  } catch {}
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      if (res.status === 401 && errJson?.code === "DEVICE_REVOKED") {
+        dispatchDeviceRevokedSignal();
+      }
+      const rawMsg = errJson?.error || `സെർവർ പിശക് (${res.status} ${res.statusText})`;
+      return { success: false, error: formatTarbiyahPersistenceErrorMl(rawMsg) };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: formatTarbiyahPersistenceErrorMl(err) };
+  }
 }
 
 export async function persistTarbiyahV2Store(params: {
@@ -212,46 +497,75 @@ export async function persistTarbiyahV2Store(params: {
   cycleToCloud?: TarbiyahCycle | null;
   deletedCycleId?: string | null;
   ownerUid?: string | null;
-}): Promise<TarbiyahV2Store> {
+}): Promise<PersistTarbiyahResult> {
   const saved = saveTarbiyahV2StoreLocally(params.madrasaId, params.store);
-  const uid = params.ownerUid || auth?.currentUser?.uid || null;
+  const hasFirebaseAuth = Boolean(auth?.currentUser?.uid);
+  const uid = auth?.currentUser?.uid || params.ownerUid || null;
 
-  await syncTarbiyahStoreToServer(params.madrasaId, saved);
+  const serverRes = await syncTarbiyahStoreToServer(params.madrasaId, saved);
 
-  if (uid) {
+  let cloudError: string | null = null;
+  if (hasFirebaseAuth && uid) {
     if (params.deletedCycleId) {
-      try {
-        await deleteTarbiyahCycleFromFirestore(params.deletedCycleId, uid);
-      } catch {}
+      const delRes = await deleteTarbiyahCycleFromFirestore(params.deletedCycleId, uid);
+      if (!delRes.ok && delRes.error) {
+        cloudError = delRes.error;
+      }
     }
     if (params.cycleToCloud) {
-      try {
-        await syncTarbiyahCycleToFirestore(params.cycleToCloud, uid);
-      } catch {}
+      const syncRes = await syncTarbiyahCycleToFirestore(params.cycleToCloud, uid);
+      if (!syncRes.ok && syncRes.error) {
+        cloudError = syncRes.error;
+      }
     }
-    try {
-      const snapRef = doc(db, "portal_snapshots", uid);
-      const snap = await getDoc(snapRef);
-      if (snap.exists()) {
+    if (!isFirestoreWritesPaused()) {
+      try {
         const activeCycle =
           saved.cycles.find((c) => c.id === saved.activeCycleId) || saved.cycles[0] || null;
-        await setDoc(
-          snapRef,
-          stripUndefinedDeep({
-            id: uid,
-            ownerUid: uid,
-            targetInstId: uid,
-            tarbiyahCycle: activeCycle || null,
-            tarbiyahCyclesList: saved.cycles,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
+        const tarSnapDigest = computeFastDigest(
+          JSON.stringify({ tarbiyahCycle: activeCycle || null, tarbiyahCyclesList: saved.cycles })
         );
+        const tarSnapFpKey = `portal_tarbiyah_fp_${uid}`;
+        let prevTarFp = "";
+        try { prevTarFp = localStorage.getItem(tarSnapFpKey) || ""; } catch {}
+        if (prevTarFp !== tarSnapDigest) {
+          const snapRef = doc(db, "portal_snapshots", uid);
+          const snap = await getDoc(snapRef);
+          if (snap.exists()) {
+            await setDoc(
+              snapRef,
+              stripUndefinedDeep({
+                id: uid,
+                ownerUid: uid,
+                targetInstId: uid,
+                tarbiyahCycle: activeCycle || null,
+                tarbiyahCyclesList: saved.cycles,
+                updatedAt: new Date().toISOString(),
+              }),
+              { merge: true }
+            );
+            try { localStorage.setItem(tarSnapFpKey, tarSnapDigest); } catch {}
+          }
+        }
+      } catch (snapErr: any) {
+        if (isFirestoreQuotaError(snapErr)) {
+          tripFirestoreQuotaCircuitBreaker(snapErr);
+        } else {
+          const msg = String(snapErr?.message || "");
+          if (msg.includes("Missing or insufficient permissions") || snapErr?.code === "permission-denied") {
+            console.warn("Portal snapshot Tarbiyah mirror notice:", msg);
+          }
+        }
       }
-    } catch {}
+    }
   }
 
-  return saved;
+  const finalError = serverRes.error || cloudError || null;
+  return {
+    saved,
+    success: !finalError,
+    error: finalError,
+  };
 }
 
 /**
@@ -297,7 +611,7 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
   } catch {}
 
   const uid = options?.ownerUid || auth?.currentUser?.uid || null;
-  if (!uid || !db) return;
+  if (!uid || !db || isFirestoreWritesPaused()) return;
 
   const cloudFlagKey = `tarbiyah_cloud_v2_purged_${uid}`;
   try {
@@ -308,12 +622,6 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
     const snapRef = doc(db, "portal_snapshots", uid);
     const snap = await getDoc(snapRef);
     const idsToCheck = new Set<string>();
-    const canonicalId = normalizeTarbiyahMadrasaId(options?.madrasaId, null, "default");
-    const yr = String(options?.academicYear || "2025-2026");
-
-    for (let i = 1; i <= 12; i++) {
-      idsToCheck.add(`${canonicalId}_tarbiyah_${yr}_c${i}`);
-    }
 
     let snapshotHasLegacyTarbiyah = false;
     if (snap.exists()) {

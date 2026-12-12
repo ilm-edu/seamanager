@@ -23,6 +23,7 @@ import {
   parseAyahRangeInput,
   saveHifzSyllabus,
 } from "../utils/hifzSyllabus";
+import { SavingButtonContent } from "./SavingProgressLabel";
 
 interface SuperAdminHifzEditorProps {
   onShowToast?: (msg: string, type?: "success" | "error") => void;
@@ -300,16 +301,14 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
               hasUnsavedChanges
                 ? "bg-emerald-600 hover:bg-emerald-500 text-white ring-2 ring-emerald-300"
                 : "bg-emerald-600 hover:bg-emerald-500 text-white"
-            } disabled:opacity-60`}
+            } disabled:opacity-80 ${isSaving ? "btn-saving-active" : ""}`}
           >
-            <Save className="w-4 h-4" />
-            <span>
-              {isSaving
-                ? "സേവ് ചെയ്യുന്നു..."
-                : hasUnsavedChanges
-                ? "മാറ്റങ്ങൾ ക്ലൗഡിൽ സേവ് ചെയ്യുക *"
-                : "ക്ലൗഡിൽ സേവ് ചെയ്യുക"}
-            </span>
+            <SavingButtonContent
+              isSaving={isSaving}
+              savingLabel="സേവ് ചെയ്യുന്നു..."
+              idleLabel={hasUnsavedChanges ? "മാറ്റങ്ങൾ ക്ലൗഡിൽ സേവ് ചെയ്യുക *" : "ക്ലൗഡിൽ സേവ് ചെയ്യുക"}
+              icon={<Save className="w-4 h-4 shrink-0" />}
+            />
           </button>
         </div>
       </div>

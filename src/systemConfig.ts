@@ -1,9 +1,14 @@
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
-import { SuperAdminUser, AccountsUser } from "./types";
+import { SuperAdminUser } from "./types";
 import { getSuperAdminAuthHeaders } from "./utils/adminAuthHeaders";
+import {
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./utils/firestoreQuotaGuard";
 
-export type { SuperAdminUser, AccountsUser };
+export type { SuperAdminUser };
 
 export type AppModuleKey = "seating" | "result" | "tarbiyah";
 export type AppVisibilityStatus = "active" | "coming_soon" | "maintenance" | "hidden";
@@ -21,17 +26,13 @@ export interface AppModuleSetting {
 
 export interface SystemConfig {
   appName: string;
+  supportEmail?: string;
   adminWhatsApp: string;
   adminPhone: string;
   gpayUpiId: string;
   payeeName: string;
-  showPricingInUI: boolean; // default false as requested
-  customPricingNoticeMl: string;
-  customPricingNoticeEn: string;
   supportHours: string;
-  freeDeliveryNoteMl: string;
   superAdmins?: SuperAdminUser[];
-  accountsUsers?: AccountsUser[];
   appModulesStatus?: Record<AppModuleKey, AppModuleSetting>;
   updatedAt?: string;
 }
@@ -78,21 +79,15 @@ export const defaultSuperAdmins: SuperAdminUser[] = [
   }
 ];
 
-export const defaultAccountsUsers: AccountsUser[] = [];
-
 export const defaultSystemConfig: SystemConfig = {
-  appName: "Seat manager ai studio",
+  appName: "Seat Manager",
+  supportEmail: "support@madrasaseating.com",
   adminWhatsApp: "9633465267",
   adminPhone: "9633465267",
   gpayUpiId: "9633465267@okbizaxis",
-  payeeName: "Seat manager ai studio",
-  showPricingInUI: false, // Hidden by default, discussed on WhatsApp
-  customPricingNoticeMl: "വിലവിവരങ്ങൾക്കും നേരിട്ടുള്ള പ്രിന്റിംഗ് ഓർഡറുകൾക്കും WhatsApp വഴി ബന്ധപ്പെടുക.",
-  customPricingNoticeEn: "Contact directly on WhatsApp for printing rates, custom packages & confirmation.",
+  payeeName: "Seat Manager",
   supportHours: "24x7 WhatsApp Support & Instant Help",
-  freeDeliveryNoteMl: "കേരളത്തിലെവിടെയും സ്പീഡ് പോസ്റ്റ് / കൊറിയർ ഡെലിവറി ലഭ്യമാണ്.",
   superAdmins: defaultSuperAdmins,
-  accountsUsers: defaultAccountsUsers,
   appModulesStatus: defaultAppModulesStatus,
 };
 
@@ -106,7 +101,6 @@ export function getLocalSystemConfig(): SystemConfig {
       return { 
         ...defaultSystemConfig, 
         ...parsed,
-        accountsUsers: parsed.accountsUsers || defaultAccountsUsers,
         appModulesStatus: {
           ...defaultAppModulesStatus,
           ...(parsed.appModulesStatus || {})
@@ -136,9 +130,10 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
     } catch (e) {}
   }
 
-  // 1. Try Zero-Cost Server API First (0 Firestore reads)
+  // 1. Try Zero-Cost Server API First (0 Firestore reads), sending Bearer token if signed in
   try {
-    const res = await fetch("/api/system-config");
+    const headers = await getSuperAdminAuthHeaders(false).catch(() => ({} as Record<string, string>));
+    const res = await fetch("/api/system-config", { headers });
     if (res.ok) {
       const result = await res.json();
       if (result.success && result.config) {
@@ -187,10 +182,18 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
   return getLocalSystemConfig();
 }
 
-export async function updateRemoteSystemConfig(config: SystemConfig): Promise<boolean> {
-  saveLocalSystemConfig(config);
-  let firestoreSuccess = false;
-  let serverSuccess = false;
+export interface SystemConfigSyncResult {
+  ok: boolean;
+  firestoreSaved: boolean;
+  serverSaved: boolean;
+  partial: boolean;
+  error?: string;
+}
+
+export async function updateRemoteSystemConfigDetailed(config: SystemConfig): Promise<SystemConfigSyncResult> {
+  let firestoreSaved = false;
+  let serverSaved = false;
+  let lastError: string | undefined;
 
   // Clean undefined properties so Firestore setDoc never throws an unsupported field value error
   const cleanPayload = JSON.parse(JSON.stringify({
@@ -199,12 +202,20 @@ export async function updateRemoteSystemConfig(config: SystemConfig): Promise<bo
   }));
 
   // 1. Save to Cloud Firestore
-  try {
-    const docRef = doc(db, "system_settings", "global_config");
-    await setDoc(docRef, cleanPayload, { merge: true });
-    firestoreSuccess = true;
-  } catch (e) {
-    console.warn("Could not update remote system config on Firestore:", e);
+  if (!isFirestoreWritesPaused()) {
+    try {
+      const docRef = doc(db, "system_settings", "global_config");
+      await setDoc(docRef, cleanPayload, { merge: true });
+      firestoreSaved = true;
+    } catch (e: any) {
+      if (isFirestoreQuotaError(e)) {
+        tripFirestoreQuotaCircuitBreaker(e);
+      }
+      lastError = e?.message || "Firestore sync failed";
+      console.warn("Could not update remote system config on Firestore:", e);
+    }
+  } else {
+    lastError = "Firestore quota paused";
   }
 
   // 2. Save to Server Persistence API
@@ -216,13 +227,34 @@ export async function updateRemoteSystemConfig(config: SystemConfig): Promise<bo
       body: JSON.stringify(cleanPayload)
     });
     if (res.ok) {
-      serverSuccess = true;
+      serverSaved = true;
+    } else {
+      const errBody = await res.json().catch(() => ({}));
+      lastError = errBody?.error || `HTTP ${res.status}`;
     }
-  } catch (e) {
+  } catch (e: any) {
+    lastError = e?.message || "Server API sync failed";
     console.warn("Could not sync system config to server API:", e);
   }
 
-  return firestoreSuccess || serverSuccess;
+  const ok = firestoreSaved || serverSaved;
+  if (ok) {
+    // Only commit to local cache after at least one authoritative remote target confirmed the write
+    saveLocalSystemConfig(cleanPayload);
+  }
+
+  return {
+    ok,
+    firestoreSaved,
+    serverSaved,
+    partial: ok && !(firestoreSaved && serverSaved),
+    error: ok ? (firestoreSaved && serverSaved ? undefined : lastError) : (lastError || "Remote save failed")
+  };
+}
+
+export async function updateRemoteSystemConfig(config: SystemConfig): Promise<boolean> {
+  const res = await updateRemoteSystemConfigDetailed(config);
+  return res.ok;
 }
 
 /**
@@ -267,7 +299,10 @@ export async function addSuperAdminUser(email: string, name?: string, addedBy?: 
     updatedAt: new Date().toISOString()
   };
 
-  await updateRemoteSystemConfig(updatedConfig);
+  const syncRes = await updateRemoteSystemConfigDetailed(updatedConfig);
+  if (!syncRes.ok) {
+    return { success: false, error: syncRes.error || "ക്ലൗഡ്/സെർവർ അനുമതി ലഭ്യമല്ല (Unauthorized / Offline)", list: currentList };
+  }
 
   // Also sync admin record to Firestore /admins/ collection for firestore.rules authorization
   try {
@@ -295,7 +330,7 @@ export async function removeSuperAdminUser(email: string): Promise<{ success: bo
     return { success: false, error: "പ്രൈമറി റൂട്ട് സൂപ്പർ അഡ്മിനെ (Primary Root Admin) ഒഴിവാക്കാൻ കഴിയില്ല.", list: getSuperAdminList() };
   }
 
-  const cfg = await fetchRemoteSystemConfig();
+  const cfg = await fetchRemoteSystemConfig(true);
   const currentList = cfg.superAdmins && cfg.superAdmins.length > 0 ? [...cfg.superAdmins] : [...defaultSuperAdmins];
 
   const target = currentList.find(a => a.email.toLowerCase() === cleanEmail);
@@ -314,7 +349,10 @@ export async function removeSuperAdminUser(email: string): Promise<{ success: bo
     updatedAt: new Date().toISOString()
   };
 
-  await updateRemoteSystemConfig(updatedConfig);
+  const syncRes = await updateRemoteSystemConfigDetailed(updatedConfig);
+  if (!syncRes.ok) {
+    return { success: false, error: syncRes.error || "ക്ലൗഡ്/സെർവർ അപ്ഡേറ്റ് പരാജയപ്പെട്ടു", list: currentList };
+  }
 
   // Remove admin record from Firestore /admins/
   try {
@@ -327,102 +365,14 @@ export async function removeSuperAdminUser(email: string): Promise<{ success: bo
   return { success: true, list: updatedList };
 }
 
-/**
- * Retrieve the current active list of Accounts team users
- */
-export function getAccountsUsersList(): AccountsUser[] {
-  const cfg = getLocalSystemConfig();
-  if (cfg.accountsUsers && cfg.accountsUsers.length > 0) {
-    return cfg.accountsUsers;
-  }
-  return defaultAccountsUsers;
-}
 
-/**
- * Check if an email belongs to an Accounts team member
- */
-export function isAccountsEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  const list = getAccountsUsersList();
-  return list.some(u => u.email.trim().toLowerCase() === clean);
-}
-
-/**
- * Check if an email is either SuperAdmin or Accounts Team
- */
-export function isAccountsOrSuperAdmin(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  if (clean === "edavachalniyas@gmail.com") return true;
-  return isAccountsEmail(clean) || getSuperAdminList().some(a => a.email.trim().toLowerCase() === clean);
-}
-
-/**
- * Add an Accounts team user (Assigned by SuperAdmin)
- */
-export async function addAccountsUser(
-  email: string,
-  name?: string,
-  phone?: string,
-  addedBy?: string
-): Promise<{ success: boolean; error?: string; list: AccountsUser[] }> {
-  const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || !cleanEmail.includes("@")) {
-    return { success: false, error: "സാധുവായ ഇമെയിൽ വിലാസം നൽകുക (Valid Email required)", list: getAccountsUsersList() };
-  }
-
-  const cfg = await fetchRemoteSystemConfig();
-  const currentList = cfg.accountsUsers && cfg.accountsUsers.length > 0 ? [...cfg.accountsUsers] : [...defaultAccountsUsers];
-
-  if (currentList.some(a => a.email.toLowerCase() === cleanEmail)) {
-    return { success: false, error: "ഈ ഇമെയിൽ ഇതിനകം അക്കൗണ്ട്സ് ടീമിൽ ചേർത്തിട്ടുണ്ട്.", list: currentList };
-  }
-
-  const newUser: AccountsUser = {
-    email: cleanEmail,
-    name: name?.trim() || cleanEmail.split("@")[0],
-    phone: phone?.trim() || "",
-    addedAt: new Date().toISOString(),
-    addedBy: addedBy || "edavachalniyas@gmail.com"
-  };
-
-  const updatedList = [...currentList, newUser];
-  const updatedConfig: SystemConfig = {
-    ...cfg,
-    accountsUsers: updatedList,
-    updatedAt: new Date().toISOString()
-  };
-
-  await updateRemoteSystemConfig(updatedConfig);
-  return { success: true, list: updatedList };
-}
-
-/**
- * Remove an Accounts team user
- */
-export async function removeAccountsUser(email: string): Promise<{ success: boolean; error?: string; list: AccountsUser[] }> {
-  const cleanEmail = email.trim().toLowerCase();
-  const cfg = await fetchRemoteSystemConfig();
-  const currentList = cfg.accountsUsers && cfg.accountsUsers.length > 0 ? [...cfg.accountsUsers] : [...defaultAccountsUsers];
-
-  const updatedList = currentList.filter(a => a.email.toLowerCase() !== cleanEmail);
-  const updatedConfig: SystemConfig = {
-    ...cfg,
-    accountsUsers: updatedList,
-    updatedAt: new Date().toISOString()
-  };
-
-  await updateRemoteSystemConfig(updatedConfig);
-  return { success: true, list: updatedList };
-}
 
 /**
  * Generate UPI deep link & QR code image URL
  */
 export function getUpiPaymentDetails(config: SystemConfig, amount?: number, note?: string) {
-  const upiId = config.gpayUpiId || "9633465267@okbizaxis";
-  const name = encodeURIComponent(config.payeeName || "Seat manager ai studio");
+  const upiId = config.gpayUpiId || defaultSystemConfig.gpayUpiId;
+  const name = encodeURIComponent(config.payeeName || config.appName || "Seat Manager");
   const transactionNote = encodeURIComponent(note || "Madrasa Exam Seating Print Order");
   
   let upiUrl = `upi://pay?pa=${upiId}&pn=${name}&tn=${transactionNote}&cu=INR`;
@@ -454,11 +404,11 @@ export function getWhatsAppOrderUrl(config: SystemConfig, details: {
   notes?: string;
   hasPdfReady?: boolean;
 }): string {
-  const phone = (config.adminWhatsApp || "9633465267").replace(/\D/g, "");
+  const phone = (config.adminWhatsApp || defaultSystemConfig.adminWhatsApp || "").replace(/\D/g, "");
   const formattedPhone = phone.startsWith("91") ? phone : `91${phone}`;
 
   const lines = [
-    `*📋 SEAT MANAGER AI STUDIO - PRINT ORDER / INQUIRY*`,
+    `*📋 ${(config.appName || "SEAT MANAGER").toUpperCase()} - PRINT ORDER / INQUIRY*`,
     ``,
     `🏫 *മദ്റസ:* ${details.madrasaName || "Madrasa"}`,
   ];

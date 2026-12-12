@@ -21,6 +21,7 @@ import {
   computeBestStudentStandings,
   computeMasterTermSummary,
   computeQuestionChampions,
+  stampTarbiyahClassRanksInCycle,
 } from "../../utils/tarbiyahEngine";
 import { computeStudentPublishBreakdown } from "../../utils/tarbiyahCadence";
 import {
@@ -107,11 +108,15 @@ export default function SadarRanksPublishTab({
   }, [cycle, students, teamConfig.enableInTarbiyah, teamConfig.separateGenderTeams]);
 
   const handleTogglePublish = () => {
-    onUpdateCycle((prev) => ({
-      ...prev,
-      isPublishedBySadar: !prev.isPublishedBySadar,
-      updatedAt: new Date().toISOString(),
-    }));
+    onUpdateCycle((prev) => {
+      const nextPub = !prev.isPublishedBySadar;
+      const base = {
+        ...prev,
+        isPublishedBySadar: nextPub,
+        updatedAt: new Date().toISOString(),
+      };
+      return nextPub ? stampTarbiyahClassRanksInCycle(base) : base;
+    });
   };
 
   const handleSaveCheckpoint = () => {
@@ -157,12 +162,14 @@ export default function SadarRanksPublishTab({
       periodTotals,
     };
 
-    onUpdateCycle((prev) => ({
-      ...prev,
-      isPublishedBySadar: true,
-      publishHistory: [...(prev.publishHistory || []), cp].slice(-30),
-      updatedAt: nowIso,
-    }));
+    onUpdateCycle((prev) =>
+      stampTarbiyahClassRanksInCycle({
+        ...prev,
+        isPublishedBySadar: true,
+        publishHistory: [...(prev.publishHistory || []), cp].slice(-30),
+        updatedAt: nowIso,
+      })
+    );
     setCheckpointLabel("");
     setCheckpointSavedMsg(true);
     setTimeout(() => setCheckpointSavedMsg(false), 2500);
@@ -239,7 +246,9 @@ export default function SadarRanksPublishTab({
           </button>
         </div>
         {checkpointSavedMsg && (
-          <p className="text-xs font-bold text-emerald-600">✓ പുതിയ ചെക്ക്പോയിന്റ് സ്നാപ്പ്ഷോട്ട് സേവ് ചെയ്തു.</p>
+          <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
+            ⏳ ചെക്ക്പോയിന്റ് തയ്യാറായി — ക്ലൗഡിലേക്ക് ഉറപ്പിക്കാൻ താഴെയുള്ള &ldquo;ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക&rdquo; അമർത്തുക.
+          </p>
         )}
         {(cycle.publishHistory?.length || 0) > 0 && (
           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">

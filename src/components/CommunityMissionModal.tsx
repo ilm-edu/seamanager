@@ -17,7 +17,7 @@ import {
   ShieldCheck
 } from "lucide-react";
 import { Language } from "../translations";
-import { getLocalSystemConfig } from "../systemConfig";
+import { getLocalSystemConfig, defaultSystemConfig } from "../systemConfig";
 
 interface CommunityMissionModalProps {
   isOpen: boolean;
@@ -43,9 +43,9 @@ export default function CommunityMissionModal({
   if (!isOpen) return null;
 
   const sysCfg = getLocalSystemConfig();
-  const cleanPhone = (sysCfg.adminWhatsApp || "9633465267").replace(/\D/g, "");
+  const cleanPhone = (sysCfg.adminWhatsApp || defaultSystemConfig.adminWhatsApp || "").replace(/\D/g, "");
   const formattedWaPhone = cleanPhone.startsWith("91") && cleanPhone.length > 10 ? cleanPhone : `91${cleanPhone}`;
-  const upiId = sysCfg.gpayUpiId || "9633465267@okbizaxis";
+  const upiId = sysCfg.gpayUpiId || defaultSystemConfig.gpayUpiId;
   const supportChatUrl = `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent("അസ്സലാമു അലൈക്കും, മദ്റസ എക്സാം & റിസൾട്ട് പോർട്ടൽ സംബന്ധിച്ച സഹായത്തിനായി ബന്ധപ്പെടുന്നു.")}`;
 
   const handleCopyUPI = () => {

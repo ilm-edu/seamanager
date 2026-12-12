@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
 import {
   Users,
   User,
@@ -67,13 +67,69 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { Student, ExamHall, SeatingResult, HallAllocation, SeatingSeat, OfficialBoardTimetable, DEFAULT_FEE_RULES, TarbiyahCycle, normalizeTarbiyahMadrasaId } from "./types";
+import { mergeTarbiyahStudentRecords } from "./utils/tarbiyahStore";
 import { runSeatingAllocation, compareRollNumbers, evaluateBenchSameClass, BenchSameClassAnalysis, evaluateBenchGender, BenchGenderAnalysis, evaluateBenchDensity, BenchDensityAnalysis, isMaleGender, isFemaleGender } from "./seatingAlgorithm";
 import { playSelectSound, playSwapSuccessSound, playSameClassWarningSound, playCancelSound } from "./soundEffects";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { MeeladFestProvider } from "./context/MeeladFestContext";
-import { MeeladFestSuite } from "./components/meelad/MeeladFestSuite";
+const MeeladFestSuite = lazy(() =>
+  import("./components/meelad/MeeladFestSuite").then((m) => ({ default: m.MeeladFestSuite }))
+);
+import { SavingButtonContent } from "./components/SavingProgressLabel";
 
+
+const BUILTIN_DEFAULT_CLASS_LABELS = new Set([
+  "class usthad signature",
+  "class teacher signature",
+]);
+const BUILTIN_DEFAULT_HEAD_LABELS = new Set([
+  "sadar muallim (seal)",
+  "principal / headmaster (seal)",
+]);
+
+function resolveHydratedSignatureState(
+  source: any,
+  institutionName: string
+): {
+  customized: boolean;
+  classSignatureLabel: string;
+  headSignatureLabel: string;
+} {
+  const auto = getDefaultSignatureLabels(institutionName);
+  const rawClass = (source?.classSignatureLabel ?? source?.madrasaProfile?.classSignatureLabel ?? "").trim();
+  const rawHead = (source?.headSignatureLabel ?? source?.madrasaProfile?.headSignatureLabel ?? "").trim();
+  const rawCustomized = source?.signatureLabelsCustomized ?? source?.madrasaProfile?.signatureLabelsCustomized;
+
+  if (rawCustomized === true) {
+    return {
+      customized: true,
+      classSignatureLabel: rawClass || auto.classSignatureLabel,
+      headSignatureLabel: rawHead || auto.headSignatureLabel,
+    };
+  }
+  if (rawCustomized === false) {
+    return {
+      customized: false,
+      classSignatureLabel: auto.classSignatureLabel,
+      headSignatureLabel: auto.headSignatureLabel,
+    };
+  }
+  const hasCustomClass = Boolean(rawClass) && !BUILTIN_DEFAULT_CLASS_LABELS.has(rawClass.toLowerCase());
+  const hasCustomHead = Boolean(rawHead) && !BUILTIN_DEFAULT_HEAD_LABELS.has(rawHead.toLowerCase());
+  if (hasCustomClass || hasCustomHead) {
+    return {
+      customized: true,
+      classSignatureLabel: rawClass || auto.classSignatureLabel,
+      headSignatureLabel: rawHead || auto.headSignatureLabel,
+    };
+  }
+  return {
+    customized: false,
+    classSignatureLabel: auto.classSignatureLabel,
+    headSignatureLabel: auto.headSignatureLabel,
+  };
+}
 
 // Helper function providing vibrant, consistent color identities for each Madrasa class
 export const getClassColor = (classLevel: string | null | undefined) => {
@@ -213,19 +269,21 @@ export const getClassColor = (classLevel: string | null | undefined) => {
 };
 
 import { postgresSchema, pythonScript, nodeScript } from "./saasDeliverables";
-import PublicPortal from "./components/PublicPortal";
-import SuperAdminPortal from "./components/SuperAdminPortal";
-import LandingPage from "./components/LandingPage";
-import PublicInfoPages, { PublicPageSlug } from "./components/PublicInfoPages";
-import ResultManager, { getLocalMadrasaResults, saveLocalMadrasaResults } from "./components/ResultManager";
-import StudentResultPortal from "./components/StudentResultPortal";
-import PrintableMarklistSheet from "./components/PrintableMarklistSheet";
-import PrintableQpDistributionSheet from "./components/PrintableQpDistributionSheet";
-import TarbiyahManager from "./components/TarbiyahManager";
-import MadrasaCentralHub, { HubTab, MadrasaSectionKey } from "./components/MadrasaCentralHub";
-import FeeHadiyaManager from "./components/FeeHadiyaManager";
-import UsthadPortal from "./components/UsthadPortal";
-import ParentPortal from "./components/ParentPortal";
+const PublicPortal = lazy(() => import("./components/PublicPortal"));
+const SuperAdminPortal = lazy(() => import("./components/SuperAdminPortal"));
+const LandingPage = lazy(() => import("./components/LandingPage"));
+import type { PublicPageSlug } from "./components/PublicInfoPages";
+const PublicInfoPages = lazy(() => import("./components/PublicInfoPages"));
+const ResultManager = lazy(() => import("./components/ResultManager"));
+const StudentResultPortal = lazy(() => import("./components/StudentResultPortal"));
+const PrintableMarklistSheet = lazy(() => import("./components/PrintableMarklistSheet"));
+const PrintableQpDistributionSheet = lazy(() => import("./components/PrintableQpDistributionSheet"));
+const TarbiyahManager = lazy(() => import("./components/TarbiyahManager"));
+import type { HubTab, MadrasaSectionKey } from "./components/MadrasaCentralHub";
+const MadrasaCentralHub = lazy(() => import("./components/MadrasaCentralHub"));
+const FeeHadiyaManager = lazy(() => import("./components/FeeHadiyaManager"));
+const UsthadPortal = lazy(() => import("./components/UsthadPortal"));
+const ParentPortal = lazy(() => import("./components/ParentPortal"));
 import {
   DEMO_MADRASA_PROFILE,
   getDemoStudents,
@@ -241,15 +299,26 @@ import {
   clearDemoRelatedStores,
   setDemoOnboardingDismissed,
 } from "./utils/demoMadrasaSandbox";
-import SamasthaCsvImporterModal from "./components/SamasthaCsvImporterModal";
-import SettingsTab from "./components/SettingsTab";
-import Step1ProfileTab from "./components/Step1ProfileTab";
-import Step2StudentsTab from "./components/Step2StudentsTab";
-import Step3HallsTab from "./components/Step3HallsTab";
-import Step4SeatingTab from "./components/Step4SeatingTab";
-import Step5PrintControls from "./components/Step5PrintControls";
-import { MadrasaExamResult, ExamResultSettings, CentralUsthad, TombstoneEntry, sanitizeAadhaarLast6, PublicAccessSecurity, SiblingSecurityMode, ExamTermType } from "./types";
-import { DEFAULT_EXAM_SETTINGS } from "./utils/resultUtils";
+const SamasthaCsvImporterModal = lazy(() => import("./components/SamasthaCsvImporterModal"));
+const SettingsTab = lazy(() => import("./components/SettingsTab"));
+const Step1ProfileTab = lazy(() => import("./components/Step1ProfileTab"));
+const Step2StudentsTab = lazy(() => import("./components/Step2StudentsTab"));
+const Step3HallsTab = lazy(() => import("./components/Step3HallsTab"));
+const Step4SeatingTab = lazy(() => import("./components/Step4SeatingTab"));
+const Step5PrintControls = lazy(() => import("./components/Step5PrintControls"));
+import {
+  MadrasaExamResult,
+  ExamResultSettings,
+  CentralUsthad,
+  TombstoneEntry,
+  sanitizeAadhaarLast6,
+  PublicAccessSecurity,
+  SiblingSecurityMode,
+  ExamTermType,
+  isSchoolInstitutionName,
+  getDefaultSignatureLabels,
+} from "./types";
+import { DEFAULT_EXAM_SETTINGS, getLocalMadrasaResults, saveLocalMadrasaResults } from "./utils/resultUtils";
 import {
   analyzeTimetableHealth,
   isSuperAdminSyllabus,
@@ -278,6 +347,7 @@ import {
   pullSadarPendingPatches,
   ackSadarPatches,
   normalizeHubClass,
+  normalizeHubDivision,
   buildSeatingSummaryMap,
   buildDailySeatingSummaryMap,
   collectStoredMeeladSnapshot,
@@ -296,23 +366,44 @@ import {
   getStoredTeamSpiritConfig,
   saveStoredTeamSpiritConfig,
 } from "./utils/meeladTeamEngine";
-import { MadrasaLicense } from "./types";
-import { SystemConfig, defaultSystemConfig, getLocalSystemConfig, fetchRemoteSystemConfig, isAccountsEmail } from "./systemConfig";
-import { LicenseActivationModal } from "./components/LicenseActivationModal";
-import { AdminQuickActivateModal } from "./components/AdminQuickActivateModal";
-import WhatsAppShareModal from "./components/WhatsAppShareModal";
-import AuthModal, { SaaSInstitutionProfile } from "./components/AuthModal";
-import HallPlannerModal from "./components/HallPlannerModal";
+import { SystemConfig, defaultSystemConfig, getLocalSystemConfig, fetchRemoteSystemConfig } from "./systemConfig";
+const WhatsAppShareModal = lazy(() => import("./components/WhatsAppShareModal"));
+import type { SaaSInstitutionProfile } from "./components/AuthModal";
+const AuthModal = lazy(() => import("./components/AuthModal"));
+const HallPlannerModal = lazy(() => import("./components/HallPlannerModal"));
 import SaveWorkPromptModal from "./components/SaveWorkPromptModal";
 import FactoryResetModal from "./components/FactoryResetModal";
 import ConfirmModal, { ConfirmDialogOptions } from "./components/ConfirmModal";
 import CommunityMissionModal from "./components/CommunityMissionModal";
-import InstallAppModal from "./components/InstallAppModal";
+const InstallAppModal = lazy(() => import("./components/InstallAppModal"));
 import { MASTER_SUBJECTS_DIRECTORY, getSubjectsForClass, getSeparatedSubjectsForClass, SubjectItem, normalizeClassKey, formatDateWithDay, toDateInputValue, compute7DayExamSlots, ExamDaySlot, saveMasterSubjectsDirectory, getMasterSubjectsDirectory, fetchRemoteSubjectDirectory } from "./data/subjectDirectory";
 import { DEFAULT_OFFICIAL_TIMETABLES } from "./data/defaultTimetables";
-import { AppUserSession, getSavedLocalSession, isSuperAdminEmail, processGoogleRedirectResult, logoutUser } from "./authService";
+import {
+  AppUserSession,
+  getSavedLocalSession,
+  isSuperAdminEmail,
+  processGoogleRedirectResult,
+  logoutUser,
+  registerCurrentDeviceSession,
+  checkDeviceSessionHeartbeat,
+  fetchSyncedWorkspaceSnapshot,
+  pushSyncedWorkspaceSnapshot,
+} from "./authService";
+import {
+  getSuperAdminAuthHeaders,
+  getStoredDeviceSessionToken,
+  clearStoredDeviceSessionCredentials,
+  DEVICE_REVOKED_EVENT,
+} from "./utils/adminAuthHeaders";
 import PortalLoadingSkeleton from "./components/PortalLoadingSkeleton";
 import { auth, db } from "./firebase";
+import {
+  computeFastDigest,
+  clearFirestoreQuotaPause,
+  isFirestoreQuotaError,
+  isFirestoreWritesPaused,
+  tripFirestoreQuotaCircuitBreaker,
+} from "./utils/firestoreQuotaGuard";
 import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
 import { doc, getDoc, setDoc, onSnapshot, serverTimestamp, collection, getDocs } from "firebase/firestore";
 import { convertToArabicName, parseBatchStudentLine } from "./arabicConverter";
@@ -326,7 +417,7 @@ import {
   formatSubject
 } from "./translations";
 
-import AdminCleanupModal from "./components/AdminCleanupModal";
+const AdminCleanupModal = lazy(() => import("./components/AdminCleanupModal"));
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -609,6 +700,58 @@ export default function App() {
   const [madrasaRegNo, setMadrasaRegNo] = useState(() => activeMadrasaObj?.regNo || "");
   const [madrasaPlace, setMadrasaPlace] = useState(() => activeMadrasaObj?.place || "");
   const [madrasaWhatsapp, setMadrasaWhatsapp] = useState(() => activeMadrasaObj?.whatsapp || localStorage.getItem("madrasa_whatsapp") || "");
+  const [signatureLabelsCustomized, setSignatureLabelsCustomized] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("signature_labels_customized") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [classSignatureLabel, setClassSignatureLabel] = useState(() => {
+    try {
+      const isCust = localStorage.getItem("signature_labels_customized") === "true";
+      const stored = localStorage.getItem("class_signature_label");
+      if (isCust && stored) return stored;
+    } catch {}
+    return getDefaultSignatureLabels(activeMadrasaObj?.name || localStorage.getItem("madrasa_name")).classSignatureLabel;
+  });
+  const [headSignatureLabel, setHeadSignatureLabel] = useState(() => {
+    try {
+      const isCust = localStorage.getItem("signature_labels_customized") === "true";
+      const stored = localStorage.getItem("head_signature_label");
+      if (isCust && stored) return stored;
+    } catch {}
+    return getDefaultSignatureLabels(activeMadrasaObj?.name || localStorage.getItem("madrasa_name")).headSignatureLabel;
+  });
+
+  useEffect(() => {
+    if (signatureLabelsCustomized) return;
+    const defaults = getDefaultSignatureLabels(madrasaName);
+    setClassSignatureLabel(defaults.classSignatureLabel);
+    setHeadSignatureLabel(defaults.headSignatureLabel);
+    try {
+      localStorage.setItem("class_signature_label", defaults.classSignatureLabel);
+      localStorage.setItem("head_signature_label", defaults.headSignatureLabel);
+    } catch {}
+  }, [madrasaName, signatureLabelsCustomized]);
+
+  const handleClassSignatureChange = useCallback((val: string) => {
+    setSignatureLabelsCustomized(true);
+    setClassSignatureLabel(val);
+    try {
+      localStorage.setItem("signature_labels_customized", "true");
+      localStorage.setItem("class_signature_label", val);
+    } catch {}
+  }, []);
+
+  const handleHeadSignatureChange = useCallback((val: string) => {
+    setSignatureLabelsCustomized(true);
+    setHeadSignatureLabel(val);
+    try {
+      localStorage.setItem("signature_labels_customized", "true");
+      localStorage.setItem("head_signature_label", val);
+    } catch {}
+  }, []);
 
   const [classShiftMap, setClassShiftMap] = useState<Record<string, "Shift 1" | "Shift 2" | "Shift 3">>(() => {
     return activeMadrasaObj.classShiftMap || {
@@ -708,6 +851,15 @@ export default function App() {
   };
   const [authSaveDataPrompt, setAuthSaveDataPrompt] = useState(false);
   const [isSaveWorkPromptOpen, setIsSaveWorkPromptOpen] = useState(false);
+  const [pendingQrApprovalCode, setPendingQrApprovalCode] = useState<string | null>(() => {
+    try {
+      if (typeof window === "undefined") return null;
+      const code = new URLSearchParams(window.location.search).get("qrLogin");
+      return code && code.trim() ? code.trim() : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Strict Security Enforcement: SuperAdmin view only activates silently for verified SuperAdmin Google sign-ins
   useEffect(() => {
@@ -756,263 +908,9 @@ export default function App() {
     };
   }, []);
 
-  // Dynamic Madrasa Print Licenses State & Freemium Access Control
-  const [licensesMap, setLicensesMap] = useState<Record<string, MadrasaLicense>>(() => {
-    try {
-      const saved = localStorage.getItem("madrasa_licenses_map");
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [isLicenseActivationModalOpen, setIsLicenseActivationModalOpen] = useState(false);
-  const [adminQuickActivateData, setAdminQuickActivateData] = useState<{ key: string; name: string; regNo: string } | null>(null);
-
-  // Sync licenses from Server + Firestore fallback on mount and check URL for 1-click activation link
   useEffect(() => {
-    const fetchLicenses = async () => {
-      const mergedRemote: Record<string, MadrasaLicense> = {};
-      try {
-        const res = await fetch("/api/licenses");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.licenses && typeof data.licenses === "object") {
-            Object.assign(mergedRemote, data.licenses);
-          }
-        }
-      } catch (e) {
-        console.warn("Could not fetch remote licenses:", e);
-      }
-      try {
-        if (db) {
-          const licSnap = await getDocs(collection(db, "madrasa_licenses"));
-          licSnap.forEach(docSnap => {
-            const lic = docSnap.data() as MadrasaLicense;
-            if (!lic) return;
-            if (lic.madrasaId) mergedRemote[lic.madrasaId] = lic;
-            if (lic.regNo) mergedRemote[lic.regNo] = lic;
-            if (lic.madrasaName) mergedRemote[lic.madrasaName] = lic;
-            if (lic.email) mergedRemote[String(lic.email).trim().toLowerCase()] = lic;
-            if (lic.phone) {
-              const cp = String(lic.phone).replace(/\D/g, "");
-              const p10 = cp.slice(-10);
-              if (cp) mergedRemote[cp] = lic;
-              if (p10.length === 10) {
-                mergedRemote[p10] = lic;
-                mergedRemote[`91${p10}`] = lic;
-              }
-            }
-          });
-        }
-      } catch (e) {}
-
-      if (Object.keys(mergedRemote).length > 0) {
-        setLicensesMap(prev => {
-          const merged = { ...prev, ...mergedRemote };
-          try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(merged)); } catch (e) {}
-          return merged;
-        });
-      }
-    };
-    fetchLicenses();
     fetchRemoteSubjectDirectory().catch(e => console.warn("Init subject directory fetch:", e));
-
-    // Check URL parameters for 1-click WhatsApp activation link and activate automatically
-    try {
-      if (typeof window !== "undefined" && window.location.search) {
-        const params = new URLSearchParams(window.location.search);
-        const actKey = params.get("activateKey") || params.get("activateLicense") || params.get("key");
-        const mName = params.get("mName") || params.get("name") || "";
-        const mReg = params.get("mReg") || params.get("regNo") || "";
-        const mPhone = params.get("mPhone") || params.get("phone") || "";
-
-        if (actKey) {
-          const nowIso = new Date().toISOString();
-          const expiresAt = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
-          const cleanPhone = mPhone.replace(/\D/g, "");
-          const p10 = cleanPhone.slice(-10);
-
-          const activatedLic: MadrasaLicense = {
-            madrasaId: actKey || mReg || mName || "MADRASA_LINK",
-            madrasaName: mName || "Madrasa",
-            phone: mPhone,
-            regNo: mReg,
-            status: "paid",
-            plan: "bundle",
-            durationMonths: 12,
-            amountPaid: 399,
-            activatedAt: nowIso,
-            expiresAt: expiresAt,
-            activatedBy: "1-Click WhatsApp Link",
-            notes: "Activated automatically via WhatsApp 1-click link"
-          };
-
-          setLicensesMap(prev => {
-            const updated = { ...prev };
-            if (actKey) updated[actKey] = activatedLic;
-            if (mReg) updated[mReg] = activatedLic;
-            if (mName) updated[mName] = activatedLic;
-            if (mPhone) updated[mPhone] = activatedLic;
-            if (p10 && p10.length === 10) {
-              updated[p10] = activatedLic;
-              updated[`91${p10}`] = activatedLic;
-            }
-            try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-            return updated;
-          });
-
-          if (mName) setMadrasaName(mName);
-          if (mReg) setMadrasaRegNo(mReg);
-          if (mPhone) setMadrasaWhatsapp(mPhone);
-
-          fetch("/api/licenses", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Admin-Email": "system_link_activation"
-            },
-            body: JSON.stringify(activatedLic)
-          }).catch(e => console.warn("Sync URL activation to server error:", e));
-
-          showToast(
-            lang === "ml"
-              ? "🎉 മദ്റസ പരീക്ഷാ ബോർഡ് പ്രിന്റിംഗ് ലൈസൻസ് വിജയകരമായി ആക്ടിവേറ്റ് ചെയ്തു!"
-              : "🎉 Madrasa Print License successfully activated via 1-click link!",
-            "success",
-            lang === "ml" ? "ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്തു" : "License Activated"
-          );
-
-          // Clean URL parameter without reloading
-          try {
-            const newUrl = window.location.pathname + window.location.hash;
-            window.history.replaceState({}, document.title, newUrl);
-          } catch (e) {}
-        }
-      }
-    } catch (e) {}
   }, []);
-
-  const isUserLicenseActive = React.useMemo(() => {
-    const userEmail = currentUser?.email;
-    if (userEmail && (isSuperAdminEmail(userEmail) || isAccountsEmail(userEmail))) {
-      return true;
-    }
-
-    const cleanEmail = (userEmail || "").trim().toLowerCase();
-    const cleanPhone = (madrasaWhatsapp || "").replace(/\D/g, "");
-    const p10 = cleanPhone.slice(-10);
-    const p91 = p10.length === 10 ? `91${p10}` : "";
-
-    const candidateKeys = [
-      madrasaRegNo?.trim(),
-      madrasaName?.trim(),
-      madrasaWhatsapp?.trim(),
-      cleanEmail,
-      cleanPhone,
-      p10,
-      p91
-    ].filter(Boolean) as string[];
-
-    // 1. Direct map key checks
-    for (const key of candidateKeys) {
-      const lic = licensesMap[key];
-      if (lic && lic.status === "paid") {
-        if (!lic.expiresAt) return true;
-        if (new Date(lic.expiresAt).getTime() > Date.now()) return true;
-      }
-    }
-
-    // 2. Multi-attribute scan across values in licensesMap
-    for (const licItem of Object.values(licensesMap)) {
-      const lic = licItem as MadrasaLicense;
-      if (!lic || lic.status !== "paid") continue;
-      if (lic.expiresAt && new Date(lic.expiresAt).getTime() <= Date.now()) continue;
-
-      if (cleanEmail && lic.email && lic.email.trim().toLowerCase() === cleanEmail) return true;
-      if (madrasaRegNo && lic.regNo && lic.regNo.trim().toLowerCase() === madrasaRegNo.trim().toLowerCase()) return true;
-      if (madrasaName && lic.madrasaName && lic.madrasaName.trim().toLowerCase() === madrasaName.trim().toLowerCase()) return true;
-      if (lic.phone && p10 && p10.length === 10) {
-        const licP = String(lic.phone).replace(/\D/g, "").slice(-10);
-        if (licP === p10) return true;
-      }
-    }
-
-    return false;
-  }, [currentUser?.email, madrasaRegNo, madrasaName, madrasaWhatsapp, licensesMap]);
-
-  // Synchronize body class for unlicensed print blocking
-  useEffect(() => {
-    if (typeof document !== "undefined") {
-      document.body.classList.toggle("unlicensed-user", !isUserLicenseActive);
-    }
-  }, [isUserLicenseActive]);
-
-  // Intercept Ctrl+P, Cmd+P and browser print triggers for users without active license
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
-        if (!isUserLicenseActive) {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsLicenseActivationModalOpen(true);
-          showToast(
-            lang === "ml"
-              ? "🔒 പ്രിന്റ് എടുക്കുന്നതിനോ PDF ഡൗൺലോഡ് ചെയ്യുന്നതിനോ ലൈസൻസ് ആക്ടിവേറ്റ് ചെയ്യേണ്ടതുണ്ട്."
-              : "🔒 Active Madrasa Print License required to print or export PDF.",
-            "warning",
-            lang === "ml" ? "ലൈസൻസ് ആവശ്യമാണ്" : "Print License Required"
-          );
-        }
-      }
-    };
-
-    const handleBeforePrint = () => {
-      if (!isUserLicenseActive) {
-        setIsLicenseActivationModalOpen(true);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown, true);
-    window.addEventListener("beforeprint", handleBeforePrint);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
-      window.removeEventListener("beforeprint", handleBeforePrint);
-    };
-  }, [isUserLicenseActive, lang]);
-
-  const handleRefreshLicenseStatus = async (): Promise<boolean> => {
-    try {
-      const madrasaKey = (madrasaRegNo && madrasaRegNo.trim()) || (madrasaName && madrasaName.trim()) || "MADRASA_UNNAMED";
-      const verifyRes = await fetch(`/api/licenses/verify/${encodeURIComponent(madrasaKey)}`);
-      if (verifyRes.ok) {
-        const vData = await verifyRes.json();
-        if (vData.success) {
-          if (vData.isPaid && vData.license) {
-            setLicensesMap(prev => {
-              const updated = { ...prev, [madrasaKey]: vData.license };
-              if (madrasaRegNo) updated[madrasaRegNo] = vData.license;
-              if (madrasaName) updated[madrasaName] = vData.license;
-              try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-              return updated;
-            });
-            return true;
-          } else {
-            // Revoke local if server confirms unpaid
-            setLicensesMap(prev => {
-              const updated = { ...prev };
-              delete updated[madrasaKey];
-              if (madrasaRegNo) delete updated[madrasaRegNo];
-              if (madrasaName) delete updated[madrasaName];
-              try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-              return updated;
-            });
-            return false;
-          }
-        }
-      }
-    } catch (e) {}
-    return false;
-  };
 
   // Robust Print Handler ensuring ZERO blank pages and 100% full A4 scaling in all devices
   const handlePrintDocument = async () => {
@@ -1024,30 +922,6 @@ export default function App() {
         "error"
       );
       return;
-    }
-    const userEmail = currentUser?.email;
-    const isPrivileged = userEmail && (isSuperAdminEmail(userEmail) || isAccountsEmail(userEmail));
-    
-    if (!isPrivileged) {
-      const madrasaKey = (madrasaRegNo && madrasaRegNo.trim()) || (madrasaName && madrasaName.trim()) || "MADRASA_UNNAMED";
-      let isVerifiedOnServer = false;
-      try {
-        const verifyRes = await fetch(`/api/licenses/verify/${encodeURIComponent(madrasaKey)}`);
-        if (verifyRes.ok) {
-          const vData = await verifyRes.json();
-          if (vData.success && vData.isPaid) {
-            isVerifiedOnServer = true;
-            if (vData.license) {
-              setLicensesMap(prev => ({ ...prev, [madrasaKey]: vData.license }));
-            }
-          }
-        }
-      } catch (e) {}
-
-      if (!isVerifiedOnServer && !isUserLicenseActive) {
-        setIsLicenseActivationModalOpen(true);
-        return;
-      }
     }
 
     const isLandscape = printTarget === "hallTickets" && hallTicketLayout === "2_per_sheet";
@@ -1287,9 +1161,6 @@ export default function App() {
   const [isFactoryResetModalOpen, setIsFactoryResetModalOpen] = useState(false);
   const [isBackupSectionExpanded, setIsBackupSectionExpanded] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
-  const [isSuperAdminPromptOpen, setIsSuperAdminPromptOpen] = useState(false);
-  const [superAdminPasscode, setSuperAdminPasscode] = useState("");
-  const [superAdminError, setSuperAdminError] = useState("");
 
   const handleFactoryWipe = (mode?: "clean_slate" | "fresh_template") => {
     setStudents([]);
@@ -1305,12 +1176,18 @@ export default function App() {
       localStorage.removeItem("madrasa_halls");
       localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(blankMap));
     } catch (e) {}
-    if (currentUser) {
+    if (currentUser && !isFirestoreWritesPaused()) {
       setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
         students: [],
         halls: [],
         updatedAt: serverTimestamp()
-      }, { merge: true }).catch(err => console.warn("Firestore wipe error:", err));
+      }, { merge: true }).catch(err => {
+        if (isFirestoreQuotaError(err)) {
+          tripFirestoreQuotaCircuitBreaker(err);
+        } else {
+          console.warn("Firestore wipe error:", err);
+        }
+      });
     }
     showToast(
       lang === "ml" ? "✨ എല്ലാ ഡാറ്റയും വിജയകരമായി മായ്ച്ചു (Clean Slate)." : "✨ All workspace data wiped to Clean Slate.",
@@ -1326,7 +1203,10 @@ export default function App() {
     typeof navigator !== "undefined" ? navigator.onLine : true
   );
   const [offlineSyncQueued, setOfflineSyncQueued] = useState(false);
+  const [sadarPortalSyncPending, setSadarPortalSyncPending] = useState(false);
   const isSyncPendingRef = useRef(false);
+  const sadarPortalSyncPendingRef = useRef(false);
+
 
   const handleSadarLogout = useCallback(() => {
     setConfirmDialog({
@@ -1358,6 +1238,7 @@ export default function App() {
   const syncToCloudRef = useRef<(isManual?: boolean) => Promise<void>>(async () => {});
   useEffect(() => { isSyncPendingRef.current = isSyncPending; }, [isSyncPending]);
   useEffect(() => { offlineSyncQueuedRef.current = offlineSyncQueued; }, [offlineSyncQueued]);
+  useEffect(() => { sadarPortalSyncPendingRef.current = sadarPortalSyncPending; }, [sadarPortalSyncPending]);
 
   // Restore & listen to Auth state
   useEffect(() => {
@@ -1404,6 +1285,12 @@ export default function App() {
           displayName: user.displayName
         };
         setCurrentUser(uSession);
+        // Refresh system config with verified Bearer token so dynamic SuperAdmin/Accounts roles load securely
+        if (!user.isAnonymous && user.email) {
+          fetchRemoteSystemConfig(true)
+            .then((cfg) => { if (cfg) setAppSystemConfig(cfg); })
+            .catch(() => {});
+        }
         // Google Sign-In ALWAYS guarantees full Sadar Admin power (never trapped by old Usthad preview sessions)
         if (
           typeof window !== "undefined" &&
@@ -1414,6 +1301,7 @@ export default function App() {
           try { sessionStorage.removeItem(HUB_KEYS.ACTIVE_USTHAD_SESSION); } catch {}
         }
         setIsCloudLoading(true);
+        isApplyingRemoteSnapshotRef.current = true;
 
         try {
           const instDocRef = doc(db, "institutions", user.uid);
@@ -1462,11 +1350,15 @@ export default function App() {
               role: isSuperAdminEmail(user.email) ? "superadmin" : "institution"
             };
             setCurrentInstitution(newInstProfile);
-            await setDoc(instDocRef, {
-              ...newInstProfile,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp()
-            }, { merge: true });
+            if (!isFirestoreWritesPaused()) {
+              await setDoc(instDocRef, {
+                ...newInstProfile,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              }, { merge: true }).catch((err) => {
+                if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
+              });
+            }
           }
 
           if (dataSnap.exists()) {
@@ -1484,6 +1376,22 @@ export default function App() {
             }
             if (cloudData.madrasaPhone) {
               resolvedMadrasaPhone = cloudData.madrasaPhone;
+            }
+            {
+              const effSigName = resolvedMadrasaName || (isLocalCustomName ? localSavedName : "");
+              const hydratedSig = resolveHydratedSignatureState(cloudData, effSigName);
+              setSignatureLabelsCustomized(hydratedSig.customized);
+              setClassSignatureLabel(hydratedSig.classSignatureLabel);
+              setHeadSignatureLabel(hydratedSig.headSignatureLabel);
+              try {
+                if (hydratedSig.customized) {
+                  localStorage.setItem("signature_labels_customized", "true");
+                } else {
+                  localStorage.removeItem("signature_labels_customized");
+                }
+                localStorage.setItem("class_signature_label", hydratedSig.classSignatureLabel);
+                localStorage.setItem("head_signature_label", hydratedSig.headSignatureLabel);
+              } catch {}
             }
 
             // 2. Students & tombstones: merge cloud + local cleanly with zero ghosts
@@ -1540,11 +1448,13 @@ export default function App() {
               if (localStudentsStr) {
                 try {
                   const parsed = JSON.parse(localStudentsStr);
-                  if (Array.isArray(parsed) && parsed.length > 0) {
+                  if (Array.isArray(parsed) && parsed.length > 0 && !isFirestoreWritesPaused()) {
                     await setDoc(dataDocRef, {
                       students: stripUndefinedDeep(parsed),
                       updatedAt: serverTimestamp()
-                    }, { merge: true });
+                    }, { merge: true }).catch((err) => {
+                      if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
+                    });
                   }
                 } catch (e) {}
               }
@@ -1640,16 +1550,20 @@ export default function App() {
               clearDemoRelatedStores();
             }
 
-            await setDoc(dataDocRef, {
-              students: toSyncStudents,
-              halls: toSyncHalls,
-              madrasaName: localSavedName || (wasDemoActiveBeforeAuth ? "" : madrasaName),
-              madrasaRegNo: localSavedReg || (wasDemoActiveBeforeAuth ? "" : madrasaRegNo),
-              madrasaPlace: localSavedPlace || (wasDemoActiveBeforeAuth ? "" : madrasaPlace),
-              madrasaPhone: localSavedPhone || (wasDemoActiveBeforeAuth ? "" : madrasaWhatsapp),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp()
-            }, { merge: true });
+            if (!isFirestoreWritesPaused()) {
+              await setDoc(dataDocRef, {
+                students: toSyncStudents,
+                halls: toSyncHalls,
+                madrasaName: localSavedName || (wasDemoActiveBeforeAuth ? "" : madrasaName),
+                madrasaRegNo: localSavedReg || (wasDemoActiveBeforeAuth ? "" : madrasaRegNo),
+                madrasaPlace: localSavedPlace || (wasDemoActiveBeforeAuth ? "" : madrasaPlace),
+                madrasaPhone: localSavedPhone || (wasDemoActiveBeforeAuth ? "" : madrasaWhatsapp),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              }, { merge: true }).catch((err) => {
+                if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
+              });
+            }
           }
 
           // Apply resolved madrasa profile fields
@@ -1689,19 +1603,147 @@ export default function App() {
             });
           }
 
+          // Register this primary Google browser in Linked Devices & keep Workspace Sync Bridge warm
+          void registerCurrentDeviceSession(uSession, instSnap.exists() ? (instSnap.data() as SaaSInstitutionProfile) : undefined);
+
+          try {
+            const bridge = await fetchSyncedWorkspaceSnapshot();
+            const fsUpdatedMs = dataSnap.exists() && dataSnap.data()?.updatedAt?.toMillis
+              ? dataSnap.data().updatedAt.toMillis()
+              : (dataSnap.exists() && dataSnap.data()?.updatedAt ? new Date(dataSnap.data().updatedAt).getTime() : 0);
+            const bridgeUpdatedMs = bridge.updatedAt ? new Date(bridge.updatedAt).getTime() : 0;
+
+            if (bridge.success && bridge.workspace && bridgeUpdatedMs > fsUpdatedMs + 2000) {
+              // Linked device made newer edits while primary device was closed -> hydrate & flush to Firestore
+              applyCloudWorkspacePayloadRef.current(bridge.workspace);
+              if (!isFirestoreWritesPaused()) {
+                await setDoc(dataDocRef, stripUndefinedDeep({
+                  ...bridge.workspace,
+                  updatedAt: serverTimestamp(),
+                }), { merge: true }).catch((err) => {
+                  if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
+                });
+              }
+            } else if (dataSnap.exists()) {
+              // Push authoritative Firestore snapshot into Workspace Sync Bridge for linked devices
+              void pushSyncedWorkspaceSnapshot(dataSnap.data());
+            }
+          } catch {}
+
           setIsCloudInitialLoaded(true);
         } catch (err) {
           console.warn("Cloud fetch notice:", err);
           setIsCloudInitialLoaded(true);
         } finally {
+          setTimeout(() => {
+            isApplyingRemoteSnapshotRef.current = false;
+          }, 1200);
           setIsCloudLoading(false);
         }
       } else {
-        setIsCloudInitialLoaded(false);
+        if (!getStoredDeviceSessionToken()) {
+          setIsCloudInitialLoaded(false);
+        }
       }
     });
     return () => unsubscribe();
   }, []);
+
+  // Auto-open AuthModal when launched via Phone Camera / Google Lens QR Deep-Link (?qrLogin=...)
+  useEffect(() => {
+    if (!pendingQrApprovalCode) return;
+    setIsAuthModalOpen(true);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("qrLogin")) {
+        url.searchParams.delete("qrLogin");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+    } catch {}
+  }, [pendingQrApprovalCode]);
+
+  // Listen for remote DEVICE_REVOKED signals and immediately sign out revoked linked sessions
+  useEffect(() => {
+    const handleOpenAuth = () => {
+      setIsAuthModalOpen(true);
+    };
+    window.addEventListener("madrasa-open-auth-modal", handleOpenAuth);
+    return () => window.removeEventListener("madrasa-open-auth-modal", handleOpenAuth);
+  }, []);
+
+  useEffect(() => {
+    const handleRevoked = async () => {
+      try {
+        clearStoredDeviceSessionCredentials();
+        localStorage.removeItem("melad_saas_user_session");
+        localStorage.removeItem("melad_saas_institution_profile");
+      } catch {}
+      setCurrentUser(null);
+      setCurrentInstitution(null);
+      setIsCloudInitialLoaded(false);
+      showToast(
+        lang === "ml"
+          ? "🔒 ഈ ഉപകരണത്തിന്റെ ആക്സസ് മറ്റൊരു ഉപകരണത്തിൽ നിന്ന് നീക്കം ചെയ്തു (Revoked). വീണ്ടും ലോഗിൻ ചെയ്യുക."
+          : "🔒 This device session was revoked from another device. Please sign in again.",
+        "warning"
+      );
+      setIsAuthModalOpen(true);
+    };
+    window.addEventListener(DEVICE_REVOKED_EVENT, handleRevoked);
+    return () => window.removeEventListener(DEVICE_REVOKED_EVENT, handleRevoked);
+  }, [lang]);
+
+  // Linked Device Session Bootstrap, Heartbeat & Workspace Sync Bridge Hydrator
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+    const isLinkedDevice = currentUser.authType === "device" || (!auth.currentUser && Boolean(getStoredDeviceSessionToken()));
+    if (!isLinkedDevice) return;
+
+    let cancelled = false;
+    const hydrateLinkedWorkspace = async () => {
+      setIsDemoMode(false);
+      setDemoSandboxActive(false);
+      setIsCloudLoading(true);
+      try {
+        const hb = await checkDeviceSessionHeartbeat();
+        if (!hb.valid || cancelled) return;
+        await registerCurrentDeviceSession(currentUser, currentInstitution);
+        const res = await fetchSyncedWorkspaceSnapshot();
+        if (!cancelled && res.success && res.workspace) {
+          applyCloudWorkspacePayloadRef.current(res.workspace);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsCloudInitialLoaded(true);
+          setIsCloudLoading(false);
+        }
+      }
+    };
+
+    void hydrateLinkedWorkspace();
+
+    const hbTimer = setInterval(async () => {
+      const hb = await checkDeviceSessionHeartbeat();
+      if (!hb.valid || cancelled) return;
+      if (!isSyncPendingRef.current) {
+        const res = await fetchSyncedWorkspaceSnapshot();
+        if (!cancelled && res.success && res.workspace) {
+          applyCloudWorkspacePayloadRef.current(res.workspace);
+        }
+      }
+    }, 35000);
+
+    const onWindowFocus = () => {
+      void checkDeviceSessionHeartbeat();
+    };
+    window.addEventListener("focus", onWindowFocus);
+
+    return () => {
+      cancelled = true;
+      clearInterval(hbTimer);
+      window.removeEventListener("focus", onWindowFocus);
+    };
+  }, [currentUser?.uid, currentUser?.authType]);
 
   // Real-time Firestore listener so edits from another device/suite sync automatically
   useEffect(() => {
@@ -1745,6 +1787,22 @@ export default function App() {
           setMadrasaWhatsapp(cloudData.madrasaPhone);
           try { localStorage.setItem("madrasa_whatsapp", cloudData.madrasaPhone); } catch {}
         }
+        {
+          const effSigName = (cloudData.madrasaName && cloudData.madrasaName.trim()) || madrasaName;
+          const hydratedSig = resolveHydratedSignatureState(cloudData, effSigName);
+          setSignatureLabelsCustomized(hydratedSig.customized);
+          setClassSignatureLabel(hydratedSig.classSignatureLabel);
+          setHeadSignatureLabel(hydratedSig.headSignatureLabel);
+          try {
+            if (hydratedSig.customized) {
+              localStorage.setItem("signature_labels_customized", "true");
+            } else {
+              localStorage.removeItem("signature_labels_customized");
+            }
+            localStorage.setItem("class_signature_label", hydratedSig.classSignatureLabel);
+            localStorage.setItem("head_signature_label", hydratedSig.headSignatureLabel);
+          } catch {}
+        }
         if (cloudData.academicYear) {
           setAcademicYear(cloudData.academicYear);
           try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch {}
@@ -1775,7 +1833,7 @@ export default function App() {
       } finally {
         setTimeout(() => {
           isApplyingRemoteSnapshotRef.current = false;
-        }, 400);
+        }, 1200);
       }
     }, (error) => {
       console.warn("Real-time Firestore listener operating in offline/cached mode:", error.message);
@@ -1785,12 +1843,9 @@ export default function App() {
 
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<string | null>(null);
 
-  // Save to Cloud Firestore on explicit sync when logged in (deduplicated to save Free-Tier writes)
-  const syncToCloud = async (isManual = false) => {
-    if (!currentUser || !isCloudInitialLoaded) return;
-    const fpKey = `examMaster_fp_${currentUser.uid}`;
+  const buildWorkspaceSnapshotPayload = () => {
     const currentMasterDir = getMasterSubjectsDirectory();
-    const fpVal = JSON.stringify({
+    return stripUndefinedDeep({
       students,
       usthads,
       deletedStudentIds,
@@ -1799,6 +1854,9 @@ export default function App() {
       madrasaRegNo,
       madrasaPlace,
       madrasaPhone: madrasaWhatsapp,
+      classSignatureLabel,
+      headSignatureLabel,
+      signatureLabelsCustomized,
       academicYear,
       activeExamTerm,
       autoCalculateMeeladCategory,
@@ -1814,10 +1872,193 @@ export default function App() {
       selectedSyllabusId,
       selectedSyllabusName,
       hallTicketInstructions,
-      customSubjectsDirectory: currentMasterDir
+      customSubjectsDirectory: currentMasterDir,
+      shiftAllocations: JSON.stringify(shiftAllocations),
+      isSeatingLocked: Boolean(localStorage.getItem("madrasa_seating_locked") === "true"),
+      lastDevice: typeof navigator !== "undefined" && navigator.userAgent.includes("Mobile") ? "Mobile" : "Desktop"
     });
+  };
+  const buildWorkspaceSnapshotRef = useRef<() => Record<string, any>>(() => ({}));
+  buildWorkspaceSnapshotRef.current = buildWorkspaceSnapshotPayload;
+
+  const applyCloudWorkspacePayload = (cloudData: any): { sCount: number; hCount: number } => {
+    if (!cloudData || typeof cloudData !== "object") return { sCount: 0, hCount: 0 };
+    isApplyingRemoteSnapshotRef.current = true;
+    let sCount = 0;
+    let hCount = 0;
     try {
-      if (!isManual && sessionStorage.getItem(fpKey) === fpVal) {
+      const cloudTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
+        ? cloudData.deletedStudentIds
+        : [];
+      setDeletedStudentIds(cloudTombstones);
+      saveDeletedTombstones(cloudTombstones);
+
+      if (cloudData.students && Array.isArray(cloudData.students)) {
+        const cleanStudents = mergeMasterStudents([], cloudData.students, cloudTombstones, {
+          autoCalculateMeeladCategory:
+            typeof cloudData.autoCalculateMeeladCategory === "boolean"
+              ? cloudData.autoCalculateMeeladCategory
+              : autoCalculateMeeladCategory,
+        });
+        setStudents(cleanStudents);
+        sCount = cleanStudents.length;
+        try {
+          localStorage.setItem("madrasa_students", JSON.stringify(cleanStudents));
+          dispatchHubSyncEvent("hub", "students_updated");
+        } catch {}
+      }
+      if (Array.isArray(cloudData.usthads)) {
+        const savedU = saveCentralUsthads(
+          cloudData.usthads,
+          cloudData.madrasaRegNo || cloudData.madrasaName || madrasaRegNo || madrasaName || "demo_madrasa"
+        );
+        setUsthads(savedU);
+      }
+      if (cloudData.academicYear) {
+        setAcademicYear(cloudData.academicYear);
+        try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch {}
+      }
+      if (
+        cloudData.activeExamTerm === "quarterly" ||
+        cloudData.activeExamTerm === "half_yearly" ||
+        cloudData.activeExamTerm === "annual" ||
+        cloudData.activeExamTerm === "model"
+      ) {
+        setActiveExamTerm(cloudData.activeExamTerm);
+        try { localStorage.setItem("madrasa_active_exam_term", cloudData.activeExamTerm); } catch {}
+      }
+      if (typeof cloudData.autoCalculateMeeladCategory === "boolean") {
+        setAutoCalculateMeeladCategoryState(cloudData.autoCalculateMeeladCategory);
+        setAutoMeeladCategorySetting(cloudData.autoCalculateMeeladCategory);
+      }
+      if (cloudData.meeladRuleConfig && typeof cloudData.meeladRuleConfig === "object") {
+        saveStoredMeeladRuleConfig(cloudData.meeladRuleConfig);
+      }
+      if (Array.isArray(cloudData.madrasaTeams) && cloudData.madrasaTeams.length > 0) {
+        saveStoredMadrasaTeams(cloudData.madrasaTeams);
+      }
+      if (cloudData.teamSpiritConfig && typeof cloudData.teamSpiritConfig === "object") {
+        saveStoredTeamSpiritConfig(cloudData.teamSpiritConfig);
+      }
+      if (cloudData.halls && Array.isArray(cloudData.halls)) {
+        setHalls(cloudData.halls);
+        hCount = cloudData.halls.length;
+        try { localStorage.setItem("madrasa_halls", JSON.stringify(cloudData.halls)); } catch {}
+      }
+      if (cloudData.madrasaName && cloudData.madrasaName.trim()) {
+        setMadrasaName(cloudData.madrasaName);
+        try { localStorage.setItem("madrasa_name", cloudData.madrasaName); } catch {}
+      }
+      if (cloudData.madrasaRegNo) {
+        setMadrasaRegNo(cloudData.madrasaRegNo);
+        try { localStorage.setItem("madrasa_reg_no", cloudData.madrasaRegNo); } catch {}
+      }
+      if (cloudData.madrasaPlace) {
+        setMadrasaPlace(cloudData.madrasaPlace);
+        try { localStorage.setItem("madrasa_place", cloudData.madrasaPlace); } catch {}
+      }
+      if (cloudData.madrasaPhone) {
+        setMadrasaWhatsapp(cloudData.madrasaPhone);
+        try { localStorage.setItem("madrasa_whatsapp", cloudData.madrasaPhone); } catch {}
+      }
+      {
+        const effSigName = (cloudData.madrasaName && cloudData.madrasaName.trim()) || madrasaName;
+        const hydratedSig = resolveHydratedSignatureState(cloudData, effSigName);
+        setSignatureLabelsCustomized(hydratedSig.customized);
+        setClassSignatureLabel(hydratedSig.classSignatureLabel);
+        setHeadSignatureLabel(hydratedSig.headSignatureLabel);
+        try {
+          if (hydratedSig.customized) {
+            localStorage.setItem("signature_labels_customized", "true");
+          } else {
+            localStorage.removeItem("signature_labels_customized");
+          }
+          localStorage.setItem("class_signature_label", hydratedSig.classSignatureLabel);
+          localStorage.setItem("head_signature_label", hydratedSig.headSignatureLabel);
+        } catch {}
+      }
+      if (cloudData.classDivisionsMap) {
+        setClassDivisionsMap(cloudData.classDivisionsMap);
+        try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(cloudData.classDivisionsMap)); } catch {}
+      }
+      if (cloudData.classShiftMap) {
+        setClassShiftMap(cloudData.classShiftMap);
+        try { localStorage.setItem("madrasa_class_shifts", JSON.stringify(cloudData.classShiftMap)); } catch {}
+      }
+      if (cloudData.attendanceDays !== undefined) {
+        setAttendanceDays(cloudData.attendanceDays);
+        try { localStorage.setItem("madrasa_attendance_days", JSON.stringify(cloudData.attendanceDays)); } catch {}
+      }
+      if (cloudData.examTimetable) {
+        setClassTimetableMap(cloudData.examTimetable);
+        try { localStorage.setItem("madrasa_exam_timetable", JSON.stringify(cloudData.examTimetable)); } catch {}
+      }
+      if (cloudData.namedTimetables && Array.isArray(cloudData.namedTimetables)) {
+        setNamedTimetables(cloudData.namedTimetables);
+        try { localStorage.setItem("madrasa_named_timetables", JSON.stringify(cloudData.namedTimetables)); } catch {}
+      }
+      if (cloudData.activeTimetableId) {
+        setActiveTimetableId(cloudData.activeTimetableId);
+        try { localStorage.setItem("madrasa_active_timetable_id", cloudData.activeTimetableId); } catch {}
+      }
+      if (cloudData.selectedSyllabusId) {
+        setSelectedSyllabusId(cloudData.selectedSyllabusId);
+        try { localStorage.setItem("madrasa_selected_syllabus_id", cloudData.selectedSyllabusId); } catch {}
+      }
+      if (cloudData.selectedSyllabusName) {
+        setSelectedSyllabusName(cloudData.selectedSyllabusName);
+        try { localStorage.setItem("madrasa_selected_syllabus_name", cloudData.selectedSyllabusName); } catch {}
+      }
+      if (cloudData.hallTicketInstructions && Array.isArray(cloudData.hallTicketInstructions)) {
+        setHallTicketInstructions(cloudData.hallTicketInstructions);
+        try { localStorage.setItem("madrasa_hall_ticket_instructions", JSON.stringify(cloudData.hallTicketInstructions)); } catch {}
+      }
+      if (cloudData.customSubjectsDirectory && typeof cloudData.customSubjectsDirectory === "object") {
+        saveMasterSubjectsDirectory(cloudData.customSubjectsDirectory, false);
+      }
+      if (cloudData.shiftAllocations) {
+        const parsedAllocations =
+          typeof cloudData.shiftAllocations === "string"
+            ? JSON.parse(cloudData.shiftAllocations)
+            : cloudData.shiftAllocations;
+        setShiftAllocations(parsedAllocations);
+        if (parsedAllocations[activeShift]) {
+          setSeatingResult(parsedAllocations[activeShift]);
+        }
+        try { localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(parsedAllocations)); } catch {}
+      }
+      if (cloudData.isSeatingLocked) {
+        try { localStorage.setItem("madrasa_seating_locked", "true"); } catch {}
+      }
+    } catch (e) {
+      console.warn("Apply workspace payload notice:", e);
+    } finally {
+      setTimeout(() => {
+        isApplyingRemoteSnapshotRef.current = false;
+      }, 1200);
+    }
+    return { sCount, hCount };
+  };
+  const applyCloudWorkspacePayloadRef = useRef<(data: any) => { sCount: number; hCount: number }>(() => ({ sCount: 0, hCount: 0 }));
+  applyCloudWorkspacePayloadRef.current = applyCloudWorkspacePayload;
+
+  // Save to Cloud Firestore + Workspace Sync Bridge on explicit sync when logged in (supports both Google & QR-linked devices)
+  const syncToCloud = async (isManual = false) => {
+    if (!currentUser || !isCloudInitialLoaded) return;
+    const fpKey = `examMaster_fp_${currentUser.uid}`;
+    const instFpKey = `inst_profile_fp_${currentUser.uid}`;
+    const workspacePayload = buildWorkspaceSnapshotPayload();
+    const fpDigest = computeFastDigest(JSON.stringify(workspacePayload));
+    const instPayload = stripUndefinedDeep({
+      name: madrasaName,
+      regNo: madrasaRegNo,
+      place: madrasaPlace,
+      phone: madrasaWhatsapp,
+    });
+    const instDigest = computeFastDigest(JSON.stringify(instPayload));
+
+    try {
+      if (!isManual && localStorage.getItem(fpKey) === fpDigest) {
         setIsSyncPending(false);
         setOfflineSyncQueued(false);
         return;
@@ -1838,57 +2079,69 @@ export default function App() {
       return;
     }
 
+    if (isManual) {
+      clearFirestoreQuotaPause();
+    }
+
+    const hasFirebaseSession = Boolean(auth.currentUser && auth.currentUser.uid === currentUser.uid);
+
+    if (!isManual && hasFirebaseSession && isFirestoreWritesPaused()) {
+      // Keep Express workspace bridge synced for linked devices while pausing Firestore writes until reset
+      const bridgeRes = await pushSyncedWorkspaceSnapshot(workspacePayload);
+      if (bridgeRes.success) {
+        setIsSyncPending(false);
+        setOfflineSyncQueued(false);
+      } else {
+        setOfflineSyncQueued(true);
+      }
+      return;
+    }
+
     setIsCloudSyncing(true);
     try {
-      const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
-      const instDocRef = doc(db, "institutions", currentUser.uid);
+      if (hasFirebaseSession) {
+        const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
+        const instDocRef = doc(db, "institutions", currentUser.uid);
+        let instChanged = true;
+        try {
+          instChanged = localStorage.getItem(instFpKey) !== instDigest;
+        } catch {}
 
-      await Promise.all([
-        setDoc(dataDocRef, stripUndefinedDeep({
-          students,
-          usthads,
-          deletedStudentIds,
-          halls,
-          madrasaName,
-          madrasaRegNo,
-          madrasaPlace,
-          madrasaPhone: madrasaWhatsapp,
-          academicYear,
-          activeExamTerm,
-          autoCalculateMeeladCategory,
-          meeladRuleConfig: getStoredMeeladRuleConfig(),
-          madrasaTeams: getStoredMadrasaTeams(),
-          teamSpiritConfig: getStoredTeamSpiritConfig(),
-          classDivisionsMap,
-          classShiftMap,
-          attendanceDays,
-          examTimetable: classTimetableMap,
-          namedTimetables,
-          activeTimetableId,
-          selectedSyllabusId,
-          selectedSyllabusName,
-          hallTicketInstructions,
-          customSubjectsDirectory: currentMasterDir,
-          shiftAllocations: JSON.stringify(shiftAllocations),
-          isSeatingLocked: Boolean(localStorage.getItem("madrasa_seating_locked") === "true"),
-          updatedAt: serverTimestamp(),
-          lastDevice: typeof navigator !== "undefined" && navigator.userAgent.includes("Mobile") ? "Mobile" : "Desktop"
-        }), { merge: true }),
-        setDoc(instDocRef, stripUndefinedDeep({
-          name: madrasaName,
-          regNo: madrasaRegNo,
-          place: madrasaPlace,
-          phone: madrasaWhatsapp,
-          updatedAt: serverTimestamp()
-        }), { merge: true })
-      ]);
+        const writeOps: Promise<void>[] = [
+          setDoc(
+            dataDocRef,
+            stripUndefinedDeep({
+              ...workspacePayload,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          ),
+        ];
+        if (instChanged) {
+          writeOps.push(
+            setDoc(
+              instDocRef,
+              {
+                ...instPayload,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            )
+          );
+        }
+        await Promise.all(writeOps);
+        try { localStorage.setItem(instFpKey, instDigest); } catch (e) {}
+        // Mirror to Workspace Sync Bridge so QR-linked devices stay live-synced
+        void pushSyncedWorkspaceSnapshot(workspacePayload);
+      } else if (getStoredDeviceSessionToken()) {
+        // QR-linked device syncs full workspace via verified Device Session Token
+        const bridgeRes = await pushSyncedWorkspaceSnapshot(workspacePayload);
+        if (!bridgeRes.success) {
+          throw new Error(bridgeRes.revoked ? "DEVICE_REVOKED" : "Device sync bridge unavailable");
+        }
+      }
 
-      // Dual-sync to server subject directory and system_settings in background
-      try {
-        saveMasterSubjectsDirectory(currentMasterDir, true);
-      } catch (e) {}
-
-      try { sessionStorage.setItem(fpKey, fpVal); } catch (e) {}
+      try { localStorage.setItem(fpKey, fpDigest); } catch (e) {}
       setLastCloudSyncTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       setIsSyncPending(false);
       setOfflineSyncQueued(false);
@@ -1901,16 +2154,45 @@ export default function App() {
           lang === "ml" ? "ക്ലൗഡ് സിങ്ക് പൂർത്തിയായി" : "Cloud Synced"
         );
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (isFirestoreQuotaError(e)) {
+        tripFirestoreQuotaCircuitBreaker(e);
+        const bridgeRes = await pushSyncedWorkspaceSnapshot(workspacePayload);
+        if (bridgeRes.success) {
+          setOfflineSyncQueued(false);
+          setIsSyncPending(false);
+          if (isManual) {
+            showToast(
+              lang === "ml"
+                ? "വിവരങ്ങൾ ഫോണിലും പോർട്ടൽ സെർവറിലും സുരക്ഷിതമായി സേവ് ചെയ്തു."
+                : "Changes saved safely on this device and portal server.",
+              "success"
+            );
+          }
+        } else {
+          setOfflineSyncQueued(true);
+          if (isManual) {
+            showToast(
+              lang === "ml"
+                ? "ക്ലൗഡ് സിങ്ക് തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ സിങ്ക് ആകും."
+                : "Cloud sync deferred. Data is safe locally and will sync when back online.",
+              "warning"
+            );
+          }
+        }
+        return;
+      }
       console.warn("Cloud sync deferred (will retry when online):", e);
-      setOfflineSyncQueued(true);
-      if (isManual) {
-        showToast(
-          lang === "ml"
-            ? "ക്ലൗഡ് സിങ്ക് താൽക്കാലികമായി തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ തനിയെ സിങ്ക് ആകും."
-            : "Cloud sync deferred. Your data is safe locally and will retry when online.",
-          "warning"
-        );
+      if (e?.message !== "DEVICE_REVOKED") {
+        setOfflineSyncQueued(true);
+        if (isManual) {
+          showToast(
+            lang === "ml"
+              ? "ക്ലൗഡ് സിങ്ക് താൽക്കാലികമായി തടസ്സപ്പെട്ടു. ഡാറ്റ ഫോണിൽ സുരക്ഷിതമാണ് — നെറ്റ് വരുമ്പോൾ തനിയെ സിങ്ക് ആകും."
+              : "Cloud sync deferred. Your data is safe locally and will retry when online.",
+            "warning"
+          );
+        }
       }
     } finally {
       setIsCloudSyncing(false);
@@ -1918,118 +2200,38 @@ export default function App() {
   };
   syncToCloudRef.current = syncToCloud;
 
-  // Explicitly pull latest workspace data from Cloud Firestore (e.g. on Mobile to restore Laptop work)
+  // Explicitly pull latest workspace data from Cloud (supports both Google primary & QR-linked devices)
   const pullFromCloud = async () => {
     if (!currentUser) return;
     setIsDemoMode(false);
     setDemoSandboxActive(false);
     setIsCloudLoading(true);
     try {
-      const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
-      const dataSnap = await getDoc(dataDocRef);
-      if (dataSnap.exists()) {
-        const cloudData = dataSnap.data();
-        let sCount = 0;
-        let hCount = 0;
+      const hasFirebaseSession = Boolean(auth.currentUser && auth.currentUser.uid === currentUser.uid);
+      let cloudData: any = null;
 
-        const cloudTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
-          ? cloudData.deletedStudentIds
-          : [];
-        setDeletedStudentIds(cloudTombstones);
-        saveDeletedTombstones(cloudTombstones);
+      if (hasFirebaseSession) {
+        const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
+        const dataSnap = await getDoc(dataDocRef);
+        const bridge = await fetchSyncedWorkspaceSnapshot().catch(() => ({ success: false, workspace: null, updatedAt: null }));
+        const fsData = dataSnap.exists() ? dataSnap.data() : null;
+        const fsUpdatedMs = fsData?.updatedAt?.toMillis
+          ? fsData.updatedAt.toMillis()
+          : (fsData?.updatedAt ? new Date(fsData.updatedAt).getTime() : 0);
+        const bridgeUpdatedMs = bridge.updatedAt ? new Date(bridge.updatedAt).getTime() : 0;
 
-        if (cloudData.students && Array.isArray(cloudData.students)) {
-          const cleanStudents = mergeMasterStudents([], cloudData.students, cloudTombstones, {
-            autoCalculateMeeladCategory:
-              typeof cloudData.autoCalculateMeeladCategory === "boolean"
-                ? cloudData.autoCalculateMeeladCategory
-                : autoCalculateMeeladCategory,
-          });
-          setStudents(cleanStudents);
-          sCount = cleanStudents.length;
-          try {
-            localStorage.setItem("madrasa_students", JSON.stringify(cleanStudents));
-            dispatchHubSyncEvent("hub", "students_updated");
-          } catch (e) {}
+        cloudData = bridge.success && bridge.workspace && bridgeUpdatedMs > fsUpdatedMs + 2000
+          ? bridge.workspace
+          : fsData;
+      } else if (getStoredDeviceSessionToken()) {
+        const bridge = await fetchSyncedWorkspaceSnapshot();
+        if (bridge.success && bridge.workspace) {
+          cloudData = bridge.workspace;
         }
-        if (Array.isArray(cloudData.usthads)) {
-          const savedU = saveCentralUsthads(
-            cloudData.usthads,
-            cloudData.madrasaRegNo || cloudData.madrasaName || madrasaRegNo || madrasaName || "demo_madrasa"
-          );
-          setUsthads(savedU);
-        }
-        if (cloudData.academicYear) {
-          setAcademicYear(cloudData.academicYear);
-          try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, cloudData.academicYear); } catch (e) {}
-        }
-        if (cloudData.activeExamTerm === "quarterly" || cloudData.activeExamTerm === "half_yearly" || cloudData.activeExamTerm === "annual" || cloudData.activeExamTerm === "model") {
-          setActiveExamTerm(cloudData.activeExamTerm);
-          try { localStorage.setItem("madrasa_active_exam_term", cloudData.activeExamTerm); } catch (e) {}
-        }
-        if (typeof cloudData.autoCalculateMeeladCategory === "boolean") {
-          setAutoCalculateMeeladCategoryState(cloudData.autoCalculateMeeladCategory);
-          setAutoMeeladCategorySetting(cloudData.autoCalculateMeeladCategory);
-        }
-        if (cloudData.halls && Array.isArray(cloudData.halls)) {
-          setHalls(cloudData.halls);
-          hCount = cloudData.halls.length;
-          try { localStorage.setItem("madrasa_halls", JSON.stringify(cloudData.halls)); } catch (e) {}
-        }
-        if (cloudData.madrasaName && cloudData.madrasaName.trim()) {
-          setMadrasaName(cloudData.madrasaName);
-          try { localStorage.setItem("madrasa_name", cloudData.madrasaName); } catch (e) {}
-        }
-        if (cloudData.madrasaRegNo) {
-          setMadrasaRegNo(cloudData.madrasaRegNo);
-          try { localStorage.setItem("madrasa_reg_no", cloudData.madrasaRegNo); } catch (e) {}
-        }
-        if (cloudData.madrasaPlace) {
-          setMadrasaPlace(cloudData.madrasaPlace);
-          try { localStorage.setItem("madrasa_place", cloudData.madrasaPlace); } catch (e) {}
-        }
-        if (cloudData.madrasaPhone) {
-          setMadrasaWhatsapp(cloudData.madrasaPhone);
-          try { localStorage.setItem("madrasa_whatsapp", cloudData.madrasaPhone); } catch (e) {}
-        }
-        if (cloudData.classDivisionsMap) {
-          setClassDivisionsMap(cloudData.classDivisionsMap);
-          try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(cloudData.classDivisionsMap)); } catch (e) {}
-        }
-        if (cloudData.classShiftMap) {
-          setClassShiftMap(cloudData.classShiftMap);
-          try { localStorage.setItem("madrasa_class_shifts", JSON.stringify(cloudData.classShiftMap)); } catch (e) {}
-        }
-        if (cloudData.attendanceDays && Array.isArray(cloudData.attendanceDays)) {
-          setAttendanceDays(cloudData.attendanceDays);
-          try { localStorage.setItem("madrasa_attendance_days", JSON.stringify(cloudData.attendanceDays)); } catch (e) {}
-        }
-        if (cloudData.examTimetable) {
-          setClassTimetableMap(cloudData.examTimetable);
-          try { localStorage.setItem("madrasa_exam_timetable", JSON.stringify(cloudData.examTimetable)); } catch (e) {}
-        }
-        if (cloudData.hallTicketInstructions && Array.isArray(cloudData.hallTicketInstructions)) {
-          setHallTicketInstructions(cloudData.hallTicketInstructions);
-          try { localStorage.setItem("madrasa_hall_ticket_instructions", JSON.stringify(cloudData.hallTicketInstructions)); } catch (e) {}
-        }
-        if (cloudData.customSubjectsDirectory && typeof cloudData.customSubjectsDirectory === "object") {
-          saveMasterSubjectsDirectory(cloudData.customSubjectsDirectory, false);
-        }
+      }
 
-        if (cloudData.shiftAllocations) {
-          const parsedAllocations = typeof cloudData.shiftAllocations === "string" 
-            ? JSON.parse(cloudData.shiftAllocations) 
-            : cloudData.shiftAllocations;
-          setShiftAllocations(parsedAllocations);
-          if (parsedAllocations[activeShift]) {
-            setSeatingResult(parsedAllocations[activeShift]);
-          }
-          try { localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(parsedAllocations)); } catch (e) {}
-        }
-        if (cloudData.isSeatingLocked) {
-          try { localStorage.setItem("madrasa_seating_locked", "true"); } catch (e) {}
-        }
-
+      if (cloudData) {
+        const { sCount, hCount } = applyCloudWorkspacePayload(cloudData);
         setLastCloudSyncTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
         setIsCloudInitialLoaded(true);
 
@@ -2040,7 +2242,6 @@ export default function App() {
           "success",
           lang === "ml" ? "ഡൗൺലോഡ് പൂർത്തിയായി" : "Cloud Restore Complete"
         );
-        // Only trigger re-allocation if no saved shiftAllocations exist, ensuring printed seats are 100% preserved
         if (!cloudData.shiftAllocations || Object.keys(cloudData.shiftAllocations).length === 0) {
           setTimeout(() => triggerAllocation(), 100);
         }
@@ -2162,6 +2363,32 @@ export default function App() {
     setDeletedStudentIds(updatedTombstones);
     setStudents((prev) => {
       const next = prev.filter((s) => s.id !== studentId);
+      try {
+        localStorage.setItem("madrasa_students", JSON.stringify(next));
+        dispatchHubSyncEvent("hub", "students_updated");
+      } catch {}
+      return next;
+    });
+  }, [students, activeUsthadSession]);
+
+  const handleBulkDeleteHubStudents = useCallback((studentIds: string[]) => {
+    if (!studentIds || studentIds.length === 0) return;
+    const idSet = new Set(studentIds);
+    const now = new Date().toISOString();
+    const deletedBy = activeUsthadSession?.name || "Sadar Admin";
+    const toAppend = students
+      .filter((s) => idSet.has(s.id))
+      .map((target) => ({
+        studentId: target.id,
+        deletedAt: now,
+        deletedBy,
+        name: target.name,
+        classLevel: target.classLevel,
+      }));
+    const updatedTombstones = appendTombstones(toAppend);
+    setDeletedStudentIds(updatedTombstones);
+    setStudents((prev) => {
+      const next = prev.filter((s) => !idSet.has(s.id));
       try {
         localStorage.setItem("madrasa_students", JSON.stringify(next));
         dispatchHubSyncEvent("hub", "students_updated");
@@ -3070,11 +3297,17 @@ export default function App() {
     try {
       localStorage.setItem("madrasa_seating_locked", String(nextLocked));
     } catch (e) {}
-    if (currentUser) {
+    if (currentUser && !isFirestoreWritesPaused()) {
       setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
         isSeatingLocked: nextLocked,
         updatedAt: serverTimestamp()
-      }, { merge: true }).catch(err => console.warn("Firestore lock sync err:", err));
+      }, { merge: true }).catch(err => {
+        if (isFirestoreQuotaError(err)) {
+          tripFirestoreQuotaCircuitBreaker(err);
+        } else {
+          console.warn("Firestore lock sync err:", err);
+        }
+      });
     }
     showToast(
       nextLocked
@@ -3881,13 +4114,30 @@ export default function App() {
   const [countGenSuccessMsg, setCountGenSuccessMsg] = useState<string | null>(null);
   const [isStrengthPanelExpanded, setIsStrengthPanelExpanded] = useState<boolean>(true);
 
-  // Smart Hybrid Auto-Sync: Instant Local + 2s Debounced Cloud Sync (full state coverage)
+  const autoSyncArmedForUidRef = useRef<string | null>(null);
+  const portalSnapArmedForUidRef = useRef<string | null>(null);
+
+  // Smart Hybrid Auto-Sync: Instant Local + 6s Debounced Cloud Sync (skips blind initial hydration echo)
   useEffect(() => {
-    if (!currentUser || !isCloudInitialLoaded || isApplyingRemoteSnapshotRef.current) return;
+    if (!currentUser?.uid || !isCloudInitialLoaded) {
+      autoSyncArmedForUidRef.current = null;
+      return;
+    }
+    if (isApplyingRemoteSnapshotRef.current) return;
+    if (autoSyncArmedForUidRef.current !== currentUser.uid) {
+      autoSyncArmedForUidRef.current = currentUser.uid;
+      try {
+        const fpKey = `examMaster_fp_${currentUser.uid}`;
+        if (!localStorage.getItem(fpKey)) {
+          localStorage.setItem(fpKey, computeFastDigest(JSON.stringify(buildWorkspaceSnapshotRef.current())));
+        }
+      } catch {}
+      return;
+    }
     setIsSyncPending(true);
     const timer = setTimeout(() => {
       syncToCloudRef.current(false);
-    }, 2000);
+    }, 6000);
     return () => clearTimeout(timer);
   }, [
     currentUser?.uid,
@@ -3914,23 +4164,32 @@ export default function App() {
     activeTimetableId,
     selectedSyllabusId,
     selectedSyllabusName,
-    hallTicketInstructions
+    hallTicketInstructions,
+    classSignatureLabel,
+    headSignatureLabel,
+    signatureLabelsCustomized,
   ]);
 
   // Tab-Close / App-Switch Immediate Flush + Offline Auto-Retry Queue
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      if (isSyncPendingRef.current || offlineSyncQueuedRef.current) {
+      if ((isSyncPendingRef.current || offlineSyncQueuedRef.current) && !isFirestoreWritesPaused()) {
         syncToCloudRef.current(false);
+      }
+      if (sadarPortalSyncPendingRef.current) {
+        void pushSadarUsthadPortalSnapshotRef.current();
       }
     };
     const handleOffline = () => {
       setIsOnline(false);
     };
     const handleFlushIfPending = () => {
-      if (isSyncPendingRef.current || offlineSyncQueuedRef.current) {
+      if ((isSyncPendingRef.current || offlineSyncQueuedRef.current) && !isFirestoreWritesPaused()) {
         syncToCloudRef.current(false);
+      }
+      if (sadarPortalSyncPendingRef.current) {
+        void pushSadarUsthadPortalSnapshotRef.current();
       }
     };
     const handleVisibilityChange = () => {
@@ -3952,15 +4211,19 @@ export default function App() {
   }, []);
 
   // Two-Way Real-Time Bridge: Push Sadar Snapshot & Merge External Usthad / Parent Patches Automatically
-  const pushSadarUsthadPortalSnapshot = useCallback(async () => {
-    if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
+  const pushSadarUsthadPortalSnapshot = useCallback(async (): Promise<boolean> => {
+    if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return true;
     if (
       typeof window !== "undefined" &&
       (window.location.search.includes("view=usthad") ||
         window.location.search.includes("portal=usthad") ||
         window.location.search.includes("view=parent-portal") ||
         window.location.search.includes("portal=parent"))
-    ) return;
+    ) return true;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setSadarPortalSyncPending(true);
+      return false;
+    }
 
     const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
     const localRes = getLocalMadrasaResults(rmKey, activeTimetableId);
@@ -4052,7 +4315,7 @@ export default function App() {
       if (rRefs) localFeeRefunds = JSON.parse(rRefs);
     } catch {}
 
-    await pushSadarSnapshotToServer(currentUser.uid, {
+    const snapRes = await pushSadarSnapshotToServer(currentUser.uid, {
       madrasaProfile: {
         madrasaName,
         madrasaRegNo,
@@ -4066,6 +4329,9 @@ export default function App() {
         seatingPublished,
         timetablePublished,
         seatingMode,
+        classSignatureLabel,
+        headSignatureLabel,
+        signatureLabelsCustomized,
       },
       usthads: latestUsthadsRef.current,
       students,
@@ -4089,6 +4355,9 @@ export default function App() {
       feePayments: localFeePayments,
       feeRefunds: localFeeRefunds,
     });
+    const ok = Boolean(snapRes?.success);
+    setSadarPortalSyncPending(!ok);
+    return ok;
   }, [
     currentUser?.uid,
     madrasaName,
@@ -4114,10 +4383,16 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!currentUser?.uid || !isCloudInitialLoaded) return;
+    if (!currentUser?.uid || !isCloudInitialLoaded) {
+      portalSnapArmedForUidRef.current = null;
+      return;
+    }
+    if (isApplyingRemoteSnapshotRef.current) return;
+    const isInitialArm = portalSnapArmedForUidRef.current !== currentUser.uid;
+    portalSnapArmedForUidRef.current = currentUser.uid;
     const t = setTimeout(() => {
       pushSadarUsthadPortalSnapshot();
-    }, 800);
+    }, isInitialArm ? 1500 : 5000);
     return () => clearTimeout(t);
   }, [currentUser?.uid, isCloudInitialLoaded, pushSadarUsthadPortalSnapshot]);
 
@@ -4403,32 +4678,9 @@ export default function App() {
                 const existingClsRecords = { ...(targetCycle.records?.[clsKey] || {}) };
                 Object.entries(p.payload.records as Record<string, any>).forEach(([sid, incRec]) => {
                   const prevRec = existingClsRecords[sid];
-                  if (prevRec) {
-                    const prevParentAt = prevRec.parentEvaluatedAt ? Date.parse(prevRec.parentEvaluatedAt) : 0;
-                    const incParentAt = incRec?.parentEvaluatedAt ? Date.parse(incRec.parentEvaluatedAt) : 0;
-                    const keepPrevParent = prevParentAt >= incParentAt && Object.keys(prevRec.parentScores || {}).length > 0;
-                    existingClsRecords[sid] = {
-                      ...prevRec,
-                      ...incRec,
-                      parentScores: keepPrevParent ? prevRec.parentScores : (incRec?.parentScores ?? prevRec.parentScores ?? {}),
-                      parentBonusScores: keepPrevParent ? prevRec.parentBonusScores : (incRec?.parentBonusScores ?? prevRec.parentBonusScores),
-                      remarks: keepPrevParent ? prevRec.remarks : (incRec?.remarks ?? prevRec.remarks),
-                      parentEvaluatedAt: keepPrevParent ? prevRec.parentEvaluatedAt : (incRec?.parentEvaluatedAt ?? prevRec.parentEvaluatedAt),
-                      totalParentPoints: keepPrevParent ? prevRec.totalParentPoints : (incRec?.totalParentPoints ?? prevRec.totalParentPoints),
-                      periodLogs: {
-                        ...(prevRec.periodLogs || {}),
-                        ...(incRec?.periodLogs || {}),
-                        teacher: incRec?.periodLogs?.teacher || prevRec.periodLogs?.teacher,
-                        parent: keepPrevParent
-                          ? prevRec.periodLogs?.parent
-                          : (incRec?.periodLogs?.parent || prevRec.periodLogs?.parent),
-                      },
-                      customPin: prevRec.customPin ?? incRec?.customPin,
-                      accessPin: prevRec.accessPin ?? incRec?.accessPin,
-                    };
-                  } else {
-                    existingClsRecords[sid] = incRec;
-                  }
+                  existingClsRecords[sid] = prevRec
+                    ? mergeTarbiyahStudentRecords(prevRec, incRec, targetCycle.questions, targetCycle)
+                    : incRec;
                 });
                 const updatedCycle: TarbiyahCycle = {
                   ...targetCycle,
@@ -4458,12 +4710,18 @@ export default function App() {
                 classSubmissions: patchTerm === currentActiveTerm ? { ...(currentRes.classSubmissions || {}) } : {},
               };
               const existingCls = Array.isArray(bucket.classes?.[clsKey]) ? [...bucket.classes[clsKey]] : [];
-              const nextCls = existingCls.map((entry: any) => ({
-                ...entry,
-                totalWorkingDays: days,
-                attendance: typeof entry.daysPresent === "number" ? `${entry.daysPresent} / ${days}` : entry.attendance,
-                updatedAt: new Date().toISOString(),
-              }));
+              const targetDiv = p.payload?.division ? normalizeHubDivision(p.payload.division) : "All";
+              const nextCls = existingCls.map((entry: any) => {
+                if (targetDiv !== "All" && normalizeHubDivision(entry.division) !== targetDiv) {
+                  return entry;
+                }
+                return {
+                  ...entry,
+                  totalWorkingDays: days,
+                  attendance: typeof entry.daysPresent === "number" ? `${entry.daysPresent} / ${days}` : entry.attendance,
+                  updatedAt: new Date().toISOString(),
+                };
+              });
               const updatedClassesForTerm = { ...(bucket.classes || {}), [clsKey]: nextCls };
               curByTerm[patchTerm] = {
                 ...bucket,
@@ -4601,6 +4859,7 @@ export default function App() {
                     unlockedById: p.payload.unlockedById || p.usthadId,
                     unlockedByName: p.payload.unlockedByName || p.usthadName,
                     reason: p.payload.reason,
+                    targetPeriodKey: p.payload.targetPeriodKey || undefined,
                   };
                 }
                 return { ...targetTar, schemaVersion: 2, unlockedParentStudentIds: nextStu, updatedAt: new Date().toISOString() };
@@ -4822,8 +5081,8 @@ export default function App() {
         const failedTarbiyahPatchIds = new Set<string>();
         if (touchedTarbiyahCycles.size > 0 && db && auth?.currentUser?.uid) {
           for (const [, entry] of touchedTarbiyahCycles.entries()) {
-            const ok = await syncTarbiyahCycleToFirestore(entry.cycle, auth.currentUser.uid);
-            if (!ok) {
+            const syncRes = await syncTarbiyahCycleToFirestore(entry.cycle, auth.currentUser.uid);
+            if (!syncRes.ok) {
               entry.patchIds.forEach((pid) => failedTarbiyahPatchIds.add(pid));
             }
           }
@@ -4911,6 +5170,24 @@ export default function App() {
     setTimeout(() => {
       setGlobalToast((curr) => (curr?.id === id ? null : curr));
     }, 4500);
+  };
+
+  const handleResetSignatureDefaults = () => {
+    const defaults = getDefaultSignatureLabels(madrasaName);
+    setSignatureLabelsCustomized(false);
+    setClassSignatureLabel(defaults.classSignatureLabel);
+    setHeadSignatureLabel(defaults.headSignatureLabel);
+    try {
+      localStorage.removeItem("signature_labels_customized");
+      localStorage.setItem("class_signature_label", defaults.classSignatureLabel);
+      localStorage.setItem("head_signature_label", defaults.headSignatureLabel);
+    } catch {}
+    showToast(
+      lang === "ml"
+        ? "സ്ഥാപനത്തിന്റെ പേര് അനുസരിച്ച് ഒപ്പ് ലേബലുകൾ ഓട്ടോ-ഡിഫോൾട്ടിലേക്ക് മാറ്റി!"
+        : "Signature labels reset to institution auto-defaults!",
+      "success"
+    );
   };
 
   // Portal & Submissions SaaS States
@@ -5057,6 +5334,16 @@ export default function App() {
     fetchRemoteSystemConfig().then(cfg => {
       if (cfg) setAppSystemConfig(cfg);
     });
+    const onSystemConfigUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<SystemConfig>)?.detail;
+      if (detail && typeof detail === "object") {
+        setAppSystemConfig({ ...defaultSystemConfig, ...detail });
+      } else {
+        setAppSystemConfig(getLocalSystemConfig());
+      }
+    };
+    window.addEventListener("system-config-updated", onSystemConfigUpdated);
+    return () => window.removeEventListener("system-config-updated", onSystemConfigUpdated);
   }, []);
   const [submissions, setSubmissions] = useState<any[]>([]);
   const [isSubmissionsLoading, setIsSubmissionsLoading] = useState(false);
@@ -5064,18 +5351,23 @@ export default function App() {
   const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(null);
   const [showPortalSimulation, setShowPortalSimulation] = useState(false);
 
-  // Load submissions from Express Server API with transient-retry & offline resilience
+  // Load submissions from Express Server API (SuperAdmin only) with transient-retry resilience
   const fetchSubmissions = async (retries = 2) => {
+    if (!isVerifiedSuperAdmin) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       return;
     }
     setIsSubmissionsLoading(true);
     try {
+      const authHeaders = await getSuperAdminAuthHeaders(false);
       let lastErr: unknown = null;
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
           const response = await fetch("/api/submissions", {
-            headers: { Accept: "application/json" }
+            headers: {
+              ...authHeaders,
+              Accept: "application/json"
+            }
           });
           if (!response.ok) {
             throw new Error(`Server returned ${response.status}`);
@@ -5104,8 +5396,10 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchSubmissions();
-  }, []);
+    if (isVerifiedSuperAdmin) {
+      fetchSubmissions();
+    }
+  }, [isVerifiedSuperAdmin]);
 
   // --- SAVE TO LOCALSTORAGE ---
   useEffect(() => {
@@ -5858,6 +6152,196 @@ export default function App() {
     );
   };
 
+  // Helper to remove a division and either delete its students (with tombstones) or move them to Division A / remaining division
+  const handleRemoveDivisionWithStudents = (
+    classLevel: string,
+    division: string,
+    action: "delete_students" | "move_to_a",
+    targetDivision?: string
+  ) => {
+    const normDiv = (division || "A").trim().toUpperCase();
+    const existing = classDivisionsMap[classLevel] || [];
+    const updatedList = existing.filter(d => (d.division || "").trim().toUpperCase() !== normDiv);
+    const fallbackDiv = updatedList.length > 0 ? updatedList : [{ id: `c-${classLevel}-A`, division: "A", boys: 0, girls: 0 }];
+    const destDiv = (targetDivision || (normDiv === "A" ? (updatedList[0]?.division || "B") : "A")).trim().toUpperCase();
+
+    const finalDivList =
+      action === "move_to_a" && !fallbackDiv.some(d => (d.division || "").trim().toUpperCase() === destDiv)
+        ? [...fallbackDiv, { id: `c-${classLevel}-${destDiv}`, division: destDiv, boys: 0, girls: 0 }]
+        : fallbackDiv;
+
+    const nextMap = {
+      ...classDivisionsMap,
+      [classLevel]: finalDivList
+    };
+    setClassDivisionsMap(nextMap);
+    try {
+      localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap));
+    } catch (e) {}
+
+    if (action === "delete_students") {
+      const matchingToDelete = students.filter(
+        s => s.classLevel === classLevel && (s.division || "A").trim().toUpperCase() === normDiv
+      );
+      const deletedIdSet = new Set(matchingToDelete.map(s => s.id));
+      if (matchingToDelete.length > 0) {
+        const now = new Date().toISOString();
+        const deletedBy = activeUsthadSession?.name || "Sadar Admin";
+        const updatedTombstones = appendTombstones(
+          matchingToDelete.map(target => ({
+            studentId: target.id,
+            deletedAt: now,
+            deletedBy,
+            name: target.name,
+            classLevel: target.classLevel,
+          }))
+        );
+        setDeletedStudentIds(updatedTombstones);
+      }
+
+      setStudents(prev => {
+        const next = prev.filter(s => !(s.classLevel === classLevel && (s.division || "A").trim().toUpperCase() === normDiv));
+        try {
+          localStorage.setItem("madrasa_students", JSON.stringify(next));
+          dispatchHubSyncEvent("hub", "students_updated");
+        } catch (e) {}
+        return next;
+      });
+
+      // Clean division shift mapping
+      const shiftKey = `${classLevel}-${normDiv}`;
+      if (classShiftMap[shiftKey]) {
+        setClassShiftMap(prev => {
+          const nextShiftMap = { ...prev };
+          delete nextShiftMap[shiftKey];
+          return nextShiftMap;
+        });
+      }
+
+      // Remove deleted student IDs from cached seating allocations so ghost names never reappear in seating/printouts
+      if (deletedIdSet.size > 0) {
+        const cleanResult = (res: SeatingResult | null | undefined): SeatingResult | null => {
+          if (!res) return null;
+          return {
+            ...res,
+            allocations: res.allocations.map(alloc => {
+              let removedInHall = 0;
+              const nextBenches = alloc.benches.map(row =>
+                row.map(seat => {
+                  if (seat.studentId && deletedIdSet.has(seat.studentId)) {
+                    removedInHall++;
+                    return {
+                      ...seat,
+                      studentId: null,
+                      studentName: null,
+                      studentAdmissionNo: null,
+                      studentClass: null,
+                      studentDivision: null,
+                      studentGender: null,
+                    };
+                  }
+                  return seat;
+                })
+              );
+              return {
+                ...alloc,
+                totalStudents: Math.max(0, alloc.totalStudents - removedInHall),
+                benches: nextBenches,
+              };
+            }),
+            unallocatedStudents: (res.unallocatedStudents || []).filter(st => !deletedIdSet.has(st.id)),
+          };
+        };
+        setSeatingResult(prev => cleanResult(prev));
+        setShiftAllocations(prev => {
+          const updated: Record<string, SeatingResult> = {};
+          (Object.entries(prev) as [string, SeatingResult][]).forEach(([k, v]) => {
+            const cleaned = cleanResult(v);
+            if (cleaned) updated[k] = cleaned;
+          });
+          try {
+            localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
+
+      if (batchClass === classLevel && (batchDivision || "A").trim().toUpperCase() === normDiv) {
+        const nextDivChoice = finalDivList[0]?.division || "A";
+        setBatchDivision(nextDivChoice);
+        setBatchNamesText("");
+      }
+
+      showToast(
+        lang === "ml"
+          ? `${classLevel} ഡിവിഷൻ ${normDiv}-ഉം അതിലെ ${matchingToDelete.length} കുട്ടികളെയും പൂർണ്ണമായി നീക്കം ചെയ്തു.`
+          : `Removed Division ${normDiv} and ${matchingToDelete.length} student(s) from ${classLevel}.`,
+        "info"
+      );
+    } else if (action === "move_to_a") {
+      const movedIds = new Set<string>();
+      setStudents(prev => {
+        const next = prev.map(s => {
+          if (s.classLevel === classLevel && (s.division || "A").trim().toUpperCase() === normDiv) {
+            movedIds.add(s.id);
+            return { ...s, division: destDiv, updatedAt: new Date().toISOString() };
+          }
+          return s;
+        });
+        try {
+          localStorage.setItem("madrasa_students", JSON.stringify(next));
+          dispatchHubSyncEvent("hub", "students_updated");
+        } catch (e) {}
+        return next;
+      });
+
+      if (movedIds.size > 0) {
+        const updateMovedSeats = (res: SeatingResult | null | undefined): SeatingResult | null => {
+          if (!res) return null;
+          return {
+            ...res,
+            allocations: res.allocations.map(alloc => ({
+              ...alloc,
+              benches: alloc.benches.map(row =>
+                row.map(seat =>
+                  seat.studentId && movedIds.has(seat.studentId)
+                    ? { ...seat, studentDivision: destDiv }
+                    : seat
+                )
+              ),
+            })),
+            unallocatedStudents: (res.unallocatedStudents || []).map(st =>
+              movedIds.has(st.id) ? { ...st, division: destDiv } : st
+            ),
+          };
+        };
+        setSeatingResult(prev => updateMovedSeats(prev));
+        setShiftAllocations(prev => {
+          const updated: Record<string, SeatingResult> = {};
+          (Object.entries(prev) as [string, SeatingResult][]).forEach(([k, v]) => {
+            const nextRes = updateMovedSeats(v);
+            if (nextRes) updated[k] = nextRes;
+          });
+          try {
+            localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(updated));
+          } catch (e) {}
+          return updated;
+        });
+      }
+
+      if (batchClass === classLevel && (batchDivision || "A").trim().toUpperCase() === normDiv) {
+        setBatchDivision(destDiv);
+      }
+
+      showToast(
+        lang === "ml"
+          ? `${classLevel} ഡിവിഷൻ ${normDiv}-ലെ കുട്ടികളെ ഡിവിഷൻ ${destDiv}-ലേക്ക് മാറ്റി.`
+          : `Moved students from Division ${normDiv} to Division ${destDiv} in ${classLevel}.`,
+        "success"
+      );
+    }
+  };
+
   // Helper to set shift for an entire class (all its divisions)
   const handleSetClassAllDivisionsShift = (classLevel: string, shift: "Shift 1" | "Shift 2" | "Shift 3") => {
     setClassShiftMap(prev => {
@@ -5883,6 +6367,10 @@ export default function App() {
   // Smart Live Diagnostics & Validation for Halls
   const hallValidationWarnings = React.useMemo(() => {
     const warnings: { id: string; msg: string; type: "warning" | "info" }[] = [];
+    const hasUnrestrictedHall = halls.some(
+      h => (!h.reservedClasses || h.reservedClasses.length === 0) && (!h.reservedDivisions || h.reservedDivisions.length === 0)
+    );
+
     halls.forEach(h => {
       if (h.reservedClasses && h.reservedClasses.length > 0) {
         h.reservedClasses.forEach(reservedKey => {
@@ -5901,6 +6389,34 @@ export default function App() {
         });
       }
     });
+
+    if (!hasUnrestrictedHall && halls.length > 0) {
+      activeClassDivisionCohorts.forEach(cohort => {
+        if (cohort.studentCount <= 0) return;
+        const clLower = cohort.classLevel.toLowerCase().trim();
+        const keyLower = cohort.key.toLowerCase().trim();
+        const divLower = cohort.division.toLowerCase().trim();
+        const isCovered = halls.some(h => {
+          const classMatch = !h.reservedClasses || h.reservedClasses.length === 0 ||
+            h.reservedClasses.some(rc => {
+              const rcL = rc.toLowerCase().trim();
+              return rcL === clLower || rcL === keyLower;
+            });
+          const divMatch = !h.reservedDivisions || h.reservedDivisions.length === 0 ||
+            h.reservedDivisions.some(rd => rd.toLowerCase().trim() === divLower);
+          return classMatch && divMatch;
+        });
+        if (!isCovered) {
+          warnings.push({
+            id: `uncovered-${cohort.key}`,
+            msg: lang === "ml"
+              ? `⚠️ '${cohort.displayName}'-ലെ ${cohort.studentCount} കുട്ടികൾക്ക് ഒരു ഹാളും അനുവദിച്ചിട്ടില്ല! ഹാൾ ക്രമീകരണത്തിൽ (Step 3) ഈ ക്ലാസ്/ഡിവിഷൻ കൂടി ഉൾപ്പെടുത്തുക.`
+              : `⚠️ ${cohort.studentCount} students in '${cohort.displayName}' are not assigned to any hall! Select this cohort in Step 3 hall restrictions.`,
+            type: "warning"
+          });
+        }
+      });
+    }
     return warnings;
   }, [halls, activeClassDivisionCohorts, lang]);
 
@@ -6059,11 +6575,17 @@ export default function App() {
           try {
             localStorage.setItem("madrasa_seating_locked", "true");
           } catch (e) {}
-          if (currentUser) {
+          if (currentUser && !isFirestoreWritesPaused()) {
             setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
               isSeatingLocked: true,
               updatedAt: serverTimestamp()
-            }, { merge: true }).catch(err => console.warn("Firestore lock sync err:", err));
+            }, { merge: true }).catch(err => {
+              if (isFirestoreQuotaError(err)) {
+                tripFirestoreQuotaCircuitBreaker(err);
+              } else {
+                console.warn("Firestore lock sync err:", err);
+              }
+            });
           }
         }
       } catch (err) {
@@ -6086,6 +6608,71 @@ export default function App() {
         setTimeout(() => setSwapNotification(null), 4000);
       }
     }, explicitShuffle ? 400 : 0);
+  };
+
+  // Detect if seating allocation is outdated due to newly added/removed/edited students or division/class changes
+  const { isSeatingStale, unallocatedStudentsCount } = React.useMemo(() => {
+    if (studentsWithMappedShifts.length === 0) {
+      return { isSeatingStale: false, unallocatedStudentsCount: 0 };
+    }
+    const activeShiftsList = ["Shift 1"];
+    if (shiftsCount >= 2) activeShiftsList.push("Shift 2");
+    if (shiftsCount >= 3) activeShiftsList.push("Shift 3");
+
+    const activeStudentMap = new Map<string, Student>();
+    studentsWithMappedShifts.forEach(s => {
+      activeStudentMap.set(s.id, s);
+    });
+    const seatedShiftByStudentId = new Map<string, string>();
+    let staleGhostSeats = 0;
+
+    activeShiftsList.forEach(sh => {
+      const res = (sh === activeShift && seatingResult) ? seatingResult : shiftAllocations[sh];
+      res?.allocations?.forEach(alloc => {
+        alloc.benches?.forEach(row => {
+          row?.forEach(seat => {
+            if (seat && seat.studentId) {
+              const curStudent = activeStudentMap.get(seat.studentId);
+              if (!curStudent) {
+                staleGhostSeats++;
+                return;
+              }
+              const expectedShift = shiftsMode === "single" ? "Shift 1" : (curStudent.shift || "Shift 1");
+              if (expectedShift !== sh) {
+                staleGhostSeats++;
+                return;
+              }
+              if (
+                seat.studentClass !== curStudent.classLevel ||
+                (seat.studentDivision || "A").trim().toUpperCase() !== (curStudent.division || "A").trim().toUpperCase() ||
+                seat.studentName !== curStudent.name
+              ) {
+                staleGhostSeats++;
+              }
+              seatedShiftByStudentId.set(seat.studentId, sh);
+            }
+          });
+        });
+      });
+    });
+
+    const unallocated = studentsWithMappedShifts.filter(s => !seatedShiftByStudentId.has(s.id)).length;
+    const isStale = unallocated > 0 || staleGhostSeats > 0;
+    return { isSeatingStale: isStale, unallocatedStudentsCount: unallocated };
+  }, [studentsWithMappedShifts, shiftAllocations, seatingResult, activeShift, shiftsCount, shiftsMode]);
+
+  const handleRefreshSeatingForUpdatedStudents = () => {
+    setIsSeatingLocked(false);
+    try {
+      localStorage.removeItem("madrasa_seating_locked");
+    } catch (e) {}
+    triggerAllocation(false);
+    showToast(
+      lang === "ml"
+        ? "✨ സീറ്റിംഗ് അലോക്കേഷൻ റീഫ്രഷ് ചെയ്തു! പുതിയ/മാറ്റം വരുത്തിയ കുട്ടികൾ ഉൾപ്പെട്ടിട്ടുണ്ട്."
+        : "✨ Seating refreshed successfully! Updated students are now allocated.",
+      "success"
+    );
   };
 
   // Student Swap Functionality in Seating Matrix
@@ -7058,7 +7645,10 @@ export default function App() {
         madrasaName,
         madrasaPlace,
         madrasaRegNo,
-        madrasaWhatsapp
+        madrasaWhatsapp,
+        classSignatureLabel,
+        headSignatureLabel,
+        signatureLabelsCustomized
       },
       shiftsConfig: {
         shiftsCount,
@@ -7125,6 +7715,19 @@ export default function App() {
           if (data.madrasaProfile.madrasaPlace !== undefined) setMadrasaPlace(data.madrasaProfile.madrasaPlace);
           if (data.madrasaProfile.madrasaRegNo !== undefined) setMadrasaRegNo(data.madrasaProfile.madrasaRegNo);
           if (data.madrasaProfile.madrasaWhatsapp !== undefined) setMadrasaWhatsapp(data.madrasaProfile.madrasaWhatsapp);
+          const hydratedSig = resolveHydratedSignatureState(data, data.madrasaProfile.madrasaName ?? madrasaName);
+          setSignatureLabelsCustomized(hydratedSig.customized);
+          setClassSignatureLabel(hydratedSig.classSignatureLabel);
+          setHeadSignatureLabel(hydratedSig.headSignatureLabel);
+          try {
+            if (hydratedSig.customized) {
+              localStorage.setItem("signature_labels_customized", "true");
+            } else {
+              localStorage.removeItem("signature_labels_customized");
+            }
+            localStorage.setItem("class_signature_label", hydratedSig.classSignatureLabel);
+            localStorage.setItem("head_signature_label", hydratedSig.headSignatureLabel);
+          } catch {}
         }
 
         // 2. Shifts
@@ -7820,15 +8423,21 @@ export default function App() {
     });
   }, [students]);
 
-  // Memoized unique divisions list
+  // Memoized unique divisions list (from students, classDivisionsMap, and defaults)
   const allUniqueDivisions = React.useMemo(() => {
-    const divSet = new Set<string>();
+    const divSet = new Set<string>(["A", "B", "C", "D"]);
     students.forEach(s => {
-      if (s.division) divSet.add(s.division.toUpperCase().trim());
+      if (s.division && s.division.trim()) divSet.add(s.division.toUpperCase().trim());
     });
-    ["A", "B", "C", "D"].forEach(d => divSet.add(d));
+    Object.values(classDivisionsMap).forEach(divList => {
+      if (Array.isArray(divList)) {
+        divList.forEach(d => {
+          if (d.division && d.division.trim()) divSet.add(d.division.toUpperCase().trim());
+        });
+      }
+    });
     return Array.from(divSet).sort();
-  }, [students]);
+  }, [students, classDivisionsMap]);
 
   // Helper to copy content to clipboard
   const handleCopy = (text: string, label: string) => {
@@ -8095,135 +8704,145 @@ export default function App() {
   if (activeAppView === "landing") {
     return (
       <>
-        <LandingPage
-          systemConfig={appSystemConfig}
-          isAdminLoggedIn={isVerifiedSuperAdmin}
-          currentUser={currentUser}
-          currentInstitution={currentInstitution}
-          studentsCount={students.filter(s => s.isActive !== false).length}
-          usthadsCount={usthads.filter(u => u.isActive !== false).length}
-          onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
-          onOpenSeatingSuite={() => {
-            sessionStorage.setItem("madrasa_active_view", "workspace");
-            setActiveAppView("workspace");
-            window.history.pushState({}, "", "?view=workspace");
-          }}
-          onEnterWorkspace={() => openCentralHub({ tab: "hub" })}
-          onOpenResultPortal={() => {
-            setActiveAppView("result_portal");
-            window.history.pushState({}, "", "?view=result");
-          }}
-          onOpenResultManager={() => {
-            sessionStorage.setItem("madrasa_active_view", "result_manager");
-            setActiveAppView("result_manager");
-            window.history.pushState({}, "", "?view=result-admin");
-          }}
-          onOpenTarbiyahSuite={() => {
-            sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
-            setActiveAppView("tarbiyah_suite");
-            window.history.pushState({}, "", "?view=tarbiyah");
-          }}
-          onOpenTarbiyahPortal={() => {
-            setActiveAppView("parent_portal");
-            window.history.pushState({ fromApp: true }, "", "?view=parent-portal&tab=tarbiyah");
-          }}
-          onOpenParentPortal={() => {
-            setActiveAppView("parent_portal");
-            window.history.pushState({ fromApp: true }, "", "?view=parent-portal");
-          }}
-          onOpenUsthadPortal={() => {
-            setActiveAppView("usthad_portal");
-            window.history.pushState({}, "", "?view=usthad");
-          }}
-          onOpenFeeManager={() => {
-            sessionStorage.setItem("madrasa_active_view", "fee_manager");
-            setActiveAppView("fee_manager");
-            window.history.pushState({}, "", "?view=fee");
-          }}
-          onOpenMeeladSuite={() => {
-            sessionStorage.setItem("madrasa_active_view", "meelad_suite");
-            setActiveAppView("meelad_suite");
-            window.history.pushState({}, "", "?view=meelad");
-          }}
-          onOpenMeeladPortal={() => {
-            setActiveAppView("meelad_portal");
-            window.history.pushState({}, "", "?view=meelad-portal");
-          }}
-          onOpenAuthModal={() => {
-            setIsAuthModalOpen(true);
-          }}
-          onOpenPublicPage={(page, guideSlug) => {
-            setActivePublicPage(page);
-            setActiveGuideSlug(guideSlug);
-            setActiveAppView("public_info");
-            const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
-            window.history.pushState({}, "", url);
-          }}
-        />
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => {
-            setIsAuthModalOpen(false);
-            setAuthSaveDataPrompt(false);
-          }}
-          currentUser={currentUser}
-          currentInstitution={currentInstitution}
-          onAuthSuccess={(user, profile) => {
-            setCurrentUser(user);
-            setCurrentInstitution(profile);
-            if (profile.name && !madrasaName) setMadrasaName(profile.name);
-            if (profile.regNo && !madrasaRegNo) setMadrasaRegNo(profile.regNo);
-            if (profile.place && !madrasaPlace) setMadrasaPlace(profile.place);
-            if (profile.phone && !madrasaWhatsapp) setMadrasaWhatsapp(profile.phone);
-            setIsAuthModalOpen(false);
-          }}
-          lang={lang}
-          saveDataPrompt={authSaveDataPrompt}
-          isSuperAdmin={isVerifiedSuperAdmin}
-          onOpenSuperAdminTab={(tab) => {
-            if (!isVerifiedSuperAdmin) return;
-            setSuperAdminTab(tab);
-            setRoleMode("admin");
-            sessionStorage.setItem("madrasa_active_view", "workspace");
-            setActiveAppView("workspace");
-            window.history.pushState({}, "", "?view=workspace");
-          }}
-          onOpenQuickLicenseModal={() => {
-            setAdminQuickActivateData({ key: "", name: "", regNo: "" });
-          }}
-        />
+        <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+          <LandingPage
+            systemConfig={appSystemConfig}
+            isAdminLoggedIn={isVerifiedSuperAdmin}
+            currentUser={currentUser}
+            currentInstitution={currentInstitution}
+            studentsCount={students.filter(s => s.isActive !== false).length}
+            usthadsCount={usthads.filter(u => u.isActive !== false).length}
+            onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
+            onOpenSeatingSuite={() => {
+              sessionStorage.setItem("madrasa_active_view", "workspace");
+              setActiveAppView("workspace");
+              window.history.pushState({}, "", "?view=workspace");
+            }}
+            onEnterWorkspace={() => openCentralHub({ tab: "hub" })}
+            onOpenResultPortal={() => {
+              setActiveAppView("result_portal");
+              window.history.pushState({}, "", "?view=result");
+            }}
+            onOpenResultManager={() => {
+              sessionStorage.setItem("madrasa_active_view", "result_manager");
+              setActiveAppView("result_manager");
+              window.history.pushState({}, "", "?view=result-admin");
+            }}
+            onOpenTarbiyahSuite={() => {
+              sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
+              setActiveAppView("tarbiyah_suite");
+              window.history.pushState({}, "", "?view=tarbiyah");
+            }}
+            onOpenTarbiyahPortal={() => {
+              setActiveAppView("parent_portal");
+              window.history.pushState({ fromApp: true }, "", "?view=parent-portal&tab=tarbiyah");
+            }}
+            onOpenParentPortal={() => {
+              setActiveAppView("parent_portal");
+              window.history.pushState({ fromApp: true }, "", "?view=parent-portal");
+            }}
+            onOpenUsthadPortal={() => {
+              setActiveAppView("usthad_portal");
+              window.history.pushState({}, "", "?view=usthad");
+            }}
+            onOpenFeeManager={() => {
+              sessionStorage.setItem("madrasa_active_view", "fee_manager");
+              setActiveAppView("fee_manager");
+              window.history.pushState({}, "", "?view=fee");
+            }}
+            onOpenMeeladSuite={() => {
+              sessionStorage.setItem("madrasa_active_view", "meelad_suite");
+              setActiveAppView("meelad_suite");
+              window.history.pushState({}, "", "?view=meelad");
+            }}
+            onOpenMeeladPortal={() => {
+              setActiveAppView("meelad_portal");
+              window.history.pushState({}, "", "?view=meelad-portal");
+            }}
+            onOpenAuthModal={() => {
+              setIsAuthModalOpen(true);
+            }}
+            onOpenPublicPage={(page, guideSlug) => {
+              setActivePublicPage(page);
+              setActiveGuideSlug(guideSlug);
+              setActiveAppView("public_info");
+              const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
+              window.history.pushState({}, "", url);
+            }}
+          />
+        </Suspense>
+        {isAuthModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              isOpen={isAuthModalOpen}
+              onClose={() => {
+                setIsAuthModalOpen(false);
+                setAuthSaveDataPrompt(false);
+              }}
+              currentUser={currentUser}
+              currentInstitution={currentInstitution}
+              onAuthSuccess={(user, profile) => {
+                setCurrentUser(user);
+                setCurrentInstitution(profile);
+                if (profile.name && !madrasaName) setMadrasaName(profile.name);
+                if (profile.regNo && !madrasaRegNo) setMadrasaRegNo(profile.regNo);
+                if (profile.place && !madrasaPlace) setMadrasaPlace(profile.place);
+                if (profile.phone && !madrasaWhatsapp) setMadrasaWhatsapp(profile.phone);
+                if (!pendingQrApprovalCode) {
+                  setIsAuthModalOpen(false);
+                }
+              }}
+              lang={lang}
+              saveDataPrompt={authSaveDataPrompt}
+              isSuperAdmin={isVerifiedSuperAdmin}
+              pendingQrApprovalCode={pendingQrApprovalCode}
+              onClearPendingQrApproval={() => setPendingQrApprovalCode(null)}
+              workspaceSnapshotBuilder={() => buildWorkspaceSnapshotRef.current()}
+              onOpenSuperAdminTab={(tab) => {
+                if (!isVerifiedSuperAdmin) return;
+                setSuperAdminTab(tab);
+                setRoleMode("admin");
+                sessionStorage.setItem("madrasa_active_view", "workspace");
+                setActiveAppView("workspace");
+                window.history.pushState({}, "", "?view=workspace");
+              }}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
 
   if (activeAppView === "public_info") {
     return (
-      <PublicInfoPages
-        activePage={activePublicPage}
-        initialGuideSlug={activeGuideSlug}
-        systemConfig={appSystemConfig}
-        onNavigatePage={(page, guideSlug) => {
-          setActivePublicPage(page);
-          setActiveGuideSlug(guideSlug);
-          const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
-          window.history.pushState({}, "", url);
-        }}
-        onBackToHome={() => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", "/");
-        }}
-        onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
-        onEnterWorkspace={() => {
-          sessionStorage.setItem("madrasa_active_view", "workspace");
-          setActiveAppView("workspace");
-          window.history.pushState({}, "", "?view=workspace");
-        }}
-        onOpenResultPortal={() => {
-          setActiveAppView("result_portal");
-          window.history.pushState({}, "", "?view=result");
-        }}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <PublicInfoPages
+          activePage={activePublicPage}
+          initialGuideSlug={activeGuideSlug}
+          systemConfig={appSystemConfig}
+          onNavigatePage={(page, guideSlug) => {
+            setActivePublicPage(page);
+            setActiveGuideSlug(guideSlug);
+            const url = guideSlug && page === "guides" ? `/guides?article=${encodeURIComponent(guideSlug)}` : `/${page}`;
+            window.history.pushState({}, "", url);
+          }}
+          onBackToHome={() => {
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", "/");
+          }}
+          onOpenCentralHub={() => openCentralHub({ tab: "hub" })}
+          onEnterWorkspace={() => {
+            sessionStorage.setItem("madrasa_active_view", "workspace");
+            setActiveAppView("workspace");
+            window.history.pushState({}, "", "?view=workspace");
+          }}
+          onOpenResultPortal={() => {
+            setActiveAppView("result_portal");
+            window.history.pushState({}, "", "?view=result");
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -8242,25 +8861,27 @@ export default function App() {
       : params.get("madrasa") || madrasaRegNo || madrasaName || "demo_madrasa";
     const fromAppState = (window.history.state as any)?.fromApp;
     return (
-      <ParentPortal
-        instId={instParam}
-        defaultMadrasaId={defaultMadId}
-        isDemoSandbox={isGuestDemoSandbox}
-        onBackToApp={
-          fromAppState === "tarbiyah_suite"
-            ? () => {
-                sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
-                setActiveAppView("tarbiyah_suite");
-                window.history.pushState({}, "", "?view=tarbiyah");
-              }
-            : undefined
-        }
-        onBackToLanding={() => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", window.location.pathname);
-        }}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="parent" />}>
+        <ParentPortal
+          instId={instParam}
+          defaultMadrasaId={defaultMadId}
+          isDemoSandbox={isGuestDemoSandbox}
+          onBackToApp={
+            fromAppState === "tarbiyah_suite"
+              ? () => {
+                  sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
+                  setActiveAppView("tarbiyah_suite");
+                  window.history.pushState({}, "", "?view=tarbiyah");
+                }
+              : undefined
+          }
+          onBackToLanding={() => {
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", window.location.pathname);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -8269,22 +8890,25 @@ export default function App() {
     const instParam = params.get("inst") || params.get("madrasa") || "";
     const usthadParam = params.get("usthad") || undefined;
     return (
-      <UsthadPortal
-        instId={instParam}
-        preselectedUsthadId={usthadParam}
-        onBackToLanding={() => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", window.location.pathname);
-        }}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="usthad" />}>
+        <UsthadPortal
+          instId={instParam}
+          preselectedUsthadId={usthadParam}
+          onBackToLanding={() => {
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", window.location.pathname);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (activeAppView === "central_hub") {
     return (
       <>
-        <MadrasaCentralHub
+        <Suspense fallback={<PortalLoadingSkeleton variant="hub" />}>
+          <MadrasaCentralHub
           initialTab={centralHubInitialTab}
           focusSection={centralHubFocusSection}
           focusNonce={centralHubFocusNonce}
@@ -8295,12 +8919,13 @@ export default function App() {
           usthads={usthads}
           activeUsthadSession={activeUsthadSession}
           deletedStudentIds={deletedStudentIds}
+          onBulkDeleteStudents={handleBulkDeleteHubStudents}
           classDivisionsMap={classDivisionsMap}
           activeTimetableId={activeTimetableId}
           madrasaName={madrasaName}
           madrasaRegNo={madrasaRegNo}
           madrasaPlace={madrasaPlace}
-          madrasaWhatsapp={madrasaWhatsapp}
+           madrasaWhatsapp={madrasaWhatsapp}
           academicYear={academicYear}
           activeExamTerm={activeExamTerm}
           autoCalculateMeeladCategory={autoCalculateMeeladCategory}
@@ -8309,6 +8934,11 @@ export default function App() {
           shiftsMode={shiftsMode}
           classShiftMap={classShiftMap}
           isCloudSyncing={isCloudSyncing}
+          isCloudSyncPending={Boolean(currentUser && (offlineSyncQueued || sadarPortalSyncPending || isSyncPending))}
+          onRetryCloudSync={() => {
+            void syncToCloud(true);
+            void pushSadarUsthadPortalSnapshot();
+          }}
           lastSyncedTime={lastCloudSyncTime || undefined}
           institutionUid={currentUser?.uid}
           isSadarAuthenticated={Boolean(currentUser && !currentUser.uid.startsWith("demo_"))}
@@ -8351,12 +8981,22 @@ export default function App() {
           onToggleSeatingPublished={() => {
             const next = !seatingPublished;
             setSeatingPublished(next);
-            showToast(next ? "✓ പരീക്ഷാ സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setSadarPortalSyncPending(true);
+              showToast("⏳ ഓഫ്‌ലൈൻ: സീറ്റിംഗ് മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി", "warning");
+            } else {
+              showToast(next ? "✓ പരീക്ഷാ സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "സീറ്റിംഗ് പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+            }
           }}
           onToggleTimetablePublished={() => {
             const next = !timetablePublished;
             setTimetablePublished(next);
-            showToast(next ? "✓ പരീക്ഷാ ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              setSadarPortalSyncPending(true);
+              showToast("⏳ ഓഫ്‌ലൈൻ: ടൈംടേബിൾ മാറ്റം ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി", "warning");
+            } else {
+              showToast(next ? "✓ പരീക്ഷാ ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ പബ്ലിഷ് ചെയ്തു!" : "ടൈംടേബിൾ പാരന്റ് പോർട്ടലിൽ നിന്ന് മറച്ചുവെച്ചു.", "success");
+            }
           }}
           onBackToLanding={() => {
             setCentralHubInitialTab("hub");
@@ -8412,39 +9052,53 @@ export default function App() {
           onPullFromCloud={currentUser ? () => pullFromCloud() : undefined}
           onSadarLogout={currentUser ? handleSadarLogout : undefined}
         />
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => {
-            setIsAuthModalOpen(false);
-            setAuthSaveDataPrompt(false);
-          }}
-          currentUser={currentUser}
-          currentInstitution={currentInstitution}
-          onAuthSuccess={(user, profile) => {
-            setCurrentUser(user);
-            setCurrentInstitution(profile);
-            setIsAuthModalOpen(false);
-          }}
-          lang={lang}
-          saveDataPrompt={authSaveDataPrompt}
-          isSuperAdmin={isVerifiedSuperAdmin}
-        />
-        <SamasthaCsvImporterModal
-          isOpen={isSamasthaModalOpen}
-          onClose={() => setIsSamasthaModalOpen(false)}
-          onImportStudents={handleImportFromSamastha}
-          defaultClass={batchClass || "Class 1"}
-          defaultDivision={batchDivision || "A"}
-          existingStudentsCount={students.length}
-          existingStudents={students}
-        />
+        </Suspense>
+        {isAuthModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              isOpen={isAuthModalOpen}
+              onClose={() => {
+                setIsAuthModalOpen(false);
+                setAuthSaveDataPrompt(false);
+              }}
+              currentUser={currentUser}
+              currentInstitution={currentInstitution}
+              onAuthSuccess={(user, profile) => {
+                setCurrentUser(user);
+                setCurrentInstitution(profile);
+                if (!pendingQrApprovalCode) {
+                  setIsAuthModalOpen(false);
+                }
+              }}
+              lang={lang}
+              saveDataPrompt={authSaveDataPrompt}
+              isSuperAdmin={isVerifiedSuperAdmin}
+              pendingQrApprovalCode={pendingQrApprovalCode}
+              onClearPendingQrApproval={() => setPendingQrApprovalCode(null)}
+              workspaceSnapshotBuilder={() => buildWorkspaceSnapshotRef.current()}
+            />
+          </Suspense>
+        )}
+        {isSamasthaModalOpen && (
+          <Suspense fallback={null}>
+            <SamasthaCsvImporterModal
+              isOpen={isSamasthaModalOpen}
+              onClose={() => setIsSamasthaModalOpen(false)}
+              onImportStudents={handleImportFromSamastha}
+              defaultClass={batchClass || "Class 1"}
+              defaultDivision={batchDivision || "A"}
+              existingStudentsCount={students.length}
+              existingStudents={students}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
 
   if (activeAppView === "tarbiyah_suite") {
     return (
-      <>
+      <Suspense fallback={<PortalLoadingSkeleton variant="tarbiyah" />}>
         <TarbiyahManager
           madrasaName={madrasaName}
           madrasaRegNo={madrasaRegNo}
@@ -8482,7 +9136,7 @@ export default function App() {
             window.history.pushState({ fromApp: "tarbiyah_suite" }, "", "?view=parent-portal&tab=tarbiyah");
           }}
         />
-      </>
+      </Suspense>
     );
   }
 
@@ -8513,22 +9167,24 @@ export default function App() {
         isDark={false}
         publicInstUid={instParam}
       >
-        <MeeladFestSuite
-          initialMode={initialMode}
-          initialChestNo={parsedChest}
-          initialStageId={stageParam}
-          initialProgramId={progParam}
-          onOpenHubSettings={(section) => openCentralHub({ tab: "madrasa", section })}
-          onBackToHub={() => {
-            if (initialMode === "public" && instParam) {
-              sessionStorage.removeItem("madrasa_active_view");
-              setActiveAppView("landing");
-              window.history.pushState({}, "", window.location.pathname);
-              return;
-            }
-            openCentralHub({ tab: "hub" });
-          }}
-        />
+        <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+          <MeeladFestSuite
+            initialMode={initialMode}
+            initialChestNo={parsedChest}
+            initialStageId={stageParam}
+            initialProgramId={progParam}
+            onOpenHubSettings={(section) => openCentralHub({ tab: "madrasa", section })}
+            onBackToHub={() => {
+              if (initialMode === "public" && instParam) {
+                sessionStorage.removeItem("madrasa_active_view");
+                setActiveAppView("landing");
+                window.history.pushState({}, "", window.location.pathname);
+                return;
+              }
+              openCentralHub({ tab: "hub" });
+            }}
+          />
+        </Suspense>
       </MeeladFestProvider>
     );
   }
@@ -8536,111 +9192,133 @@ export default function App() {
   if (activeAppView === "result_portal") {
     const isPublicLink = window.location.search.includes("view=result") || window.location.search.includes("portal=result");
     return (
-      <StudentResultPortal
-        defaultMadrasaId={madrasaRegNo || madrasaName || "demo_madrasa"}
-        isPublicPortal={isPublicLink}
-        isAdminPreview={!isPublicLink}
-        onBackToApp={isPublicLink ? undefined : () => {
-          openCentralHub({ tab: "hub" });
-        }}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <StudentResultPortal
+          defaultMadrasaId={madrasaRegNo || madrasaName || "demo_madrasa"}
+          isPublicPortal={isPublicLink}
+          isAdminPreview={!isPublicLink}
+          onBackToApp={isPublicLink ? undefined : () => {
+            openCentralHub({ tab: "hub" });
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (activeAppView === "result_manager") {
     return (
-      <ResultManager
-        madrasaName={madrasaName}
-        madrasaRegNo={madrasaRegNo}
-        madrasaPlace={madrasaPlace}
-        madrasaPhone={madrasaWhatsapp || ""}
-        workspaceStudents={students}
-        usthads={usthads}
-        activeUsthadSession={activeUsthadSession}
-        deletedStudentIds={deletedStudentIds}
-        classDivisionsMap={classDivisionsMap}
-        autoCalculateMeeladCategory={autoCalculateMeeladCategory}
-        studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
-        onUpdateWorkspaceStudents={handleImportFromSamastha}
-        onUpsertStudents={handleUpsertHubStudents}
-        onSaveUsthads={handleSaveCentralUsthads}
-        onUsthadSessionChange={handleUsthadSessionChange}
-        onUpdateClassDivisions={(nextMap) => {
-          setClassDivisionsMap(nextMap);
-          try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
-        }}
-        onOpenCentralHub={(target) => openCentralHub(target)}
-        classTimetables={classTimetableMap}
-        activeTimetableId={activeTimetableId}
-        activeTimetableName={activeTimetable?.name}
-        selectedSyllabusBoard={selectedSyllabusBoard}
-        selectedSyllabusName={effectiveSelectedSyllabusName}
-        activeExamTerm={activeExamTerm}
-        onUpdateActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
-        onBackToWorkspace={() => {
-          sessionStorage.setItem("madrasa_active_view", "workspace");
-          setActiveAppView("workspace");
-          window.history.pushState({}, "", "?view=workspace");
-        }}
-        onBackToLanding={() => {
-          sessionStorage.removeItem("madrasa_active_view");
-          setActiveAppView("landing");
-          window.history.pushState({}, "", window.location.pathname);
-        }}
-        onOpenPublicResultPortal={() => {
-          setActiveAppView("result_portal");
-          window.history.pushState({}, "", "?view=result");
-        }}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <ResultManager
+          madrasaName={madrasaName}
+          madrasaRegNo={madrasaRegNo}
+          madrasaPlace={madrasaPlace}
+          madrasaPhone={madrasaWhatsapp || ""}
+          classSignatureLabel={classSignatureLabel}
+          headSignatureLabel={headSignatureLabel}
+          workspaceStudents={students}
+          usthads={usthads}
+          activeUsthadSession={activeUsthadSession}
+          deletedStudentIds={deletedStudentIds}
+          classDivisionsMap={classDivisionsMap}
+          autoCalculateMeeladCategory={autoCalculateMeeladCategory}
+          studentPinSource={effectiveResultsData.settings?.studentPinSource || "dob"}
+          onUpdateWorkspaceStudents={handleImportFromSamastha}
+          onUpsertStudents={handleUpsertHubStudents}
+          onSaveUsthads={handleSaveCentralUsthads}
+          onUsthadSessionChange={handleUsthadSessionChange}
+          onUpdateClassDivisions={(nextMap) => {
+            setClassDivisionsMap(nextMap);
+            try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
+          }}
+          onOpenCentralHub={(target) => openCentralHub(target)}
+          classTimetables={classTimetableMap}
+          activeTimetableId={activeTimetableId}
+          activeTimetableName={activeTimetable?.name}
+          selectedSyllabusBoard={selectedSyllabusBoard}
+          selectedSyllabusName={effectiveSelectedSyllabusName}
+          activeExamTerm={activeExamTerm}
+          onUpdateActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
+          onBackToWorkspace={() => {
+            sessionStorage.setItem("madrasa_active_view", "workspace");
+            setActiveAppView("workspace");
+            window.history.pushState({}, "", "?view=workspace");
+          }}
+          onBackToLanding={() => {
+            sessionStorage.removeItem("madrasa_active_view");
+            setActiveAppView("landing");
+            window.history.pushState({}, "", window.location.pathname);
+          }}
+          onOpenPublicResultPortal={() => {
+            setActiveAppView("result_portal");
+            window.history.pushState({}, "", "?view=result");
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (activeAppView === "fee_manager") {
     return (
-      <FeeHadiyaManager
-        students={students}
-        usthads={usthads}
-        activeUsthadSession={activeUsthadSession}
-        madrasaName={madrasaName}
-        madrasaRegNo={madrasaRegNo}
-        madrasaPlace={madrasaPlace}
-        madrasaPhone={madrasaWhatsapp || ""}
-        academicYear={academicYear}
-        isSadarAuthenticated={Boolean((currentUser && !currentUser.uid.startsWith("demo_")) || isDemoSandboxActive() || !currentUser)}
-        onUpdateStudentWithheldStatus={handleUpdateStudentWithheldStatus}
-        onBackToHub={() => openCentralHub({ tab: "hub" })}
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <FeeHadiyaManager
+          students={students}
+          usthads={usthads}
+          activeUsthadSession={activeUsthadSession}
+          madrasaName={madrasaName}
+          madrasaRegNo={madrasaRegNo}
+          madrasaPlace={madrasaPlace}
+          madrasaPhone={madrasaWhatsapp || ""}
+          academicYear={academicYear}
+          isSadarAuthenticated={Boolean((currentUser && !currentUser.uid.startsWith("demo_")) || isDemoSandboxActive() || !currentUser)}
+          isCloudSyncPending={Boolean(currentUser && (offlineSyncQueued || sadarPortalSyncPending || isSyncPending))}
+          isCloudSyncing={isCloudSyncing}
+          onRetryCloudSync={() => {
+            void syncToCloud(true);
+            void pushSadarUsthadPortalSnapshot();
+          }}
+          onUpdateStudentWithheldStatus={handleUpdateStudentWithheldStatus}
+          onBackToHub={() => openCentralHub({ tab: "hub" })}
+        />
+      </Suspense>
     );
   }
 
   if (isPortalRoute) {
     return (
-      <PublicPortal 
-        initialLang={lang}
-        onBackToAdmin={() => {
-          window.history.pushState({}, "", window.location.pathname);
-          setIsPortalRoute(false);
-        }} 
-      />
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <PublicPortal 
+          initialLang={lang}
+          onBackToAdmin={() => {
+            window.history.pushState({}, "", window.location.pathname);
+            setIsPortalRoute(false);
+          }} 
+        />
+      </Suspense>
     );
   }
 
   if (roleMode === "admin" && isVerifiedSuperAdmin) {
     return (
       <>
-        <SuperAdminPortal 
-          initialTab={superAdminTab}
-          onSwitchToUserMode={() => {
-            setRoleMode("user");
-            fetchOfficialTimetables().catch(() => {});
-            fetchRemoteSystemConfig(true).then(cfg => {
-              if (cfg) setAppSystemConfig(cfg);
-            }).catch(() => {});
-          }}
-          onImportMadrasaToWorkspace={handleImportMadrasa}
-          onOpenAdminCleanup={() => setIsAdminCleanupModalOpen(true)}
-        />
-        <AdminCleanupModal isOpen={isAdminCleanupModalOpen} onClose={() => setIsAdminCleanupModalOpen(false)} />
+        <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+          <SuperAdminPortal 
+            initialTab={superAdminTab}
+            onSwitchToUserMode={() => {
+              setRoleMode("user");
+              fetchOfficialTimetables().catch(() => {});
+              fetchRemoteSystemConfig(true).then(cfg => {
+                if (cfg) setAppSystemConfig(cfg);
+              }).catch(() => {});
+            }}
+            onImportMadrasaToWorkspace={handleImportMadrasa}
+            onOpenAdminCleanup={() => setIsAdminCleanupModalOpen(true)}
+          />
+        </Suspense>
+        {isAdminCleanupModalOpen && (
+          <Suspense fallback={null}>
+            <AdminCleanupModal isOpen={isAdminCleanupModalOpen} onClose={() => setIsAdminCleanupModalOpen(false)} />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -8800,20 +9478,6 @@ export default function App() {
               </button>
             )}
 
-            {(isVerifiedSuperAdmin || (currentUser?.email && isAccountsEmail(currentUser.email))) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setAdminQuickActivateData({ key: "", name: "", regNo: "" });
-                  setIsSidebarOpen(false);
-                }}
-                className="w-full min-h-[42px] flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-semibold text-amber-800 hover:bg-amber-50 transition cursor-pointer"
-              >
-                <Zap className="w-4 h-4 text-amber-600 shrink-0" />
-                <span className="flex-1 text-left whitespace-nowrap">{lang === "ml" ? "ലൈസൻസ് ആക്ടിവേറ്റ്" : "Quick Activate"}</span>
-              </button>
-            )}
-
             {isVerifiedSuperAdmin && (
               <button
                 type="button"
@@ -8888,28 +9552,30 @@ export default function App() {
 
           {/* Right Area: Clean Conditional Pending Save Only */}
           <div className="flex items-center gap-2 shrink-0">
-            {currentUser && (isSyncPending || offlineSyncQueued || isCloudSyncing) && (
+            {currentUser && (isSyncPending || offlineSyncQueued || sadarPortalSyncPending || isCloudSyncing) && (
               <button
                 type="button"
-                onClick={() => syncToCloud(true)}
+                onClick={() => {
+                  void syncToCloud(true);
+                  void pushSadarUsthadPortalSnapshot();
+                }}
                 disabled={isCloudSyncing}
-                className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+                className={`min-h-[38px] px-3.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-80 ${
+                  offlineSyncQueued || sadarPortalSyncPending
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-emerald-600 hover:bg-emerald-500"
+                } ${
+                  isCloudSyncing ? "btn-saving-active" : ""
+                }`}
                 title={lang === "ml" ? "മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക" : "Save pending changes to cloud"}
               >
-                {isCloudSyncing ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                ) : (
-                  <Save className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>
-                  {isCloudSyncing
-                    ? lang === "ml"
-                      ? "സേവ്..."
-                      : "Saving..."
-                    : lang === "ml"
-                    ? "സേവ്"
-                    : "Save"}
-                </span>
+                <SavingButtonContent
+                  isSaving={isCloudSyncing}
+                  savingLabel={lang === "ml" ? "സേവ്..." : "Saving..."}
+                  idleLabel={offlineSyncQueued || sadarPortalSyncPending ? (lang === "ml" ? "സിങ്ക്" : "Sync") : (lang === "ml" ? "സേവ്" : "Save")}
+                  icon={offlineSyncQueued || sadarPortalSyncPending ? <Clock className="w-3.5 h-3.5 shrink-0" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
+                  spinnerClassName="w-3.5 h-3.5"
+                />
               </button>
             )}
             {currentUser && (
@@ -8928,12 +9594,41 @@ export default function App() {
 
         {/* WORKSPACE MAIN BODY */}
         <div className="flex-1 p-3.5 sm:p-5 md:p-6 pb-24 md:pb-8 overflow-y-auto bg-[#f8fafc] print:p-0 print:m-0 print:bg-white print:overflow-visible">
+          {currentUser && (offlineSyncQueued || sadarPortalSyncPending) && (
+            <div className="mb-4 px-4 py-3 bg-amber-50 border border-amber-300 rounded-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-950 no-print">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-extrabold">
+                    ⏳ മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ വലതുവശത്തുള്ള ബട്ടൺ അമർത്തുക.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void syncToCloud(true);
+                  void pushSadarUsthadPortalSnapshot();
+                }}
+                disabled={isCloudSyncing}
+                className="min-h-[36px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                {isCloudSyncing ? "സിങ്ക് ചെയ്യുന്നു..." : "ഇപ്പോൾ സിങ്ക് ചെയ്യുക"}
+              </button>
+            </div>
+          )}
+
           {currentUser && !isCloudInitialLoaded && isCloudLoading && students.length === 0 && (
             <div className="mb-5 no-print">
               <PortalLoadingSkeleton variant="workspace" />
             </div>
           )}
-          
+
+
+
           {/* GUEST MODE LOGIN BANNER (CLEAN ENTERPRISE LIGHT) */}
           {!currentUser && (
             <div className="mb-4 px-4 py-3 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
@@ -9018,7 +9713,8 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
             >
-              <Step2StudentsTab
+              <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                <Step2StudentsTab
                 lang={lang}
                 t={t}
                 madrasaName={madrasaName}
@@ -9072,6 +9768,7 @@ export default function App() {
                 matchingCohortPlaceholders={matchingCohortPlaceholders}
                 classDivisionsMap={classDivisionsMap}
                 setClassDivisionsMap={setClassDivisionsMap}
+                onRemoveDivisionWithStudents={handleRemoveDivisionWithStudents}
                 onSaveBatchStudents={handleSaveBatchStudents}
                 onLoadCohortNames={handleLoadCohortNames}
                 onRemovePlaceholderIds={(ids) =>
@@ -9102,7 +9799,7 @@ export default function App() {
                 availableClassLevels={availableClassLevels}
                 allUniqueDivisions={allUniqueDivisions}
                 defaultClasses={DEFAULT_CLASSES}
-                defaultDivisions={DEFAULT_DIVISIONS}
+                defaultDivisions={allUniqueDivisions}
                 studentSortField={studentSortField}
                 studentSortDirection={studentSortDirection}
                 onStudentSort={handleStudentSort}
@@ -9136,6 +9833,7 @@ export default function App() {
                 onBackToStep1={() => setActiveTab("portal")}
                 onProceedToStep3={() => setActiveTab("halls")}
               />
+              </Suspense>
             </motion.div>
           )}
 
@@ -9146,7 +9844,8 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
             >
-              <Step3HallsTab
+              <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                <Step3HallsTab
                 lang={lang}
                 halls={halls}
                 setHalls={setHalls}
@@ -9185,6 +9884,7 @@ export default function App() {
                 onBackToStep2={() => setActiveTab("students")}
                 onProceedToStep4={() => setActiveTab("seating")}
               />
+              </Suspense>
             </motion.div>
           )}
 
@@ -9195,7 +9895,8 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
             >
-              <Step4SeatingTab
+              <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                <Step4SeatingTab
                 lang={lang}
                 madrasaName={madrasaName}
                 madrasaRegNo={madrasaRegNo}
@@ -9205,6 +9906,9 @@ export default function App() {
                 halls={halls}
                 seatingResult={seatingResult}
                 setSeatingResult={setSeatingResult}
+                isSeatingStale={isSeatingStale}
+                unallocatedStudentsCount={unallocatedStudentsCount}
+                onRefreshSeating={handleRefreshSeatingForUpdatedStudents}
                 activeShift={activeShift}
                 setActiveShift={setActiveShift}
                 shiftsCount={shiftsCount}
@@ -9298,6 +10002,7 @@ export default function App() {
                     : undefined
                 }
               />
+              </Suspense>
             </motion.div>
           )}
 
@@ -9362,7 +10067,8 @@ export default function App() {
                   </div>
                 )}
 
-              <Step5PrintControls
+              <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                <Step5PrintControls
                 lang={lang}
                 t={t}
                 madrasaName={madrasaName}
@@ -9374,8 +10080,9 @@ export default function App() {
                 madrasaWhatsapp={madrasaWhatsapp}
                 showMadrasaIdentityEdit={showMadrasaIdentityEdit}
                 setShowMadrasaIdentityEdit={setShowMadrasaIdentityEdit}
-                isUserLicenseActive={isUserLicenseActive}
-                onOpenLicenseModal={() => setIsLicenseActivationModalOpen(true)}
+                isSeatingStale={isSeatingStale}
+                unallocatedStudentsCount={unallocatedStudentsCount}
+                onRefreshSeating={handleRefreshSeatingForUpdatedStudents}
                 onPrintDocument={handlePrintDocument}
                 onOpenWhatsAppShareModal={() => setIsWhatsAppShareModalOpen(true)}
                 workshopOrderRouting={workshopOrderRouting}
@@ -9400,7 +10107,7 @@ export default function App() {
                 classesList={classesList}
                 selectedPrintDivision={selectedPrintDivision}
                 setSelectedPrintDivision={setSelectedPrintDivision}
-                defaultDivisions={DEFAULT_DIVISIONS}
+                defaultDivisions={allUniqueDivisions}
                 selectedPrintHall={selectedPrintHall}
                 setSelectedPrintHall={setSelectedPrintHall}
                 halls={halls}
@@ -9462,18 +10169,29 @@ export default function App() {
                 attendanceGroupBy={attendanceGroupBy}
                 setAttendanceGroupBy={setAttendanceGroupBy}
                 onShowToast={showToast}
+                classSignatureLabel={classSignatureLabel}
+                headSignatureLabel={headSignatureLabel}
+                signatureLabelsCustomized={signatureLabelsCustomized}
+                onClassSignatureChange={handleClassSignatureChange}
+                onHeadSignatureChange={handleHeadSignatureChange}
+                onResetSignatureDefaults={handleResetSignatureDefaults}
               />
+              </Suspense>
 
               {/* HIDDEN PRINTABLE CONTENT (PRINTING TAB) */}
               <div id="printable-marklist-all-printing" className="absolute -left-[9999px] top-0 no-print">
-                <PrintableMarklistSheet 
-                  madrasaName={madrasaName}
-                  examTitle={effectiveResultsData.examTitle || "Exam"}
-                  academicYear={effectiveResultsData.academicYear || "2026"}
-                  resultsData={effectiveResultsData}
-                  workspaceStudents={students}
-                  examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
-                />
+                <Suspense fallback={null}>
+                  <PrintableMarklistSheet 
+                    madrasaName={madrasaName}
+                    examTitle={effectiveResultsData.examTitle || "Exam"}
+                    academicYear={effectiveResultsData.academicYear || "2026"}
+                    resultsData={effectiveResultsData}
+                    workspaceStudents={students}
+                    examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
+                    classSignatureLabel={classSignatureLabel}
+                    headSignatureLabel={headSignatureLabel}
+                  />
+                </Suspense>
               </div>
 
               {/* Printable Frame Area Live Preview (Simulates what goes into print) */}
@@ -10498,7 +11216,7 @@ export default function App() {
                                   row.forEach((seat, sIdx) => {
                                     if (seat.studentId) {
                                       if (selectedPrintClass !== "All" && String(seat.studentClass || "").trim() !== String(selectedPrintClass).trim()) return;
-                                      if (selectedPrintDivision !== "All" && String(seat.studentDivision || "A").trim() !== String(selectedPrintDivision).trim()) return;
+                                      if (selectedPrintDivision !== "All" && String(seat.studentDivision || "A").trim().toUpperCase() !== String(selectedPrintDivision).trim().toUpperCase()) return;
                                       printCards.push({
                                         isBenchMaster: false,
                                         isSeatMultiDay: false,
@@ -11163,7 +11881,7 @@ export default function App() {
                                 if (seat.studentId) {
                                   const stObj = students.find(st => st.id === seat.studentId);
                                   if (selectedPrintClass !== "All" && seat.studentClass !== selectedPrintClass) return;
-                                  if (selectedPrintDivision !== "All" && seat.studentDivision !== selectedPrintDivision) return;
+                                  if (selectedPrintDivision !== "All" && (seat.studentDivision || "A").trim().toUpperCase() !== String(selectedPrintDivision).trim().toUpperCase()) return;
 
                                   ticketStudents.push({
                                     sName: seat.studentName || "",
@@ -11346,18 +12064,18 @@ export default function App() {
 
                                             {/* Signatures & Seal */}
                                             <div className="border-t border-slate-800 pt-1.5 mt-1">
-                                              <div className="grid grid-cols-3 text-center text-[8.5px] font-bold text-slate-700">
-                                                <div>
+                                              <div className="grid grid-cols-3 gap-1.5 text-center text-[7.5px] sm:text-[8px] font-bold text-slate-700 leading-tight">
+                                                <div className="flex flex-col items-center justify-end">
                                                   <div className="w-16 sm:w-20 border-b border-slate-700 mb-1 mx-auto h-3.5"></div>
                                                   <span>Candidate</span>
                                                 </div>
-                                                <div>
+                                                <div className="flex flex-col items-center justify-end">
                                                   <div className="w-16 sm:w-20 border-b border-slate-700 mb-1 mx-auto h-3.5"></div>
-                                                  <span>Usthad</span>
+                                                  <span className="break-words">{classSignatureLabel}</span>
                                                 </div>
-                                                <div>
+                                                <div className="flex flex-col items-center justify-end">
                                                   <div className="w-16 sm:w-20 border-b border-slate-700 mb-1 mx-auto h-3.5"></div>
-                                                  <span>Sadr Muallim</span>
+                                                  <span className="break-words">{headSignatureLabel}</span>
                                                 </div>
                                               </div>
                                             </div>
@@ -11534,16 +12252,12 @@ export default function App() {
                                         </div>
                                         <div className="flex flex-col items-center justify-end">
                                           <div className="w-36 border-b-2 border-slate-800 mb-2 h-8"></div>
-                                          <span>Class Usthad Signature</span>
+                                          <span>{classSignatureLabel}</span>
                                         </div>
                                         <div className="flex flex-col items-center justify-end">
                                           <div className="w-36 border-b-2 border-slate-800 mb-2 h-8"></div>
-                                          <span>Sadar Muallim (Seal)</span>
+                                          <span>{headSignatureLabel}</span>
                                         </div>
-                                      </div>
-
-                                      <div className="mt-5 text-center text-4xs font-mono text-slate-400 uppercase tracking-widest">
-                                        Madrasa Examination Board • Official Hall Ticket
                                       </div>
                                     </div>
                                   </div>
@@ -11729,7 +12443,7 @@ export default function App() {
                       <div className="p-6 bg-white min-h-[29.1cm] space-y-8">
                         {classesList
                           .filter(cl => selectedPrintClass === "All" || cl === selectedPrintClass)
-                          .flatMap(cl => DEFAULT_DIVISIONS.filter(d => selectedPrintDivision === "All" || d === selectedPrintDivision).map(d => ({ clLevel: cl, divName: d })))
+                          .flatMap(cl => allUniqueDivisions.filter(d => selectedPrintDivision === "All" || d === String(selectedPrintDivision).trim().toUpperCase()).map(d => ({ clLevel: cl, divName: d })))
                           .map(({ clLevel, divName }) => {
                             // Collect students of this class & division allocated in this shift
                             const classDivStudents: { adm: string; name: string; arabic?: string; gender: string; hallName: string; seat: string }[] = [];
@@ -11738,7 +12452,7 @@ export default function App() {
                               if (selectedPrintHall !== "All" && alloc.hallId !== selectedPrintHall) return;
                               alloc.benches.forEach((row, bIdx) => {
                                 row.forEach((seat, sIdx) => {
-                                  if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A") === divName) {
+                                  if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A").trim().toUpperCase() === divName) {
                                     classDivStudents.push({
                                       adm: seat.studentAdmissionNo || "",
                                       name: seat.studentName || "",
@@ -11867,7 +12581,7 @@ export default function App() {
                                       <div className="border-b border-slate-300 w-full pt-6"></div>
                                     </div>
                                     <div>
-                                      <p className="text-3xs uppercase tracking-wider font-extrabold text-slate-500">SADAR MUALLIM / PRINCIPAL SEAL:</p>
+                                      <p className="text-3xs uppercase tracking-wider font-extrabold text-slate-500">{headSignatureLabel}:</p>
                                       <div className="border-b border-slate-300 w-full pt-6"></div>
                                     </div>
                                   </div>
@@ -11883,7 +12597,7 @@ export default function App() {
                       <div className="p-6 bg-white min-h-[29.1cm] space-y-8">
                         {classesList
                           .filter(cl => selectedPrintClass === "All" || cl === selectedPrintClass)
-                          .flatMap(cl => DEFAULT_DIVISIONS.filter(d => selectedPrintDivision === "All" || d === selectedPrintDivision).map(d => ({ clLevel: cl, divName: d })))
+                          .flatMap(cl => allUniqueDivisions.filter(d => selectedPrintDivision === "All" || d === String(selectedPrintDivision).trim().toUpperCase()).map(d => ({ clLevel: cl, divName: d })))
                           .map(({ clLevel, divName }) => {
                             // Collect students of this class & division allocated in this shift
                             const classDivStudents: { adm: string; name: string; arabic?: string; gender: string; hallName: string; seat: string }[] = [];
@@ -11891,7 +12605,7 @@ export default function App() {
                             activePrintAllocations.forEach(alloc => {
                               alloc.benches.forEach((row, bIdx) => {
                                 row.forEach((seat, sIdx) => {
-                                  if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A") === divName) {
+                                  if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A").trim().toUpperCase() === divName) {
                                     classDivStudents.push({
                                       adm: seat.studentAdmissionNo || "",
                                       name: seat.studentName || "",
@@ -11917,7 +12631,17 @@ export default function App() {
                               : selectedPrintShift;
 
                             // Format WhatsApp Message string
-                            const whatsappText = lang === "ml" ? `*🕌 ${madrasaName.toUpperCase()}*
+                            const isSchoolInst = isSchoolInstitutionName(madrasaName);
+                            const instEmoji = isSchoolInst ? "🏫" : "🕌";
+                            const cleanHeadRole = headSignatureLabel.replace(/\s*\(Seal\)\s*/i, "").trim();
+                            const waHeadSignoffMl = isSchoolInst && /Principal\s*\/\s*Headmaster/i.test(cleanHeadRole)
+                              ? "പ്രിൻസിപ്പാൾ / ഹെഡ്മാസ്റ്റർ"
+                              : /Sadar Muallim/i.test(cleanHeadRole)
+                              ? "സദർ മുഅല്ലിം"
+                              : cleanHeadRole || (isSchoolInst ? "പ്രിൻസിപ്പാൾ" : "സദർ മുഅല്ലിം");
+                            const waHeadSignoffEn = cleanHeadRole || (isSchoolInst ? "Principal / Headmaster" : "Sadar Muallim");
+
+                            const whatsappText = lang === "ml" ? `*${instEmoji} ${madrasaName.toUpperCase()}*
 📍 ${madrasaPlace} | Reg No: ${madrasaRegNo}
 ━━━━━━━━━━━━━━━━━━━
 📢 *പരീക്ഷാ സീറ്റിംഗ് ക്രമീകരണം*
@@ -11938,8 +12662,8 @@ ${ttList.map(t => `• ${formatToDdMmmYyyy(t.dateStr)}: *${formatSubject(t.subje
 
 ━━━━━━━━━━━━━━━━━━━
 ⚠️ *പ്രത്യേക ശ്രദ്ധക്ക്:* എല്ലാ വിദ്യാർത്ഥികളും കൃത്യസമയത്ത് നിശ്ചിത ഹാളുകളിലെത്തിച്ചേരേണ്ടതാണ്.
-_സദർ മുഅല്ലിം, ${madrasaName}_`
-: `*🕌 ${madrasaName.toUpperCase()}*
+_${waHeadSignoffMl}, ${madrasaName}_`
+: `*${instEmoji} ${madrasaName.toUpperCase()}*
 📍 ${madrasaPlace} | Reg No: ${madrasaRegNo}
 ━━━━━━━━━━━━━━━━━━━
 📢 *EXAM SEATING ALLOCATION NOTICE*
@@ -11960,7 +12684,7 @@ ${ttList.map(t => `• ${formatToDdMmmYyyy(t.dateStr)}: *${formatSubject(t.subje
 
 ━━━━━━━━━━━━━━━━━━━
 ⚠️ *Important Notice:* All students must report to their assigned exam halls promptly.
-_Principal / Headmaster, ${madrasaName}_`;
+_${waHeadSignoffEn}, ${madrasaName}_`;
 
                             return (
                               <div key={`wa-notice-${clLevel}-${divName}`} className="border-2 border-emerald-600 print:border-none p-6 print:p-0 rounded-2xl print:rounded-none bg-white page-break-after space-y-6 print:space-y-0">
@@ -12100,7 +12824,7 @@ _Principal / Headmaster, ${madrasaName}_`;
 
                                   {/* Notice Footer */}
                                   <div className="mt-8 pt-4 border-t-2 border-slate-900 flex justify-between items-center text-xs font-mono text-slate-600">
-                                    <span>Issued by Office of the Sadar Muallim</span>
+                                    <span>Issued by Office of the {headSignatureLabel.replace(/\s*\(Seal\)\s*/i, "").trim() || "Head of Institution"}</span>
                                     <span>Signature & Seal: .......................................</span>
                                   </div>
                                 </div>
@@ -12127,7 +12851,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                           </div>
                         </div>
 
-                        {classesList.flatMap(cl => DEFAULT_DIVISIONS.map(d => ({ clLevel: cl, divName: d }))).map(({ clLevel, divName }) => {
+                        {classesList.flatMap(cl => allUniqueDivisions.map(d => ({ clLevel: cl, divName: d }))).map(({ clLevel, divName }) => {
                           // Collect students of this class & division allocated in this shift
                           const classDivAllocated: { adm: string; name: string; arabic?: string; div: string; gender: string; hallName: string; seat: string }[] = [];
                           
@@ -12135,7 +12859,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                             if (selectedPrintHall !== "All" && alloc.hallId !== selectedPrintHall) return;
                             alloc.benches.forEach((row, bIdx) => {
                               row.forEach((seat, sIdx) => {
-                                if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A") === divName) {
+                                if (seat.studentId && seat.studentClass === clLevel && (seat.studentDivision || "A").trim().toUpperCase() === divName) {
                                   classDivAllocated.push({
                                     adm: seat.studentAdmissionNo || "",
                                     name: seat.studentName || "",
@@ -12204,15 +12928,15 @@ _Principal / Headmaster, ${madrasaName}_`;
                       <div className="p-6 bg-white min-h-[29.1cm] space-y-8">
                         {classesList
                           .filter(cl => selectedPrintClass === "All" || cl === selectedPrintClass)
-                          .flatMap(cl => DEFAULT_DIVISIONS.filter(d => selectedPrintDivision === "All" || d === selectedPrintDivision).map(d => ({ clLevel: cl, divName: d })))
+                          .flatMap(cl => allUniqueDivisions.filter(d => selectedPrintDivision === "All" || d === String(selectedPrintDivision).trim().toUpperCase()).map(d => ({ clLevel: cl, divName: d })))
                           .map(({ clLevel, divName }) => {
                             // Collect students of this class & division
-                            let classDivStudents = students.filter(st => st.classLevel === clLevel && (st.division || "A") === divName);
+                            let classDivStudents = students.filter(st => st.classLevel === clLevel && (st.division || "A").trim().toUpperCase() === divName);
 
                             // If no full student objects exist in array, check classDivisionsMap for generated/counted counts
                             if (classDivStudents.length === 0) {
                               const divConfigs = classDivisionsMap[clLevel] || [];
-                              const matchedConfig = divConfigs.find(d => d.division === divName);
+                              const matchedConfig = divConfigs.find(d => (d.division || "A").trim().toUpperCase() === divName);
                               if (matchedConfig) {
                                 const bCount = Number(matchedConfig.boys) || 0;
                                 const gCount = Number(matchedConfig.girls) || 0;
@@ -12334,12 +13058,12 @@ _Principal / Headmaster, ${madrasaName}_`;
                                   <div className="grid grid-cols-2 sm:grid-cols-3 text-center text-xs font-bold text-slate-900 gap-4">
                                     <div className="flex flex-col items-center justify-end">
                                       <div className="w-40 border-b-2 border-slate-800 mb-2 h-10"></div>
-                                      <span>{lang === "ml" ? "ക്ലാസ് മുഅല്ലിമിന്റെ ഒപ്പ്" : "Class Teacher Signature"}</span>
+                                      <span>{classSignatureLabel}</span>
                                       <span className="text-[10px] text-slate-500 font-normal">{clLevel} - Div {divName}</span>
                                     </div>
                                     <div className="flex flex-col items-center justify-end">
                                       <div className="w-40 border-b-2 border-slate-800 mb-2 h-10"></div>
-                                      <span>{lang === "ml" ? "സദർ മുഅല്ലിമിന്റെ ഒപ്പും സീലും" : "Sadar Muallim / Principal Seal"}</span>
+                                      <span>{headSignatureLabel}</span>
                                     </div>
                                     <div className="flex flex-col items-center justify-end col-span-2 sm:col-span-1">
                                       <div className="w-32 border-b-2 border-slate-800 mb-2 h-10"></div>
@@ -12407,7 +13131,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                               row.forEach((seat, sIdx) => {
                                 if (seat.studentId) {
                                   const matchesClass = selectedPrintClass === "All" || seat.studentClass === selectedPrintClass;
-                                  const matchesDiv = selectedPrintDivision === "All" || (seat.studentDivision || "A") === selectedPrintDivision;
+                                  const matchesDiv = selectedPrintDivision === "All" || (seat.studentDivision || "A").trim().toUpperCase() === String(selectedPrintDivision).trim().toUpperCase();
                                   if (matchesClass && matchesDiv) {
                                     list.push({
                                       adm: seat.studentAdmissionNo || "",
@@ -12659,10 +13383,10 @@ _Principal / Headmaster, ${madrasaName}_`;
                               </div>
                               <div className="space-y-1 text-right flex flex-col items-end">
                                 <p className="text-[7.5px] uppercase tracking-wider font-extrabold text-slate-600 text-right">
-                                  {lang === "ml" ? "ചീഫ് സൂപ്രണ്ട് പരിശോധന:" : "CHIEF SUPERINTENDENT VERIFICATION:"}
+                                  {headSignatureLabel}:
                                 </p>
                                 <div className="border-b border-slate-400 w-36 pt-3.5"></div>
-                                <p className="text-[6.5px] font-mono text-slate-400 text-right">Verified and sealed by Chief Superintendent</p>
+                                <p className="text-[6.5px] font-mono text-slate-400 text-right">Verified and sealed</p>
                               </div>
                             </div>
                           );
@@ -12867,14 +13591,14 @@ _Principal / Headmaster, ${madrasaName}_`;
                                   <div className="grid grid-cols-2 gap-4 mt-2.5 pt-1.5 border-t border-slate-200">
                                     <div className="space-y-1">
                                       <p className="text-[7.5px] uppercase tracking-wider font-extrabold text-slate-600">
-                                        {lang === "ml" ? "ക്ലാസ്സ് അധ്യാപകന്റെ ഒപ്പ്:" : "CLASS TEACHER SIGNATURE:"}
+                                        {classSignatureLabel}:
                                       </p>
                                       <div className="border-b border-slate-400 w-36 pt-3.5"></div>
-                                      <p className="text-[6.5px] font-mono text-slate-400">Class Teacher Name & Signature</p>
+                                      <p className="text-[6.5px] font-mono text-slate-400">{classSignatureLabel}</p>
                                     </div>
                                     <div className="space-y-1 text-right flex flex-col items-end">
                                       <p className="text-[7.5px] uppercase tracking-wider font-extrabold text-slate-600 text-right">
-                                        {lang === "ml" ? "ചീഫ് സൂപ്രണ്ട് / ഹെഡ്മാസ്റ്റർ:" : "CHIEF SUPERINTENDENT / HM:"}
+                                        {headSignatureLabel}:
                                       </p>
                                       <div className="border-b border-slate-400 w-36 pt-3.5"></div>
                                       <p className="text-[6.5px] font-mono text-slate-400 text-right">Verified & Register Entry Completed</p>
@@ -13013,19 +13737,23 @@ _Principal / Headmaster, ${madrasaName}_`;
                           </div>
                         </div>
 
-                        <PrintableMarklistSheet 
-                          madrasaName={madrasaName}
-                          examTitle={effectiveResultsData.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം"}
-                          academicYear={effectiveResultsData.academicYear || "2025-2026"}
-                          resultsData={effectiveResultsData}
-                          workspaceStudents={students}
-                          examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
-                          isPreview={true}
-                          selectedClass={selectedPrintClass}
-                          selectedDivision={selectedPrintDivision}
-                          showAdmissionNo={showAdmissionNumberInPrint && marklistShowAdmNo}
-                          orientation={marklistOrientation}
-                        />
+                        <Suspense fallback={null}>
+                          <PrintableMarklistSheet 
+                            madrasaName={madrasaName}
+                            examTitle={effectiveResultsData.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം"}
+                            academicYear={effectiveResultsData.academicYear || "2025-2026"}
+                            resultsData={effectiveResultsData}
+                            workspaceStudents={students}
+                            examSettings={effectiveResultsData.settings || DEFAULT_EXAM_SETTINGS}
+                            isPreview={true}
+                            selectedClass={selectedPrintClass}
+                            selectedDivision={selectedPrintDivision}
+                            showAdmissionNo={showAdmissionNumberInPrint && marklistShowAdmNo}
+                            orientation={marklistOrientation}
+                            classSignatureLabel={classSignatureLabel}
+                            headSignatureLabel={headSignatureLabel}
+                          />
+                        </Suspense>
                       </div>
                     )}
 
@@ -13033,22 +13761,24 @@ _Principal / Headmaster, ${madrasaName}_`;
                     {/* QUESTION PAPER DISTRIBUTION SUMMARY SHEET */}
                     {curTarget === "qpDistribution" && (
                       <div className="bg-white p-6 sm:p-8 min-h-[29.1cm] font-sans text-slate-900 overflow-auto">
-                        <PrintableQpDistributionSheet 
-                          madrasaName={madrasaName}
-                          madrasaRegNo={madrasaRegNo}
-                          madrasaPlace={madrasaPlace}
-                          examTitle={effectiveResultsData.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം"}
-                          academicYear={effectiveResultsData.academicYear || "2025-2026"}
-                          halls={halls}
-                          allocations={activePrintAllocations}
-                          workspaceStudents={students}
-                          selectedClass={selectedPrintClass}
-                          selectedDivision={selectedPrintDivision}
-                          selectedHall={selectedPrintHall}
-                          selectedShift={selectedPrintShift}
-                          classShiftMap={classShiftMap}
-                          isPreview={true}
-                        />
+                        <Suspense fallback={null}>
+                          <PrintableQpDistributionSheet 
+                            madrasaName={madrasaName}
+                            madrasaRegNo={madrasaRegNo}
+                            madrasaPlace={madrasaPlace}
+                            examTitle={effectiveResultsData.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം"}
+                            academicYear={effectiveResultsData.academicYear || "2025-2026"}
+                            halls={halls}
+                            allocations={activePrintAllocations}
+                            workspaceStudents={students}
+                            selectedClass={selectedPrintClass}
+                            selectedDivision={selectedPrintDivision}
+                            selectedHall={selectedPrintHall}
+                            selectedShift={selectedPrintShift}
+                            classShiftMap={classShiftMap}
+                            isPreview={true}
+                          />
+                        </Suspense>
                       </div>
                     )}
 
@@ -13414,7 +14144,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                                 </div>
                                 <div className="space-y-3 text-right">
                                   <p className="text-xs uppercase tracking-wider font-extrabold text-slate-600 text-right">
-                                    {lang === "ml" ? "പ്രഥമാധ്യാപകൻ / സദർ മുഅല്ലിം:" : "HEADMASTER / SADR MUALLIM:"}
+                                    {headSignatureLabel}:
                                   </p>
                                   <div className="border-b border-slate-400 w-3/4 ml-auto pt-7"></div>
                                   <p className="text-3xs font-mono text-slate-400 text-right">Office Seal & Signature</p>
@@ -13706,10 +14436,10 @@ _Principal / Headmaster, ${madrasaName}_`;
 
                                   <div className="space-y-0.5 text-right">
                                     <span className="text-[9px] uppercase font-bold text-slate-500 block">
-                                      പ്രഥമാധ്യാപകൻ / സൂപ്രണ്ട് ഒപ്പ്:
+                                      {headSignatureLabel}:
                                     </span>
                                     <div className="w-44 border-b border-slate-500 pt-2.5 ml-auto"></div>
-                                    <span className="text-[8px] text-slate-400 font-mono">Chief Superintendent / Seal</span>
+                                    <span className="text-[8px] text-slate-400 font-mono">{headSignatureLabel}</span>
                                   </div>
                                 </div>
 
@@ -13818,7 +14548,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                       type="button"
                       onClick={() => {
                         setShowPortalSimulation(false);
-                        fetchSubmissions();
+                        if (isVerifiedSuperAdmin) fetchSubmissions();
                       }}
                       className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition cursor-pointer"
                     >
@@ -13826,22 +14556,31 @@ _Principal / Headmaster, ${madrasaName}_`;
                     </button>
                   </div>
                   <div className="border border-slate-200 rounded-3xl overflow-hidden bg-white">
-                    <PublicPortal
-                      isEmbed={true}
-                      onBackToAdmin={() => {
-                        setShowPortalSimulation(false);
-                        fetchSubmissions();
-                      }}
-                    />
+                    <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                      <PublicPortal
+                        isEmbed={true}
+                        onBackToAdmin={() => {
+                          setShowPortalSimulation(false);
+                          if (isVerifiedSuperAdmin) fetchSubmissions();
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 </div>
               ) : (
-                <Step1ProfileTab
+                <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                  <Step1ProfileTab
                   lang={lang}
                   madrasaName={madrasaName}
                   madrasaRegNo={madrasaRegNo}
                   madrasaPlace={madrasaPlace}
                   madrasaWhatsapp={madrasaWhatsapp}
+                  classSignatureLabel={classSignatureLabel}
+                  headSignatureLabel={headSignatureLabel}
+                  signatureLabelsCustomized={signatureLabelsCustomized}
+                  onClassSignatureChange={handleClassSignatureChange}
+                  onHeadSignatureChange={handleHeadSignatureChange}
+                  onResetSignatureDefaults={handleResetSignatureDefaults}
                   selectedSyllabusName={effectiveSelectedSyllabusName}
                   activeExamTerm={activeExamTerm}
                   onChangeActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
@@ -13920,6 +14659,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                   }}
                   onShowToast={showToast}
                 />
+                </Suspense>
               )}
             </motion.div>
           )}
@@ -13932,54 +14672,54 @@ _Principal / Headmaster, ${madrasaName}_`;
               exit={{ opacity: 0, y: -10 }}
               className="space-y-6"
             >
-              <SettingsTab
-                madrasaName={madrasaName}
-                madrasaRegNo={madrasaRegNo}
-                madrasaPlace={madrasaPlace}
-                lang={lang}
-                setLang={setLang}
-                currentUser={currentUser}
-                isUserLicenseActive={isUserLicenseActive}
-                onOpenLicenseModal={() => setIsLicenseActivationModalOpen(true)}
-                onRefreshFromCloud={pullFromCloud}
-                onOpenFactoryResetModal={() => setIsFactoryResetModalOpen(true)}
-                onSaveCloudBackup={() => syncToCloud(true)}
-                onOpenAuthModal={() => setIsAuthModalOpen(true)}
-                onOpenCentralHubProfile={() => openCentralHub({ tab: "madrasa", section: "profile" })}
-                onOpenCentralHubSection={(section) => openCentralHub({ tab: "madrasa", section })}
-                onOpenTimetableModal={() => setShowTimetableModal(true)}
-                studentsCount={students.length}
-                hallsCount={halls.length}
-                shiftsCount={shiftsCount}
-                setShiftsCount={setShiftsCount}
-                setActiveShift={setActiveShift}
-                setShowShiftConfigPanel={setShowShiftConfigPanel}
-                shift1Count={shift1Count}
-                shift2Count={shift2Count}
-                shift3Count={shift3Count}
-                groupedClassDivisions={groupedClassDivisions}
-                classShiftMap={classShiftMap}
-                onSetClassAllDivisionsShift={handleSetClassAllDivisionsShift}
-                onSetDivisionShift={handleSetDivisionShift}
-                activeBoardName={
-                  lang === "ml"
-                    ? activeBoardMetadata?.boardNameMl || activeBoardMetadata?.boardName
-                    : activeBoardMetadata?.boardName
-                }
-                activeBoardTerm={
-                  lang === "ml"
-                    ? activeBoardMetadata?.termMl || activeBoardMetadata?.term
-                    : activeBoardMetadata?.term
-                }
-                examDaysCount={
-                  Math.max(
-                    0,
-                    ...Object.values(classTimetableMap).flatMap((list: any) =>
-                      Array.isArray(list) ? list.map((item: any) => Number(item.dayNum) || 0) : []
-                    )
-                  ) || 7
-                }
-              />
+              <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+                <SettingsTab
+                  madrasaName={madrasaName}
+                  madrasaRegNo={madrasaRegNo}
+                  madrasaPlace={madrasaPlace}
+                  lang={lang}
+                  setLang={setLang}
+                  currentUser={currentUser}
+                  onRefreshFromCloud={pullFromCloud}
+                  onOpenFactoryResetModal={() => setIsFactoryResetModalOpen(true)}
+                  onSaveCloudBackup={() => syncToCloud(true)}
+                  onOpenAuthModal={() => setIsAuthModalOpen(true)}
+                  onOpenCentralHubProfile={() => openCentralHub({ tab: "madrasa", section: "profile" })}
+                  onOpenCentralHubSection={(section) => openCentralHub({ tab: "madrasa", section })}
+                  onOpenTimetableModal={() => setShowTimetableModal(true)}
+                  studentsCount={students.length}
+                  hallsCount={halls.length}
+                  shiftsCount={shiftsCount}
+                  setShiftsCount={setShiftsCount}
+                  setActiveShift={setActiveShift}
+                  setShowShiftConfigPanel={setShowShiftConfigPanel}
+                  shift1Count={shift1Count}
+                  shift2Count={shift2Count}
+                  shift3Count={shift3Count}
+                  groupedClassDivisions={groupedClassDivisions}
+                  classShiftMap={classShiftMap}
+                  onSetClassAllDivisionsShift={handleSetClassAllDivisionsShift}
+                  onSetDivisionShift={handleSetDivisionShift}
+                  activeBoardName={
+                    lang === "ml"
+                      ? activeBoardMetadata?.boardNameMl || activeBoardMetadata?.boardName
+                      : activeBoardMetadata?.boardName
+                  }
+                  activeBoardTerm={
+                    lang === "ml"
+                      ? activeBoardMetadata?.termMl || activeBoardMetadata?.term
+                      : activeBoardMetadata?.term
+                  }
+                  examDaysCount={
+                    Math.max(
+                      0,
+                      ...Object.values(classTimetableMap).flatMap((list: any) =>
+                        Array.isArray(list) ? list.map((item: any) => Number(item.dayNum) || 0) : []
+                      )
+                    ) || 7
+                  }
+                />
+              </Suspense>
             </motion.div>
           )}
 
@@ -16039,14 +16779,16 @@ _Principal / Headmaster, ${madrasaName}_`;
       {/* HALL PLANNER MODAL */}
       <AnimatePresence>
         {showHallPlannerModal && (
-          <HallPlannerModal
-            lang={lang}
-            halls={halls}
-            hallDayMapping={hallDayMapping}
-            setHallDayMapping={setHallDayMapping}
-            maxDays={7}
-            onClose={() => setShowHallPlannerModal(false)}
-          />
+          <Suspense fallback={null}>
+            <HallPlannerModal
+              lang={lang}
+              halls={halls}
+              hallDayMapping={hallDayMapping}
+              setHallDayMapping={setHallDayMapping}
+              maxDays={7}
+              onClose={() => setShowHallPlannerModal(false)}
+            />
+          </Suspense>
         )}
       </AnimatePresence>
 
@@ -16251,115 +16993,87 @@ _Principal / Headmaster, ${madrasaName}_`;
 
 
       {/* WHATSAPP SHARE MODAL */}
-      <WhatsAppShareModal
-        isOpen={isWhatsAppShareModalOpen}
-        onClose={() => setIsWhatsAppShareModalOpen(false)}
-        madrasaName={madrasaName}
-        madrasaRegNo={madrasaRegNo}
-        madrasaPlace={madrasaPlace}
-        activeShift={activeShift}
-        totalStudents={students.length}
-        totalHalls={halls.length}
-        selectedPrintTargets={selectedPrintTargets}
-        onTriggerSavePdf={handlePrintDocument}
-        lang={lang}
-        students={students}
-        halls={halls}
-        seatingResult={seatingResult}
-        classTimetableMap={classTimetableMap}
-      />
-
-      {/* FREEMIUM PRINT LICENSE ACTIVATION MODAL */}
-      <LicenseActivationModal
-        isOpen={isLicenseActivationModalOpen}
-        onClose={() => setIsLicenseActivationModalOpen(false)}
-        currentUser={currentUser}
-        madrasaName={madrasaName}
-        madrasaRegNo={madrasaRegNo}
-        madrasaPlace={madrasaPlace}
-        madrasaPhone={madrasaWhatsapp}
-        totalStudents={students.length}
-        totalHalls={halls.length}
-        currentLicense={licensesMap[(madrasaRegNo && madrasaRegNo.trim()) || (madrasaName && madrasaName.trim()) || "MADRASA_UNNAMED"]}
-        adminWhatsApp={getLocalSystemConfig().adminWhatsApp || "9633465267"}
-        onRefreshLicense={handleRefreshLicenseStatus}
-        lang={lang}
-      />
-
-      {/* ADMIN / ACCOUNTS 1-CLICK WHATSAPP QUICK ACTIVATION MODAL */}
-      {adminQuickActivateData && (
-        <AdminQuickActivateModal
-          isOpen={Boolean(adminQuickActivateData)}
-          onClose={() => setAdminQuickActivateData(null)}
-          activationKey={adminQuickActivateData.key}
-          madrasaName={adminQuickActivateData.name}
-          madrasaRegNo={adminQuickActivateData.regNo}
-          approverEmail={firebaseUser?.email || currentUser?.email || ""}
-          isAuthorized={Boolean(
-            isVerifiedSuperAdmin ||
-            (firebaseUser && !firebaseUser.isAnonymous && firebaseUser.emailVerified && firebaseUser.email && isAccountsEmail(firebaseUser.email))
-          )}
-          onActivateSuccess={(activatedLic) => {
-            const key = adminQuickActivateData.key;
-            const updated = {
-              ...licensesMap,
-              [key]: activatedLic,
-              ...(adminQuickActivateData.regNo ? { [adminQuickActivateData.regNo]: activatedLic } : {}),
-              ...(adminQuickActivateData.name ? { [adminQuickActivateData.name]: activatedLic } : {})
-            };
-            setLicensesMap(updated);
-            try { localStorage.setItem("madrasa_licenses_map", JSON.stringify(updated)); } catch (e) {}
-          }}
-        />
+      {isWhatsAppShareModalOpen && (
+        <Suspense fallback={null}>
+          <WhatsAppShareModal
+            isOpen={isWhatsAppShareModalOpen}
+            onClose={() => setIsWhatsAppShareModalOpen(false)}
+            madrasaName={madrasaName}
+            madrasaRegNo={madrasaRegNo}
+            madrasaPlace={madrasaPlace}
+            activeShift={activeShift}
+            totalStudents={students.length}
+            totalHalls={halls.length}
+            selectedPrintTargets={selectedPrintTargets}
+            onTriggerSavePdf={handlePrintDocument}
+            lang={lang}
+            students={students}
+            halls={halls}
+            seatingResult={seatingResult}
+            classTimetableMap={classTimetableMap}
+          />
+        </Suspense>
       )}
 
       {/* SAMASTHA PORTAL CSV IMPORTER MODAL (CENTRALIZED) */}
-      <SamasthaCsvImporterModal
-        isOpen={isSamasthaModalOpen}
-        onClose={() => setIsSamasthaModalOpen(false)}
-        onImportStudents={handleImportFromSamastha}
-        defaultClass={batchClass || "Class 1"}
-        defaultDivision={batchDivision || "A"}
-        existingStudentsCount={students.length}
-        existingStudents={students}
-      />
+      {isSamasthaModalOpen && (
+        <Suspense fallback={null}>
+          <SamasthaCsvImporterModal
+            isOpen={isSamasthaModalOpen}
+            onClose={() => setIsSamasthaModalOpen(false)}
+            onImportStudents={handleImportFromSamastha}
+            defaultClass={batchClass || "Class 1"}
+            defaultDivision={batchDivision || "A"}
+            existingStudentsCount={students.length}
+            existingStudents={students}
+          />
+        </Suspense>
+      )}
 
       {/* SAAS AUTH / PROFILE MODAL */}
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => {
-          setIsAuthModalOpen(false);
-          setAuthSaveDataPrompt(false);
-        }}
-        currentUser={currentUser}
-        currentInstitution={currentInstitution}
-        onAuthSuccess={(user, profile) => {
-          setCurrentUser(user);
-          setCurrentInstitution(profile);
-          if (profile.name && !madrasaName) setMadrasaName(profile.name);
-          if (profile.regNo && !madrasaRegNo) setMadrasaRegNo(profile.regNo);
-          if (profile.place && !madrasaPlace) setMadrasaPlace(profile.place);
-          if (profile.phone && !madrasaWhatsapp) setMadrasaWhatsapp(profile.phone);
+      {isAuthModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => {
+              setIsAuthModalOpen(false);
+              setAuthSaveDataPrompt(false);
+            }}
+            currentUser={currentUser}
+            currentInstitution={currentInstitution}
+            onAuthSuccess={(user, profile) => {
+              setCurrentUser(user);
+              setCurrentInstitution(profile);
+              if (profile.name && !madrasaName) setMadrasaName(profile.name);
+              if (profile.regNo && !madrasaRegNo) setMadrasaRegNo(profile.regNo);
+              if (profile.place && !madrasaPlace) setMadrasaPlace(profile.place);
+              if (profile.phone && !madrasaWhatsapp) setMadrasaWhatsapp(profile.phone);
 
-          if (students.length > 0 && user.uid && !user.uid.startsWith("demo_") && !user.uid.startsWith("superadmin_")) {
-            showToast(lang === "ml" ? "💾 നിങ്ങളുടെ വിവരങ്ങൾ ക്ലൗഡിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചു!" : "💾 Workspace data backed up to cloud!", "success");
-          }
-        }}
-        lang={lang}
-        saveDataPrompt={authSaveDataPrompt}
-        isSuperAdmin={isVerifiedSuperAdmin}
-        onOpenSuperAdminTab={(tab) => {
-          if (!isVerifiedSuperAdmin) return;
-          setSuperAdminTab(tab);
-          setRoleMode("admin");
-          sessionStorage.setItem("madrasa_active_view", "workspace");
-          setActiveAppView("workspace");
-          window.history.pushState({}, "", "?view=workspace");
-        }}
-        onOpenQuickLicenseModal={() => {
-          setAdminQuickActivateData({ key: "", name: "", regNo: "" });
-        }}
-      />
+              try {
+                window.dispatchEvent(new CustomEvent("madrasa-auth-succeeded", { detail: { user, profile } }));
+              } catch {}
+
+              if (students.length > 0 && user.uid && !user.uid.startsWith("demo_") && !user.uid.startsWith("superadmin_")) {
+                showToast(lang === "ml" ? "💾 നിങ്ങളുടെ വിവരങ്ങൾ ക്ലൗഡിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചു!" : "💾 Workspace data backed up to cloud!", "success");
+              }
+            }}
+            lang={lang}
+            saveDataPrompt={authSaveDataPrompt}
+            isSuperAdmin={isVerifiedSuperAdmin}
+            pendingQrApprovalCode={pendingQrApprovalCode}
+            onClearPendingQrApproval={() => setPendingQrApprovalCode(null)}
+            workspaceSnapshotBuilder={() => buildWorkspaceSnapshotRef.current()}
+            onOpenSuperAdminTab={(tab) => {
+              if (!isVerifiedSuperAdmin) return;
+              setSuperAdminTab(tab);
+              setRoleMode("admin");
+              sessionStorage.setItem("madrasa_active_view", "workspace");
+              setActiveAppView("workspace");
+              window.history.pushState({}, "", "?view=workspace");
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* ASK TO LOGIN & SAVE DATA PROMPT MODAL */}
       <SaveWorkPromptModal
@@ -16833,7 +17547,7 @@ _Principal / Headmaster, ${madrasaName}_`;
                       onChange={e => setEditingStudent({ ...editingStudent, division: e.target.value })}
                       className="w-16 p-2 rounded-xl border border-slate-300 font-bold text-slate-900"
                     >
-                      {DEFAULT_DIVISIONS.map(d => (
+                      {allUniqueDivisions.map(d => (
                         <option key={d} value={d}>{d}</option>
                       ))}
                     </select>
@@ -16954,27 +17668,31 @@ _Principal / Headmaster, ${madrasaName}_`;
       />
 
       {/* INSTALL APP MODAL */}
-      <InstallAppModal
-        isOpen={isInstallModalOpen}
-        onClose={() => {
-          setIsInstallModalOpen(false);
-          try { sessionStorage.setItem("madrasa_install_dismissed", "true"); } catch {}
-        }}
-        lang={lang}
-        onNativeInstall={() => {
-          if (deferredInstallPrompt) {
-            deferredInstallPrompt.prompt();
-            deferredInstallPrompt.userChoice.then((choiceResult: any) => {
-              if (choiceResult && choiceResult.outcome === "accepted") {
-                setIsAppInstalled(true);
+      {isInstallModalOpen && (
+        <Suspense fallback={null}>
+          <InstallAppModal
+            isOpen={isInstallModalOpen}
+            onClose={() => {
+              setIsInstallModalOpen(false);
+              try { sessionStorage.setItem("madrasa_install_dismissed", "true"); } catch {}
+            }}
+            lang={lang}
+            onNativeInstall={() => {
+              if (deferredInstallPrompt) {
+                deferredInstallPrompt.prompt();
+                deferredInstallPrompt.userChoice.then((choiceResult: any) => {
+                  if (choiceResult && choiceResult.outcome === "accepted") {
+                    setIsAppInstalled(true);
+                  }
+                  setDeferredInstallPrompt(null);
+                });
               }
-              setDeferredInstallPrompt(null);
-            });
-          }
-        }}
-        canNativeInstall={!!deferredInstallPrompt}
-        isInstalled={isAppInstalled}
-      />
+            }}
+            canNativeInstall={!!deferredInstallPrompt}
+            isInstalled={isAppInstalled}
+          />
+        </Suspense>
+      )}
 
       {/* GLOBAL ACTION FEEDBACK TOAST */}
       <AnimatePresence>

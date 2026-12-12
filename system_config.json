@@ -1,9 +1,10 @@
 {
-  "appName": "Seat manager ai studio",
+  "appName": "Seat Manager",
+  "supportEmail": "support@madrasaseating.com",
   "adminWhatsApp": "9633465267",
   "adminPhone": "9633465267",
   "gpayUpiId": "9633465267@okbizaxis",
-  "payeeName": "Seat manager ai studio",
+  "payeeName": "Seat Manager",
   "showPricingInUI": false,
   "customPricingNoticeMl": "വിലവിവരങ്ങൾക്കും നേരിട്ടുള്ള പ്രിന്റിംഗ് ഓർഡറുകൾക്കും WhatsApp വഴി ബന്ധപ്പെടുക.",
   "customPricingNoticeEn": "Contact directly on WhatsApp for printing rates, custom packages & confirmation.",
