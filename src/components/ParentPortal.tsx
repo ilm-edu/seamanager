@@ -699,6 +699,39 @@ function readParentTarbiyahOutboxesForStudent(instKey: string, studentId: string
   return results;
 }
 
+async function fetchWithWakeupRetry(
+  url: string,
+  options?: RequestInit,
+  onStatusChange?: (statusText: string) => void
+): Promise<Response> {
+  const maxRetries = 4;
+  const delays = [1000, 2000, 4000, 6000];
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      if (attempt > 0 && onStatusChange) {
+        onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
+      }
+      const res = await fetch(url, options);
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        if (attempt < maxRetries) {
+          if (onStatusChange) onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
+          await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
+          continue;
+        }
+      }
+      return res;
+    } catch (err) {
+      if (attempt < maxRetries) {
+        if (onStatusChange) onStatusChange("നെറ്റ്‌വർക്ക് കണക്ഷൻ പരിശോധിക്കുന്നു... കണക്റ്റിംഗ്...");
+        await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
+        continue;
+      }
+      throw err;
+    }
+  }
+  return fetch(url, options);
+}
+
 export default function ParentPortal({
   instId,
   defaultMadrasaId,
@@ -733,6 +766,7 @@ export default function ParentPortal({
 
   // Directory & source mode state
   const [loadingDirectory, setLoadingDirectory] = useState(true);
+  const [directoryLoadingStatus, setDirectoryLoadingStatus] = useState<string>("മദ്റസ ക്ലൗഡ് ഡാറ്റ സുരക്ഷിതമായി തയ്യാറാക്കുന്നു...");
   const [dataSourceMode, setDataSourceMode] = useState<"server" | "firestore" | "local" | "demo">("server");
   const firestoreFallbackDocRef = useRef<{ instId: string; data: any } | null>(null);
   const [madrasaMeta, setMadrasaMeta] = useState<MadrasaHeaderMeta>({
@@ -756,6 +790,7 @@ export default function ParentPortal({
   const [showPinText, setShowPinText] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [loginStatusText, setLoginStatusText] = useState<string>("പരിശോധിക്കുന്നു...");
 
   // Local rate limit guard (used in local fallback mode)
   const [localFailTracker, setLocalFailTracker] = useState<{ count: number; lockUntil: number }>({
@@ -1597,7 +1632,11 @@ export default function ParentPortal({
 
       if (!shouldForceDemoSandbox) {
         try {
-          const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/directory`);
+          const res = await fetchWithWakeupRetry(
+            `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/directory`,
+            undefined,
+            (st) => setDirectoryLoadingStatus(st)
+          );
           if (res.ok) {
             const json = await res.json();
             const clsMap: Record<string, DirectoryStudentItem[]> = json.classes || {};
@@ -1906,7 +1945,7 @@ export default function ParentPortal({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
+        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionToken: persisted.token }),
@@ -2443,14 +2482,18 @@ export default function ParentPortal({
       }
 
       if (dataSourceMode === "server") {
-        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            studentId: selectedStudentId,
-            enteredPin: enteredPin.trim(),
-          }),
-        });
+        const res = await fetchWithWakeupRetry(
+          `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              studentId: selectedStudentId,
+              enteredPin: enteredPin.trim(),
+            }),
+          },
+          (st) => setLoginStatusText(st)
+        );
         const json = await res.json();
         if (!res.ok || !json.success) {
           setLoginError(json.error || "ലോഗിൻ പരാജയപ്പെട്ടു. ശരിയായ PIN നൽകുക.");
@@ -2474,14 +2517,18 @@ export default function ParentPortal({
       } else if (dataSourceMode === "firestore") {
         // First try server login because server's resolveParentInstRecordAsync auto-hydrates from Firestore if needed
         try {
-          const srvRes = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              studentId: selectedStudentId,
-              enteredPin: enteredPin.trim(),
-            }),
-          });
+          const srvRes = await fetchWithWakeupRetry(
+            `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                studentId: selectedStudentId,
+                enteredPin: enteredPin.trim(),
+              }),
+            },
+            (st) => setLoginStatusText(st)
+          );
           if (srvRes.status !== 404 && srvRes.status !== 502 && srvRes.status !== 503) {
             const srvJson = await srvRes.json();
             if (!srvRes.ok || !srvJson.success) {
@@ -2644,7 +2691,7 @@ export default function ParentPortal({
 
     try {
       if (dataSourceMode === "server" && sessionToken && effectiveInstKey) {
-        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
+        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionToken }),
@@ -2793,7 +2840,7 @@ export default function ParentPortal({
         return;
       }
       if (dataSourceMode === "server" || dataSourceMode === "firestore") {
-        const res = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/reset-pin`, {
+        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/reset-pin`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3021,7 +3068,7 @@ export default function ParentPortal({
       const savedPin = verifiedPinsRef.current[studentId];
       if (savedPin === undefined) return null;
       try {
-        const srvRes = await fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
+        const srvRes = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3116,7 +3163,7 @@ export default function ParentPortal({
               }
 
               const sendTarbiyahPost = (tok: string) =>
-                fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
+                fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
@@ -3364,7 +3411,7 @@ export default function ParentPortal({
         }
 
         const postTarbiyah = (tok: string) =>
-          fetch(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
+          fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -3814,7 +3861,7 @@ export default function ParentPortal({
           {loadingDirectory ? (
             <PortalLoadingSkeleton
               variant="parent"
-              label="മദ്റസ ക്ലൗഡ് ഡാറ്റ സുരക്ഷിതമായി തയ്യാറാക്കുന്നു..."
+              label={directoryLoadingStatus}
             />
           ) : sortedClassList.length === 0 ? (
             <div className="bg-white rounded-3xl p-8 border border-slate-200 text-center space-y-3">
@@ -4035,7 +4082,7 @@ export default function ParentPortal({
               >
                 <SavingButtonContent
                   isSaving={isLoggingIn}
-                  savingLabel="പരിശോധിക്കുന്നു..."
+                  savingLabel={loginStatusText}
                   idleLabel="പോർട്ടലിൽ പ്രവേശിക്കുക"
                   icon={<Unlock className="w-4 h-4 shrink-0" />}
                 />
