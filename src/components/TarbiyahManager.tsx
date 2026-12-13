@@ -23,7 +23,7 @@ import {
   normalizeTarbiyahMadrasaId,
 } from "../types";
 import { auth } from "../firebase";
-import { getFirebaseAuthHeaders } from "../utils/adminAuthHeaders";
+import { fetchWithTimeout, getFirebaseAuthHeaders } from "../utils/adminAuthHeaders";
 import {
   ClassDivisionEntry,
   dispatchHubSyncEvent,
@@ -273,7 +273,7 @@ export default function TarbiyahManager({
         hydratedRef.current = true;
         try {
           const headers = await getFirebaseAuthHeaders();
-          const res = await fetch(`/api/tarbiyah/${encodeURIComponent(canonicalId)}`, { headers });
+          const res = await fetchWithTimeout(`/api/tarbiyah/${encodeURIComponent(canonicalId)}`, { headers }, 12_000);
           if (res.ok && mounted) {
             const json = await res.json();
             if (json?.success && json?.data?.schemaVersion === 2 && Array.isArray(json.data.cycles)) {
@@ -390,13 +390,23 @@ export default function TarbiyahManager({
       updatedAt: new Date().toISOString(),
     };
     setSaving(true);
-    const res = await persistTarbiyahV2Store({
-      madrasaId: canonicalId,
-      store: nextStore,
-      cycleToCloud: newCycle,
-    });
-    setStore(res.saved);
-    setSaving(false);
+    let res: Awaited<ReturnType<typeof persistTarbiyahV2Store>>;
+    try {
+      res = await persistTarbiyahV2Store({
+        madrasaId: canonicalId,
+        store: nextStore,
+        cycleToCloud: newCycle,
+      });
+      setStore(res.saved);
+    } catch (err: any) {
+      setTarbiyahPendingSyncFlag(true);
+      setValidationErrors([]);
+      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setIsErrorModalOpen(true);
+      return false;
+    } finally {
+      setSaving(false);
+    }
     if (!res.success) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
@@ -469,13 +479,24 @@ export default function TarbiyahManager({
       : store;
 
     setSaving(true);
-    const res = await persistTarbiyahV2Store({
-      madrasaId: canonicalId,
-      store: storeToPersist,
-      cycleToCloud: stampedActiveCycle,
-    });
-    setStore(res.saved);
-    setSaving(false);
+    let res: Awaited<ReturnType<typeof persistTarbiyahV2Store>>;
+    try {
+      res = await persistTarbiyahV2Store({
+        madrasaId: canonicalId,
+        store: storeToPersist,
+        cycleToCloud: stampedActiveCycle,
+      });
+      setStore(res.saved);
+    } catch (err: any) {
+      setTarbiyahPendingSyncFlag(true);
+      setWorkspaceConfirmOpen(false);
+      setValidationErrors([]);
+      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setIsErrorModalOpen(true);
+      return false;
+    } finally {
+      setSaving(false);
+    }
 
     if (!res.success) {
       setTarbiyahPendingSyncFlag(true);
@@ -554,13 +575,23 @@ export default function TarbiyahManager({
       cycles: store.cycles.map((c) => (c.id === targetCycle.id ? updatedCycle : c)),
     };
     setSaving(true);
-    const res = await persistTarbiyahV2Store({
-      madrasaId: canonicalId,
-      store: nextStore,
-      cycleToCloud: updatedCycle,
-    });
-    setStore(res.saved);
-    setSaving(false);
+    let res: Awaited<ReturnType<typeof persistTarbiyahV2Store>>;
+    try {
+      res = await persistTarbiyahV2Store({
+        madrasaId: canonicalId,
+        store: nextStore,
+        cycleToCloud: updatedCycle,
+      });
+      setStore(res.saved);
+    } catch (err: any) {
+      setTarbiyahPendingSyncFlag(true);
+      setValidationErrors([]);
+      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setIsErrorModalOpen(true);
+      return;
+    } finally {
+      setSaving(false);
+    }
     if (!res.success) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
@@ -582,20 +613,29 @@ export default function TarbiyahManager({
       updatedAt: new Date().toISOString(),
     };
     setSaving(true);
-    const res = await persistTarbiyahV2Store({
-      madrasaId: canonicalId,
-      store: nextStore,
-      deletedCycleId: targetCycle.id,
-    });
-    setStore(res.saved);
-    setSaving(false);
-    if (!res.success) {
+    let res: Awaited<ReturnType<typeof persistTarbiyahV2Store>>;
+    try {
+      res = await persistTarbiyahV2Store({
+        madrasaId: canonicalId,
+        store: nextStore,
+        deletedCycleId: targetCycle.id,
+      });
+      setStore(res.saved);
+      if (!res.success) {
+        setTarbiyahPendingSyncFlag(true);
+        setValidationErrors([]);
+        setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+        setIsErrorModalOpen(true);
+      } else {
+        setTarbiyahPendingSyncFlag(false);
+      }
+    } catch (err: any) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
-    } else {
-      setTarbiyahPendingSyncFlag(false);
+    } finally {
+      setSaving(false);
     }
     setHasUnsaved(false);
     setViewMode("hub");

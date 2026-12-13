@@ -8,7 +8,7 @@ import {
 } from "../types";
 import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import { doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
-import { getFirebaseAuthHeaders, dispatchDeviceRevokedSignal } from "./adminAuthHeaders";
+import { getFirebaseAuthHeaders, dispatchDeviceRevokedSignal, withAsyncTimeout, fetchWithTimeout } from "./adminAuthHeaders";
 import {
   computeFastDigest,
   isFirestoreQuotaError,
@@ -325,6 +325,9 @@ export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
         ? rawErr
         : String(rawErr || "");
 
+  const errCode = (rawErr as any)?.code || (rawStr.includes("document-too-large") ? "document-too-large" : "");
+  const codeStr = errCode ? ` [Firebase: ${errCode}]` : "";
+
   let innerMsg = rawStr;
   if (rawStr.trim().startsWith("{")) {
     try {
@@ -338,23 +341,31 @@ export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
   const lower = innerMsg.toLowerCase();
 
   if (lower.includes("quota exceeded") || lower.includes("resource-exhausted")) {
-    return "വിവരങ്ങൾ ഈ ഉപകരണത്തിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചിട്ടുണ്ട്.";
+    return `ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു${codeStr}. വിവരങ്ങൾ ഈ ഉപകരണത്തിൽ സുരക്ഷിതമായി സൂക്ഷിച്ചിട്ടുണ്ട്.`;
   }
   if (
     lower.includes("missing or insufficient permissions") ||
     lower.includes("permission-denied")
   ) {
-    return "ക്ലൗഡ് ഡാറ്റാബേസ് അനുമതി ലഭിച്ചില്ല (മറ്റൊരു അഡ്മിൻ അക്കൗണ്ടിൽ നിന്നാണ് ഈ ടേം ഉണ്ടാക്കിയതെങ്കിലോ ലോഗിൻ സെഷൻ പുതുക്കേണ്ടതുണ്ടെങ്കിലോ ഇങ്ങനെ വരാം). ദയവായി സൈൻ ഔട്ട് ചെയ്ത് ശരിയായ അക്കൗണ്ടിൽ വീണ്ടും ലോഗിൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.";
+    return `ക്ലൗഡ് ഡാറ്റാബേസ് അനുമതി ലഭിച്ചില്ല (മറ്റൊരു അഡ്മിൻ അക്കൗണ്ടിൽ നിന്നാണെങ്കിലോ ലോഗിൻ സെഷൻ പുതുക്കേണ്ടതുണ്ടെങ്കിലോ വരാം)${codeStr}. ദയവായി വീണ്ടും ലോഗിൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.`;
   }
   if (
     lower.includes("unauthorized") ||
     lower.includes("sign in required") ||
     lower.includes("(401")
   ) {
-    return "നിങ്ങളുടെ ലോഗിൻ സെഷൻ കാലഹരണപ്പെട്ടിരിക്കുന്നു (401). ദയവായി മുകളിൽ പോയി വീണ്ടും സൈൻ ഇൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.";
+    return `നിങ്ങളുടെ ലോഗിൻ സെഷൻ കാലഹരണപ്പെട്ടിരിക്കുന്നു (401)${codeStr}. ദയവായി വീണ്ടും സൈൻ ഇൻ ചെയ്ത ശേഷം സേവ് ചെയ്യുക.`;
   }
   if (lower.includes("forbidden") || lower.includes("(403")) {
-    return "ഈ മദ്രസയുടെ തർബിയ്യത്ത് വിവരങ്ങൾ തിരുത്താൻ നിലവിലെ അക്കൗണ്ടിന് അനുമതിയില്ല (403). സ്ഥാപനത്തിന്റെ ഉടമസ്ഥതയുള്ള അക്കൗണ്ടിൽ ലോഗിൻ ചെയ്യുക.";
+    return `ഈ മദ്രസയുടെ തർബിയ്യത്ത് വിവരങ്ങൾ തിരുത്താൻ നിലവിലെ അക്കൗണ്ടിന് അനുമതിയില്ല (403)${codeStr}. സ്ഥാപനത്തിന്റെ ഉടമസ്ഥതയുള്ള അക്കൗണ്ടിൽ ലോഗിൻ ചെയ്യുക.`;
+  }
+  if (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("aborterror") ||
+    lower.includes("aborted")
+  ) {
+    return `ഇന്റർനെറ്റ് / ക്ലൗഡ് സെർവർ പ്രതികരിക്കാൻ സമയമെടുത്തു (Timeout)${codeStr || " [Firebase: timeout]"}. വിവരങ്ങൾ ഫോണിൽ സുരക്ഷിതമാണ് — കണക്ഷൻ പരിശോധിച്ച് 'വീണ്ടും ശ്രമിക്കുക' അമർത്തുക.`;
   }
   if (
     lower.includes("offline") ||
@@ -362,29 +373,34 @@ export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
     lower.includes("network") ||
     lower.includes("unavailable")
   ) {
-    return "ഇന്റർനെറ്റ് കണക്ഷൻ അല്ലെങ്കിൽ ക്ലൗഡ് സെർവറുമായുള്ള ബന്ധം താൽക്കാലികമായി തടസ്സപ്പെട്ടിരിക്കുന്നു. കണക്ഷൻ പരിശോധിച്ച് 'വീണ്ടും ശ്രമിക്കുക' അമർത്തുക.";
+    return `ഇന്റർനെറ്റ് അല്ലെങ്കിൽ ക്ലൗഡ് കണക്ഷൻ തടസ്സപ്പെട്ടു${codeStr}. കണക്ഷൻ പരിശോധിച്ച് 'വീണ്ടും ശ്രമിക്കുക' അമർത്തുക.`;
   }
-  if (lower.includes("invalid-argument") || lower.includes("document to update")) {
-    return "ഡാറ്റയുടെ ഫോർമാറ്റിലോ ഫീൽഡ് പരിധിയിലോ പൊരുത്തക്കേടുണ്ട് (ഉദാ: പേരിന്റെ നീളമോ ചോദ്യങ്ങളുടെ എണ്ണമോ പരിധി കടന്നു). ദയവായി ക്രമീകരണങ്ങൾ പരിശോധിച്ച് വീണ്ടും സേവ് ചെയ്യുക.";
+  if (lower.includes("invalid-argument") || lower.includes("document to update") || lower.includes("document-too-large")) {
+    return `ഡാറ്റയുടെ ഫോർമാറ്റിലോ ഫയർസ്റ്റോർ 1 MiB പരിധിയിലോ പൊരുത്തക്കേടുണ്ട്${codeStr}. ദയവായി പഴയ റെക്കോർഡുകൾ ആർക്കൈവ് ചെയ്ത് വീണ്ടും സേവ് ചെയ്യുക.`;
   }
 
-  return innerMsg || "ക്ലൗഡിലേക്ക് ഡാറ്റ സേവ് ചെയ്യുന്നതിൽ സാങ്കേതിക തടസ്സം നേരിട്ടു. വീണ്ടും ശ്രമിക്കുക.";
+  return `${innerMsg || "ക്ലൗഡിലേക്ക് ഡാറ്റ സേവ് ചെയ്യുന്നതിൽ സാങ്കേതിക തടസ്സം നേരിട്ടു."}${codeStr}`.trim();
 }
 
 export async function syncTarbiyahCycleToFirestore(
   cycle: TarbiyahCycle,
   ownerUid?: string | null
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
   if (!db || !ownerUid || !cycle?.id) {
     return {
       ok: false,
       error: !ownerUid
-        ? "ക്ലൗഡിൽ സേവ് ചെയ്യാൻ ലോഗിൻ സെഷൻ ആവശ്യമാണ്. ദയവായി വീണ്ടും സൈൻ ഇൻ ചെയ്യുക."
-        : "ടേം ഐഡി കണ്ടെത്താനായില്ല.",
+        ? "ക്ലൗഡിൽ സേവ് ചെയ്യാൻ ലോഗിൻ സെഷൻ ആവശ്യമാണ് [Firebase: auth-required]. ദയവായി വീണ്ടും സൈൻ ഇൻ ചെയ്യുക."
+        : "ടേം ഐഡി കണ്ടെത്താനായില്ല [Firebase: missing-id].",
+      errorCode: !ownerUid ? "auth-required" : "missing-id",
     };
   }
   if (isFirestoreWritesPaused()) {
-    return { ok: true };
+    return {
+      ok: false,
+      error: "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു [Firebase: quota-exceeded]",
+      errorCode: "quota-exceeded",
+    };
   }
   const path = `tarbiyah_cycles/${cycle.id}`;
   try {
@@ -397,26 +413,47 @@ export async function syncTarbiyahCycleToFirestore(
     const { updatedAt: _omit, ...fpBody } = payload;
     const digest = computeFastDigest(JSON.stringify(fpBody));
     const fpKey = `tarbiyah_cycle_fp_${cycle.id}`;
+    const lastSuccessKey = `tarbiyah_cycle_success_${cycle.id}`;
+    let prevFp = "";
+    let lastSuccess = false;
     try {
-      if (localStorage.getItem(fpKey) === digest) return { ok: true };
+      prevFp = localStorage.getItem(fpKey) || "";
+      lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
     } catch {}
-    await setDoc(doc(db, "tarbiyah_cycles", cycle.id), payload, { merge: false });
-    try { localStorage.setItem(fpKey, digest); } catch {}
+
+    if (prevFp === digest && lastSuccess) return { ok: true };
+
+    await withAsyncTimeout(
+      setDoc(doc(db, "tarbiyah_cycles", cycle.id), payload, { merge: false }),
+      12_000,
+      "Firestore tarbiyah write timed out",
+      "timeout"
+    );
+    try {
+      localStorage.setItem(fpKey, digest);
+      localStorage.setItem(lastSuccessKey, "1");
+    } catch {}
     return { ok: true };
   } catch (err: any) {
+    try {
+      localStorage.removeItem(`tarbiyah_cycle_fp_${cycle.id}`);
+      localStorage.removeItem(`tarbiyah_cycle_success_${cycle.id}`);
+    } catch {}
+
+    const errCode = err?.code || (err?.message?.includes("document-too-large") ? "document-too-large" : "write-failed");
     if (isFirestoreQuotaError(err)) {
       tripFirestoreQuotaCircuitBreaker(err);
-      return { ok: true };
+      return { ok: false, error: `ഫയർസ്റ്റോർ ക്വാട്ട പരിധിയിലെത്തി [Firebase: ${errCode}]`, errorCode: errCode };
     }
     const msg = String(err?.message || "");
     if (msg.includes("Missing or insufficient permissions") || err?.code === "permission-denied") {
       try {
         handleFirestoreError(err, OperationType.WRITE, path);
       } catch (wrappedErr) {
-        return { ok: false, error: formatTarbiyahPersistenceErrorMl(wrappedErr) };
+        return { ok: false, error: formatTarbiyahPersistenceErrorMl(wrappedErr), errorCode: errCode };
       }
     }
-    return { ok: false, error: formatTarbiyahPersistenceErrorMl(err) };
+    return { ok: false, error: formatTarbiyahPersistenceErrorMl(err), errorCode: errCode };
   }
 }
 
@@ -430,7 +467,12 @@ export async function deleteTarbiyahCycleFromFirestore(
   }
   const path = `tarbiyah_cycles/${cycleId}`;
   try {
-    await deleteDoc(doc(db, "tarbiyah_cycles", cycleId));
+    await withAsyncTimeout(
+      deleteDoc(doc(db, "tarbiyah_cycles", cycleId)),
+      12_000,
+      "Firestore tarbiyah delete timed out",
+      "timeout"
+    );
     try { localStorage.removeItem(`tarbiyah_cycle_fp_${cycleId}`); } catch {}
     return { ok: true };
   } catch (err: any) {
@@ -466,17 +508,21 @@ export async function syncTarbiyahStoreToServer(
     const headers = await getFirebaseAuthHeaders();
     const activeCycle =
       store.cycles.find((c) => c.id === store.activeCycleId) || store.cycles[0] || null;
-    const res = await fetch(`/api/tarbiyah/${encodeURIComponent(madrasaId)}`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        schemaVersion: 2,
-        activeCycleId: store.activeCycleId,
-        cycle: activeCycle,
-        cycles: store.cycles,
-        deletedIds: store.deletedIds,
-      }),
-    });
+    const res = await fetchWithTimeout(
+      `/api/tarbiyah/${encodeURIComponent(madrasaId)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          schemaVersion: 2,
+          activeCycleId: store.activeCycleId,
+          cycle: activeCycle,
+          cycles: store.cycles,
+          deletedIds: store.deletedIds,
+        }),
+      },
+      15_000
+    );
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       if (res.status === 401 && errJson?.code === "DEVICE_REVOKED") {
@@ -619,27 +665,58 @@ export async function persistTarbiyahV2Store(params: {
           JSON.stringify({ tarbiyahCycle: safePrimary, tarbiyahCyclesList: safeList })
         );
         const tarSnapFpKey = `portal_tarbiyah_fp_${uid}`;
+        const tarLastSuccessKey = `portal_tarbiyah_success_${uid}`;
+        const tarLastActiveKey = `portal_tarbiyah_active_${uid}`;
+
         let prevTarFp = "";
-        try { prevTarFp = localStorage.getItem(tarSnapFpKey) || ""; } catch {}
-        if (prevTarFp !== tarSnapDigest || params.deletedCycleId) {
+        let tarLastSuccess = false;
+        let tarLastActive = "";
+        try {
+          prevTarFp = localStorage.getItem(tarSnapFpKey) || "";
+          tarLastSuccess = localStorage.getItem(tarLastSuccessKey) === "1";
+          tarLastActive = localStorage.getItem(tarLastActiveKey) || "";
+        } catch {}
+
+        const activeId = safePrimary?.id || "";
+        const canSkipTarSnap =
+          !params.deletedCycleId &&
+          prevTarFp === tarSnapDigest &&
+          tarLastSuccess &&
+          (!activeId || tarLastActive === activeId);
+
+        if (!canSkipTarSnap) {
           const snapRef = doc(db, "portal_snapshots", uid);
-          await setDoc(
-            snapRef,
-            stripUndefinedDeep({
-              id: uid,
-              ownerUid: uid,
-              targetInstId: uid,
-              tarbiyahCycle: safePrimary,
-              tarbiyahCyclesList: safeList,
-              updatedAt: new Date().toISOString(),
-            }),
-            { merge: true }
+          await withAsyncTimeout(
+            setDoc(
+              snapRef,
+              stripUndefinedDeep({
+                id: uid,
+                ownerUid: uid,
+                targetInstId: uid,
+                tarbiyahCycle: safePrimary,
+                tarbiyahCyclesList: safeList,
+                updatedAt: new Date().toISOString(),
+              }),
+              { merge: true }
+            ),
+            12_000,
+            "Firestore portal snapshot write timed out",
+            "timeout"
           );
-          try { localStorage.setItem(tarSnapFpKey, tarSnapDigest); } catch {}
+          try {
+            localStorage.setItem(tarSnapFpKey, tarSnapDigest);
+            localStorage.setItem(tarLastSuccessKey, "1");
+            if (activeId) localStorage.setItem(tarLastActiveKey, activeId);
+          } catch {}
         }
       } catch (snapErr: any) {
+        try {
+          localStorage.removeItem(`portal_tarbiyah_fp_${uid}`);
+          localStorage.removeItem(`portal_tarbiyah_success_${uid}`);
+        } catch {}
         if (isFirestoreQuotaError(snapErr)) {
           tripFirestoreQuotaCircuitBreaker(snapErr);
+          cloudError = cloudError || "ഫയർസ്റ്റോർ ക്വാട്ട പരിധിയിലെത്തി [Firebase: quota-exceeded]";
         } else {
           cloudError = cloudError || formatTarbiyahPersistenceErrorMl(snapErr);
         }
@@ -707,7 +784,7 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
 
   try {
     const snapRef = doc(db, "portal_snapshots", uid);
-    const snap = await getDoc(snapRef);
+    const snap = await withAsyncTimeout(getDoc(snapRef), 8_000, "Legacy cleanup read timed out", "timeout");
     const idsToCheck = new Set<string>();
 
     let snapshotHasLegacyTarbiyah = false;
@@ -729,11 +806,11 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
     for (const legacyDocId of idsToCheck) {
       const docPath = `tarbiyah_cycles/${legacyDocId}`;
       try {
-        const dSnap = await getDoc(doc(db, "tarbiyah_cycles", legacyDocId));
+        const dSnap = await withAsyncTimeout(getDoc(doc(db, "tarbiyah_cycles", legacyDocId)), 8_000, "Legacy doc read timed out", "timeout");
         if (dSnap.exists()) {
           const dData = dSnap.data() as Record<string, any>;
           if (dData?.schemaVersion !== 2 && (!dData?.ownerUid || dData.ownerUid === uid)) {
-            await deleteDoc(doc(db, "tarbiyah_cycles", legacyDocId));
+            await withAsyncTimeout(deleteDoc(doc(db, "tarbiyah_cycles", legacyDocId)), 8_000, "Legacy doc delete timed out", "timeout");
           }
         }
       } catch (err: any) {
@@ -746,17 +823,22 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
     }
 
     if (snapshotHasLegacyTarbiyah) {
-      await setDoc(
-        snapRef,
-        {
-          id: uid,
-          ownerUid: uid,
-          targetInstId: uid,
-          tarbiyahCycle: null,
-          tarbiyahCyclesList: [],
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
+      await withAsyncTimeout(
+        setDoc(
+          snapRef,
+          {
+            id: uid,
+            ownerUid: uid,
+            targetInstId: uid,
+            tarbiyahCycle: null,
+            tarbiyahCyclesList: [],
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ),
+        8_000,
+        "Legacy snapshot cleanup timed out",
+        "timeout"
       );
     }
 

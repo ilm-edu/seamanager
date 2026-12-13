@@ -24,7 +24,7 @@ import {
 } from "../types";
 import { doc, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
-import { getFirebaseAuthHeaders } from "./adminAuthHeaders";
+import { getFirebaseAuthHeaders, withAsyncTimeout, fetchWithTimeout } from "./adminAuthHeaders";
 import { collectStoredTarbiyahCycles as collectTarbiyahV2Cycles } from "./tarbiyahStore";
 import {
   computeFastDigest,
@@ -1833,21 +1833,92 @@ export async function buildSanitizedPortalSnapshot(
   });
 
   // Stay safely under Firestore 1 MiB document size ceiling (prioritized active cycles first)
-  let serializedLen = JSON.stringify(docObj).length;
-  if (serializedLen > 880_000) {
+  // Target safe limit of 950,000 UTF-8 bytes to ensure document + metadata fits in 1 MiB.
+  const FIRESTORE_DOC_MAX_BYTES = 950_000;
+  let byteSize = measureUtf8ByteLength(docObj);
+
+  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.dailySeatingSummary) {
     delete docObj.dailySeatingSummary;
-    serializedLen = JSON.stringify(docObj).length;
+    byteSize = measureUtf8ByteLength(docObj);
   }
-  if (serializedLen > 880_000) {
+  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.meeladData) {
     delete docObj.meeladData;
-    serializedLen = JSON.stringify(docObj).length;
+    byteSize = measureUtf8ByteLength(docObj);
   }
-  if (serializedLen > 880_000 && Array.isArray(docObj.tarbiyahCyclesList) && docObj.tarbiyahCyclesList.length > 3) {
-    docObj.tarbiyahCyclesList = docObj.tarbiyahCyclesList.slice(0, 3);
+  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.resultsByTerm) {
+    const activeTerm = docObj.examTerm || "quarterly";
+    const termKeys = Object.keys(docObj.resultsByTerm);
+    for (const tk of termKeys) {
+      if (tk !== activeTerm && byteSize > FIRESTORE_DOC_MAX_BYTES) {
+        delete docObj.resultsByTerm[tk];
+        byteSize = measureUtf8ByteLength(docObj);
+      }
+    }
+  }
+
+  // If still oversized, trim older / archived tarbiyah cycles.
+  // CRITICAL: NEVER DROP THE ACTIVE TARBIYAH CYCLE OR ITS QUESTIONS!
+  if (byteSize > FIRESTORE_DOC_MAX_BYTES && Array.isArray(docObj.tarbiyahCyclesList)) {
+    const activeCycleId = docObj.tarbiyahCycle?.id;
+    const sorted = [...docObj.tarbiyahCyclesList].sort((a: any, b: any) => {
+      if (a?.id === activeCycleId) return -1;
+      if (b?.id === activeCycleId) return 1;
+      const aArch = Boolean(a?.isArchived || a?.status === "archived");
+      const bArch = Boolean(b?.isArchived || b?.status === "archived");
+      if (aArch && !bArch) return 1;
+      if (!aArch && bArch) return -1;
+      return 0;
+    });
+
+    while (sorted.length > 1 && byteSize > FIRESTORE_DOC_MAX_BYTES) {
+      sorted.pop();
+      docObj.tarbiyahCyclesList = sorted;
+      byteSize = measureUtf8ByteLength(docObj);
+    }
+  }
+
+  if (byteSize > 1_000_000) {
+    throw new Error("ക്ലൗഡ് ഡാറ്റാബേസ് പരിധി കവിഞ്ഞു (1 MiB പരിധി). ദയവായി പഴയ പരീക്ഷാ/തർബിയ്യത്ത് റെക്കോർഡുകൾ ആർക്കൈവ് ചെയ്യുക [Firebase: document-too-large]");
   }
 
   return docObj;
 }
+
+export function measureUtf8ByteLength(obj: any): number {
+  if (obj === undefined || obj === null) return 0;
+  try {
+    const str = typeof obj === "string" ? obj : JSON.stringify(obj);
+    if (typeof TextEncoder !== "undefined") {
+      return new TextEncoder().encode(str).byteLength;
+    }
+    return Buffer.from(str, "utf8").byteLength;
+  } catch {
+    return 0;
+  }
+}
+
+export function formatFirestoreErrorMl(err: any): string {
+  const code = err?.code ? `[Firebase: ${err.code}]` : "";
+  const rawMsg = String(err?.message || "");
+  if (rawMsg.includes("document-too-large")) {
+    return `ക്ലൗഡ് ഡാറ്റാബേസ് പരിധി കവിഞ്ഞു (1 MiB പരിധി). ദയവായി പഴയ റെക്കോർഡുകൾ ആർക്കൈവ് ചെയ്യുക ${code}`.trim();
+  }
+  if (err?.code === "permission-denied" || rawMsg.includes("Missing or insufficient permissions")) {
+    return `ക്ലൗഡ് ഡാറ്റാബേസ് അനുമതി ലഭിച്ചില്ല (മറ്റൊരു അഡ്മിൻ അക്കൗണ്ടിൽ നിന്നാണെങ്കിലോ ലോഗിൻ സെഷൻ പുതുക്കേണ്ടതുണ്ടെങ്കിലോ വരാം) ${code}`.trim();
+  }
+  if (err?.code === "resource-exhausted" || rawMsg.includes("Quota exceeded") || rawMsg.includes("quota")) {
+    return `ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു ${code}`.trim();
+  }
+  if (err?.code === "timeout" || rawMsg.toLowerCase().includes("timed out") || rawMsg.toLowerCase().includes("timeout")) {
+    return `ഇന്റർനെറ്റ് / ക്ലൗഡ് സെർവർ പ്രതികരിക്കാൻ സമയമെടുത്തു. വീണ്ടും ശ്രമിക്കുക ${code || "[Firebase: timeout]"}`.trim();
+  }
+  if (err?.code === "unavailable" || rawMsg.includes("network") || rawMsg.includes("offline")) {
+    return `ഇന്റർനെറ്റ് / ക്ലൗഡ് കണക്ഷൻ തടസ്സപ്പെട്ടു. വീണ്ടും ശ്രമിക്കുക ${code}`.trim();
+  }
+  return `ക്ലൗഡ് ഡാറ്റാബേസിലേക്ക് സേവ് ചെയ്യുന്നത് പരാജയപ്പെട്ടു: ${rawMsg || "Unknown error"} ${code}`.trim();
+}
+
+
 
 export async function publishSanitizedPortalSnapshotToFirestore(
   instId: string,
@@ -1872,27 +1943,54 @@ export async function publishSanitizedPortalSnapshotToFirestore(
     feeRules?: FeeRule[];
   },
   forceWrite: boolean = false
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
   if (!db || !instId || !ownerUid || instId.startsWith("demo_") || instId.startsWith("superadmin_")) {
     return { ok: true };
   }
   if (isFirestoreWritesPaused()) {
-    return { ok: false, error: "Firestore write quota temporarily paused" };
+    return {
+      ok: false,
+      error: "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി പരിധിയിലെത്തിയിരിക്കുന്നു [Firebase: quota-exceeded]",
+      errorCode: "quota-exceeded",
+    };
   }
   try {
     const cleanPayload = await buildSanitizedPortalSnapshot(instId, ownerUid, snapshot);
     const { updatedAt: _omitTs, ...fpSource } = cleanPayload;
     const fpHash = computeFastDigest(JSON.stringify(fpSource));
     const fpKey = `portal_snapshot_fp_${instId}`;
+    const lastSuccessKey = `portal_snapshot_last_success_${instId}`;
+    const lastCycleKey = `portal_snapshot_active_cycle_${instId}`;
+
     let prevFp = "";
+    let lastSuccess = false;
+    let lastActiveCycle = "";
     try {
       prevFp = localStorage.getItem(fpKey) || "";
+      lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
+      lastActiveCycle = localStorage.getItem(lastCycleKey) || "";
     } catch {}
 
-    if (forceWrite || prevFp !== fpHash) {
-      await setDoc(doc(db, "portal_snapshots", instId), cleanPayload);
+    const currentActiveCycleId = cleanPayload.tarbiyahCycle?.id || "";
+    const canSkipWrite =
+      !forceWrite &&
+      prevFp === fpHash &&
+      lastSuccess &&
+      (!currentActiveCycleId || lastActiveCycle === currentActiveCycleId);
+
+    if (!canSkipWrite) {
+      await withAsyncTimeout(
+        setDoc(doc(db, "portal_snapshots", instId), cleanPayload),
+        12_000,
+        "Portal snapshot write timed out",
+        "timeout"
+      );
       try {
         localStorage.setItem(fpKey, fpHash);
+        localStorage.setItem(lastSuccessKey, "1");
+        if (currentActiveCycleId) {
+          localStorage.setItem(lastCycleKey, currentActiveCycleId);
+        }
       } catch {}
     }
 
@@ -1913,7 +2011,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       const aliasDocId = `alias__${normKey}`;
       const aliasFpKey = `portal_alias_fp_${aliasDocId}`;
       try {
-        if (!forceWrite && localStorage.getItem(aliasFpKey) === instId) continue;
+        if (!forceWrite && localStorage.getItem(aliasFpKey) === instId && lastSuccess) continue;
       } catch {}
       const aliasPayload = {
         id: aliasDocId,
@@ -1922,19 +2020,31 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         isAlias: true,
         updatedAt: cleanPayload.updatedAt,
       };
-      await setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload);
+      await withAsyncTimeout(
+        setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload),
+        8_000,
+        "Portal alias write timed out",
+        "timeout"
+      );
       try {
         localStorage.setItem(aliasFpKey, instId);
       } catch {}
     }
     return { ok: true };
   } catch (err: any) {
+    try {
+      localStorage.removeItem(`portal_snapshot_fp_${instId}`);
+      localStorage.removeItem(`portal_snapshot_last_success_${instId}`);
+    } catch {}
+
+    const errorCode = err?.code || (err?.message?.includes("document-too-large") ? "document-too-large" : "write-failed");
     if (isFirestoreQuotaError(err)) {
       tripFirestoreQuotaCircuitBreaker(err);
-      return { ok: false, error: err?.message || "Firestore quota reached" };
+      return { ok: false, error: `ഫയർസ്റ്റോർ ക്വാട്ട പരിധിയിലെത്തി [Firebase: ${errorCode}]`, errorCode };
     }
-    console.warn("Portal cold-start snapshot publish failed:", err);
-    return { ok: false, error: err?.message || "Firestore snapshot publish failed" };
+    console.error("Portal cold-start snapshot publish failed:", err);
+    const msg = formatFirestoreErrorMl(err);
+    return { ok: false, error: msg, errorCode };
   }
 }
 
@@ -1978,11 +2088,15 @@ export async function pushSadarSnapshotToServer(
   const serverPromise = (async () => {
     try {
       const headers = await getFirebaseAuthHeaders(true);
-      const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(snapshot),
-      });
+      const res = await fetchWithTimeout(
+        `/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(snapshot),
+        },
+        15_000
+      );
       if (!res.ok) return { ok: false, data: null as any };
       const data = await res.json();
       return { ok: Boolean(data?.success ?? true), data };
@@ -2006,9 +2120,11 @@ export async function pullSadarPendingPatches(instId: string): Promise<UsthadSyn
   if (!instId) return [];
   try {
     const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/sadar-patches`, {
-      headers,
-    });
+    const res = await fetchWithTimeout(
+      `/api/usthad-portal/${encodeURIComponent(instId)}/sadar-patches`,
+      { headers },
+      12_000
+    );
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data.patches) ? data.patches : [];
@@ -2021,11 +2137,15 @@ export async function ackSadarPatches(instId: string, patchIds: string[]): Promi
   if (!instId || patchIds.length === 0) return;
   try {
     const headers = await getFirebaseAuthHeaders(true);
-    await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/ack-patches`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ patchIds }),
-    });
+    await fetchWithTimeout(
+      `/api/usthad-portal/${encodeURIComponent(instId)}/ack-patches`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ patchIds }),
+      },
+      12_000
+    );
   } catch {}
 }
 

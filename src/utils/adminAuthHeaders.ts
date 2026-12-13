@@ -52,6 +52,53 @@ export function dispatchDeviceRevokedSignal(): void {
   } catch {}
 }
 
+export async function withAsyncTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage = "Request timed out",
+  timeoutCode = "timeout"
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerId = setTimeout(() => {
+      const err: any = new Error(timeoutMessage);
+      err.code = timeoutCode;
+      reject(err);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+}
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = 15_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timerId);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
 export async function getFirebaseAuthHeaders(
   includeContentType = true
 ): Promise<Record<string, string>> {
@@ -68,7 +115,7 @@ export async function getFirebaseAuthHeaders(
   try {
     const user = auth?.currentUser;
     if (user) {
-      const token = await user.getIdToken();
+      const token = await withAsyncTimeout(user.getIdToken(), 6_000, "Auth token timeout", "auth-timeout");
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
@@ -106,7 +153,7 @@ export async function getSuperAdminAuthHeaders(
   try {
     const user = auth?.currentUser;
     if (user) {
-      const token = await user.getIdToken();
+      const token = await withAsyncTimeout(user.getIdToken(), 6_000, "Auth token timeout", "auth-timeout");
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }

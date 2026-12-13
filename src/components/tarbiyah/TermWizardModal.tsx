@@ -137,6 +137,7 @@ interface BuilderDraftPayload {
   resultScheduledAt: string;
   allowParentEditBeforeDeadline?: boolean;
   allowUsthadParentUnlock?: boolean;
+  showPointsInParentPortal?: boolean;
   updatedAt: string;
 }
 
@@ -451,6 +452,9 @@ export default function TermWizardModal({
   );
   const [allowUsthadParentUnlock, setAllowUsthadParentUnlock] = useState<boolean>(
     Boolean(seedSource?.allowUsthadParentUnlock ?? initialDraft?.allowUsthadParentUnlock ?? false)
+  );
+  const [showPointsInParentPortal, setShowPointsInParentPortal] = useState<boolean>(
+    Boolean(seedSource?.showPointsInParentPortal ?? initialDraft?.showPointsInParentPortal ?? false)
   );
 
   const [autoSavedLabel, setAutoSavedLabel] = useState<string>(
@@ -1267,6 +1271,7 @@ export default function TermWizardModal({
 
     created.allowParentEditBeforeDeadline = Boolean(allowParentEditBeforeDeadline);
     created.allowUsthadParentUnlock = Boolean(allowUsthadParentUnlock);
+    created.showPointsInParentPortal = Boolean(showPointsInParentPortal);
 
     created.questions = cloneTarbiyahQuestions(finalQuestions);
 
@@ -3041,6 +3046,20 @@ export default function TermWizardModal({
                         <span>അവസാന തീയതിക്ക് മുമ്പ് രക്ഷിതാക്കൾക്ക് തിരുത്താൻ അനുവദിക്കുക</span>
                         <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                           ഓഫ് ആണെങ്കിൽ (ഡിഫോൾട്ട്) രക്ഷിതാവ് സമർപ്പിച്ച ഉടൻ ആ വിഭാഗം ലോക്കാവും.
+                        </span>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showPointsInParentPortal}
+                        onChange={(e) => setShowPointsInParentPortal(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <div>
+                        <span>രക്ഷിതാക്കളുടെ പോർട്ടലിൽ പോയിന്റുകൾ (Points) കാണിക്കണോ?</span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          ഡിഫോൾട്ട് 'ഇല്ല' (No) ആണ്. 'അതെ' നൽകിയാൽ മാത്രമേ രക്ഷിതാക്കൾക്ക് ചോദ്യങ്ങളുടെ പോയിന്റുകളും ആകെ മാർക്കും ദൃശ്യമാകൂ.
                         </span>
                       </div>
                     </label>

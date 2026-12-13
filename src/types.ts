@@ -1479,6 +1479,7 @@ export interface TarbiyahCycle {
   isPublishedBySadar: boolean;
   isArchived?: boolean;
   allowParentEditBeforeDeadline?: boolean;
+  showPointsInParentPortal?: boolean;
   portalVisibility?: TarbiyahPortalVisibility;
   cadenceSchedules?: {
     daily?: TarbiyahCadenceSchedule;

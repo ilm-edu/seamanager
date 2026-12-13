@@ -28,6 +28,7 @@ import {
   saveStoredLocalDeviceId,
   clearStoredDeviceSessionCredentials,
   dispatchDeviceRevokedSignal,
+  fetchWithTimeout,
 } from "./utils/adminAuthHeaders";
 
 export const SUPERADMIN_EMAILS = [
@@ -990,11 +991,15 @@ export async function pushSyncedWorkspaceSnapshot(payload: Record<string, any>):
     if (!headers["Authorization"] && !headers["x-device-session"]) {
       return { success: false };
     }
-    const res = await fetch("/api/device-sync/workspace", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      "/api/device-sync/workspace",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      },
+      15_000
+    );
     const data = await res.json().catch(() => null);
     if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
       dispatchDeviceRevokedSignal();

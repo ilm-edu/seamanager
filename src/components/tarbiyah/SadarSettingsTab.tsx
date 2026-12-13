@@ -1279,6 +1279,26 @@ export default function SadarSettingsTab({
             <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
               <input
                 type="checkbox"
+                checked={Boolean(cycle.showPointsInParentPortal)}
+                onChange={(e) =>
+                  onUpdateCycle((prev) => ({
+                    ...prev,
+                    showPointsInParentPortal: e.target.checked,
+                    updatedAt: new Date().toISOString(),
+                  }))
+                }
+                className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+              />
+              <div>
+                <span>രക്ഷിതാക്കളുടെ പോർട്ടലിൽ പോയിന്റുകൾ (Points) കാണിക്കണോ?</span>
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  ഡിഫോൾട്ട് 'ഇല്ല' (No) ആണ്. 'അതെ' നൽകിയാൽ മാത്രമേ രക്ഷിതാക്കൾക്ക് പോയിന്റുകൾ ദൃശ്യമാകൂ.
+                </span>
+              </div>
+            </label>
+            <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
                 checked={Boolean(cycle.allowParentEditBeforeDeadline)}
                 onChange={(e) =>
                   onUpdateCycle((prev) => ({

@@ -115,6 +115,7 @@ import {
 } from "../utils/tarbiyahStore";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
+import { fetchWithTimeout, withAsyncTimeout } from "../utils/adminAuthHeaders";
 import {
   HUB_KEYS,
   normalizeHubClass,
@@ -711,7 +712,7 @@ async function fetchWithWakeupRetry(
       if (attempt > 0 && onStatusChange) {
         onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
       }
-      const res = await fetch(url, options);
+      const res = await fetchWithTimeout(url, options || {}, 15_000);
       if (res.status === 502 || res.status === 503 || res.status === 504) {
         if (attempt < maxRetries) {
           if (onStatusChange) onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
@@ -729,7 +730,7 @@ async function fetchWithWakeupRetry(
       throw err;
     }
   }
-  return fetch(url, options);
+  return fetchWithTimeout(url, options || {}, 15_000);
 }
 
 export default function ParentPortal({
@@ -1584,6 +1585,8 @@ export default function ParentPortal({
     []
   );
 
+  const lastServerUpdatedAtRef = useRef<string>("");
+
   // Load Zero-PII Directory (Real Madrasa Server -> Firestore Cold Fallback -> LocalStorage -> Demo Preview)
   useEffect(() => {
     let cancelled = false;
@@ -1630,38 +1633,106 @@ export default function ParentPortal({
         }
       };
 
+      const dirCacheKey = `parent_portal_dir_cache_v1_${effectiveInstKey}`;
+      let cachedDir: any = null;
+      try {
+        const rawCache = localStorage.getItem(dirCacheKey);
+        if (rawCache) {
+          const parsed = JSON.parse(rawCache);
+          if (parsed && parsed.classes && typeof parsed.classes === "object") {
+            cachedDir = parsed;
+          }
+        }
+      } catch {}
+
+      const applyServerDirJson = (json: any) => {
+        const clsMap: Record<string, DirectoryStudentItem[]> = json.classes || {};
+        const hasStudents = Object.values(clsMap).some((arr) => Array.isArray(arr) && arr.length > 0);
+        if (!hasStudents) return false;
+        if (typeof json.updatedAt === "string" && json.updatedAt) {
+          lastServerUpdatedAtRef.current = json.updatedAt;
+        }
+        setDataSourceMode("server");
+        setMadrasaMeta({
+          madrasaName: json.madrasaName || "മദ്റസ",
+          madrasaPlace: json.madrasaPlace || "",
+          madrasaRegNo: json.madrasaRegNo || "",
+          madrasaWhatsapp: json.madrasaWhatsapp || "",
+          academicYear: json.academicYear || getDynamicAcademicYear(),
+        });
+        setStudentPinSource(json.studentPinSource || "dob");
+        setSiblingSecurityMode(json.siblingSecurityMode || "strict_family_phone");
+        if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
+        const divMap: Record<string, string[]> = json.divisionsByClass || {};
+        setDirectoryClasses(clsMap);
+        setDivisionsByClass(divMap);
+        applyStudentParamSelection(clsMap, divMap);
+        setLoadingDirectory(false);
+        return true;
+      };
+
+      const isDeepLinkedStudentMissingFromCache = Boolean(
+        urlParams.student &&
+        cachedDir?.classes &&
+        !Object.values(cachedDir.classes as Record<string, DirectoryStudentItem[]>).some(
+          (arr) => Array.isArray(arr) && arr.some((s) => s?.id === urlParams.student)
+        )
+      );
+      const isDirCacheFresh = Boolean(
+        cachedDir &&
+        directoryRefreshNonce === 0 &&
+        !isDeepLinkedStudentMissingFromCache &&
+        Date.now() - Number(cachedDir.cachedAt || 0) < 15 * 60 * 1000
+      );
+
+      if (!shouldForceDemoSandbox && isDirCacheFresh && !cancelled) {
+        if (applyServerDirJson(cachedDir)) {
+          return;
+        }
+      }
+
       if (!shouldForceDemoSandbox) {
         try {
+          const reqHeaders: Record<string, string> = {};
+          if (cachedDir?.etag && !isDeepLinkedStudentMissingFromCache) {
+            reqHeaders["If-None-Match"] = cachedDir.etag;
+          }
           const res = await fetchWithWakeupRetry(
             `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/directory`,
-            undefined,
+            Object.keys(reqHeaders).length > 0 ? { headers: reqHeaders } : undefined,
             (st) => setDirectoryLoadingStatus(st)
           );
-          if (res.ok) {
-            const json = await res.json();
-            const clsMap: Record<string, DirectoryStudentItem[]> = json.classes || {};
-            const hasStudents = Object.values(clsMap).some((arr) => Array.isArray(arr) && arr.length > 0);
-            if (json.success && json.exists && hasStudents && !cancelled) {
-              setDataSourceMode("server");
-              setMadrasaMeta({
-                madrasaName: json.madrasaName || "മദ്റസ",
-                madrasaPlace: json.madrasaPlace || "",
-                madrasaRegNo: json.madrasaRegNo || "",
-                madrasaWhatsapp: json.madrasaWhatsapp || "",
-                academicYear: json.academicYear || getDynamicAcademicYear(),
-              });
-              setStudentPinSource(json.studentPinSource || "dob");
-              setSiblingSecurityMode(json.siblingSecurityMode || "strict_family_phone");
-              if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
-              const divMap: Record<string, string[]> = json.divisionsByClass || {};
-              setDirectoryClasses(clsMap);
-              setDivisionsByClass(divMap);
-              applyStudentParamSelection(clsMap, divMap);
-              setLoadingDirectory(false);
+          if (res.status === 304 && cachedDir && !cancelled) {
+            try {
+              localStorage.setItem(dirCacheKey, JSON.stringify({ ...cachedDir, cachedAt: Date.now() }));
+            } catch {}
+            if (applyServerDirJson(cachedDir)) {
               return;
             }
           }
-        } catch {}
+          if (res.ok) {
+            const json = await res.json();
+            if (json.success && json.exists && !cancelled) {
+              if (applyServerDirJson(json)) {
+                try {
+                  localStorage.setItem(
+                    dirCacheKey,
+                    JSON.stringify({
+                      ...json,
+                      etag: res.headers.get("etag") || cachedDir?.etag || "",
+                      cachedAt: Date.now(),
+                    })
+                  );
+                } catch {}
+                return;
+              }
+            }
+          }
+        } catch {
+          if (cachedDir && !cancelled && applyServerDirJson(cachedDir)) {
+            return;
+          }
+        }
 
         // Firestore direct fallback (zero-PII snapshot first, then examMaster) whenever server is cold or returned 0 students
         if (!cancelled && effectiveInstKey !== "demo_madrasa") {
@@ -1670,12 +1741,22 @@ export default function ParentPortal({
             let snapData: any = null;
 
             const trySnapshotDoc = async (docId: string) => {
-              const s = await getDoc(doc(db, "portal_snapshots", docId));
+              const s = await withAsyncTimeout(
+                getDoc(doc(db, "portal_snapshots", docId)),
+                10_000,
+                "Firestore read timed out",
+                "timeout"
+              );
               if (!s.exists()) return null;
               const d = s.data() as any;
               if (d?.isAlias && d?.targetInstId) {
                 resolvedInstId = d.targetInstId;
-                const ts = await getDoc(doc(db, "portal_snapshots", d.targetInstId));
+                const ts = await withAsyncTimeout(
+                  getDoc(doc(db, "portal_snapshots", d.targetInstId)),
+                  10_000,
+                  "Firestore read timed out",
+                  "timeout"
+                );
                 return ts.exists() ? (ts.data() as any) : null;
               }
               resolvedInstId = d?.id || d?.targetInstId || docId;
@@ -1694,7 +1775,12 @@ export default function ParentPortal({
             }
             if (!snapData || !Array.isArray(snapData.students) || snapData.students.length === 0) {
               try {
-                const emSnap = await getDoc(doc(db, "institutions", resolvedInstId, "data", "examMaster"));
+                const emSnap = await withAsyncTimeout(
+                  getDoc(doc(db, "institutions", resolvedInstId, "data", "examMaster")),
+                  10_000,
+                  "Firestore read timed out",
+                  "timeout"
+                );
                 if (emSnap.exists()) {
                   const emData = emSnap.data() as any;
                   if (Array.isArray(emData?.students) && emData.students.length > 0) {
@@ -1963,6 +2049,9 @@ export default function ParentPortal({
 
         const nextTok = typeof json.sessionToken === "string" && json.sessionToken ? json.sessionToken : persisted.token;
         const nextChildId = persisted.activeChildId && json.children[persisted.activeChildId] ? persisted.activeChildId : childIds[0];
+        if (typeof json.updatedAt === "string" && json.updatedAt) {
+          lastServerUpdatedAtRef.current = json.updatedAt;
+        }
         if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
         if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
         if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
@@ -2503,6 +2592,9 @@ export default function ParentPortal({
         const verifiedPinStr = enteredPin.trim();
         verifiedPinsRef.current[json.data.student.id] = verifiedPinStr;
         const tok = String(json.sessionToken || "");
+        if (typeof json.updatedAt === "string" && json.updatedAt) {
+          lastServerUpdatedAtRef.current = json.updatedAt;
+        }
         setSessionToken(tok);
         savePersistedParentSession(effectiveInstKey, tok, json.data.student.id);
         if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
@@ -2538,6 +2630,9 @@ export default function ParentPortal({
             verifiedPinsRef.current[srvJson.data.student.id] = enteredPin.trim();
             setDataSourceMode("server");
             const tok = String(srvJson.sessionToken || "");
+            if (typeof srvJson.updatedAt === "string" && srvJson.updatedAt) {
+              lastServerUpdatedAtRef.current = srvJson.updatedAt;
+            }
             setSessionToken(tok);
             savePersistedParentSession(effectiveInstKey, tok, srvJson.data.student.id);
             if (srvJson.siblingSecurityMode) setSiblingSecurityMode(srvJson.siblingSecurityMode);
@@ -2694,7 +2789,10 @@ export default function ParentPortal({
         const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionToken }),
+          body: JSON.stringify({
+            sessionToken,
+            ...(lastServerUpdatedAtRef.current ? { lastKnownUpdatedAt: lastServerUpdatedAtRef.current } : {}),
+          }),
         });
         if (res.status === 401) {
           clearPersistedParentSession(effectiveInstKey);
@@ -2706,6 +2804,30 @@ export default function ParentPortal({
         }
         if (res.ok) {
           const json = await res.json();
+          if (typeof json.updatedAt === "string" && json.updatedAt) {
+            lastServerUpdatedAtRef.current = json.updatedAt;
+          }
+          if (json.success && json.notModified) {
+            if (typeof json.sessionToken === "string" && json.sessionToken) {
+              setSessionToken(json.sessionToken);
+              savePersistedParentSession(effectiveInstKey, json.sessionToken, activeChildId);
+            }
+            if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
+              const appliedSet = new Set<string>(json.appliedPatchIds);
+              let removedAny = false;
+              Object.keys(linkedChildren).forEach((cid) => {
+                readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
+                  if (ob.patchId && appliedSet.has(ob.patchId)) {
+                    removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
+                    removedAny = true;
+                  }
+                });
+              });
+              if (removedAny) setPendingOutboxNonce((n) => n + 1);
+            }
+            showToast("ഏറ്റവും പുതിയ വിവരങ്ങൾ ഇതിനകം ലഭ്യമാണ്!");
+            return;
+          }
           if (json.success && json.children && typeof json.children === "object") {
             if (typeof json.sessionToken === "string" && json.sessionToken) {
               setSessionToken(json.sessionToken);
@@ -2733,7 +2855,12 @@ export default function ParentPortal({
         }
       } else if (dataSourceMode === "firestore" && effectiveInstKey && activeChild) {
         const resolvedId = firestoreFallbackDocRef.current?.instId || effectiveInstKey;
-        const snap = await getDoc(doc(db, "portal_snapshots", resolvedId));
+        const snap = await withAsyncTimeout(
+          getDoc(doc(db, "portal_snapshots", resolvedId)),
+          10_000,
+          "Firestore read timed out",
+          "timeout"
+        );
         if (snap.exists()) {
           const snapData = snap.data() as any;
           firestoreFallbackDocRef.current = { instId: resolvedId, data: snapData };
@@ -3702,7 +3829,7 @@ export default function ParentPortal({
           </div>
         </div>
 
-        {activeChild && (
+        {activeChild ? (
           <div className="flex items-center gap-1.5 shrink-0">
 
             <button
@@ -3715,6 +3842,20 @@ export default function ParentPortal({
               <span className="hidden sm:inline">ലോഗ് ഔട്ട്</span>
             </button>
           </div>
+        ) : (
+          dataSourceMode !== "demo" &&
+          dataSourceMode !== "local" && (
+            <button
+              type="button"
+              onClick={() => setDirectoryRefreshNonce((n) => n + 1)}
+              disabled={loadingDirectory}
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
+              title="വിദ്യാർത്ഥികളുടെ ലിസ്റ്റ് പുതുക്കുക"
+              aria-label="വിദ്യാർത്ഥികളുടെ ലിസ്റ്റ് പുതുക്കുക"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingDirectory ? "animate-spin text-emerald-600" : ""}`} />
+            </button>
+          )
         )}
       </header>
 

@@ -397,6 +397,7 @@ import {
   getStoredDeviceSessionToken,
   clearStoredDeviceSessionCredentials,
   DEVICE_REVOKED_EVENT,
+  withAsyncTimeout,
 } from "./utils/adminAuthHeaders";
 import PortalLoadingSkeleton from "./components/PortalLoadingSkeleton";
 import { auth, db } from "./firebase";
@@ -1725,25 +1726,17 @@ export default function App() {
 
     void hydrateLinkedWorkspace();
 
-    const hbTimer = setInterval(async () => {
-      const hb = await checkDeviceSessionHeartbeat();
-      if (!hb.valid || cancelled) return;
-      if (!isSyncPendingRef.current) {
-        const res = await fetchSyncedWorkspaceSnapshot();
-        if (!cancelled && res.success && res.workspace) {
-          applyCloudWorkspacePayloadRef.current(res.workspace);
-        }
-      }
-    }, 35000);
-
+    let lastLinkedFocusCheckAt = Date.now();
     const onWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastLinkedFocusCheckAt < 120_000) return;
+      lastLinkedFocusCheckAt = now;
       void checkDeviceSessionHeartbeat();
     };
     window.addEventListener("focus", onWindowFocus);
 
     return () => {
       cancelled = true;
-      clearInterval(hbTimer);
       window.removeEventListener("focus", onWindowFocus);
     };
   }, [currentUser?.uid, currentUser?.authType]);
@@ -2219,7 +2212,12 @@ export default function App() {
             )
           );
         }
-        await Promise.all(writeOps);
+        await withAsyncTimeout(
+          Promise.all(writeOps),
+          15_000,
+          "Firestore cloud sync timed out",
+          "timeout"
+        );
         try { localStorage.setItem(instFpKey, instDigest); } catch (e) {}
         // Mirror to Workspace Sync Bridge so QR-linked devices stay live-synced
         void pushSyncedWorkspaceSnapshot(workspacePayload);
@@ -4300,6 +4298,8 @@ export default function App() {
     };
   }, []);
 
+  const showToastRef = useRef<(message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void>(() => {});
+
   // Two-Way Real-Time Bridge: Push Sadar Snapshot & Merge External Usthad / Parent Patches Automatically
   const pushSadarUsthadPortalSnapshot = useCallback(async (overrides?: {
     studentPinSource?: StudentPinSourceType;
@@ -4503,6 +4503,12 @@ export default function App() {
     );
     const ok = Boolean(snapRes?.success);
     setSadarPortalSyncPending(!ok);
+    if (!ok && snapRes?.firestoreError) {
+      showToastRef.current(snapRes.firestoreError, "error");
+      setTimeout(() => {
+        void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: true });
+      }, 4000);
+    }
     return ok;
   }, [
     currentUser?.uid,
@@ -4654,6 +4660,9 @@ export default function App() {
     pushSadarUsthadPortalSnapshotRef.current = pushSadarUsthadPortalSnapshot;
   }, [pushSadarUsthadPortalSnapshot]);
 
+  const syncRemotePatchesRef = useRef<((opts?: { manual?: boolean }) => Promise<void>) | null>(null);
+  const [isPullingRemotePatches, setIsPullingRemotePatches] = useState(false);
+
   useEffect(() => {
     if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
     if (
@@ -4665,12 +4674,25 @@ export default function App() {
     ) return;
 
     let isRunning = false;
-    const syncRemotePatches = async () => {
+    let lastPullAt = 0;
+    const syncRemotePatches = async (opts?: { manual?: boolean }) => {
       if (isRunning) return;
       isRunning = true;
+      if (opts?.manual) setIsPullingRemotePatches(true);
       try {
+        lastPullAt = Date.now();
         const patches = await pullSadarPendingPatches(currentUser.uid);
-        if (!patches || patches.length === 0) return;
+        if (!patches || patches.length === 0) {
+          if (opts?.manual) {
+            showToast(
+              lang === "ml"
+                ? "പുതിയ മാറ്റങ്ങളൊന്നുമില്ല — ക്ലൗഡ് ഡാറ്റ അപ്‌ഡേറ്റ് ആണ്!"
+                : "No new portal updates — everything is up to date!",
+              "info"
+            );
+          }
+          return;
+        }
 
         const appliedIds: string[] = [];
         let mergedStudentCount = 0;
@@ -5380,19 +5402,32 @@ export default function App() {
             "success",
             lang === "ml" ? "തത്സമയ ക്ലൗഡ് സിങ്ക്" : "Live Portal Sync"
           );
+        } else if (opts?.manual && totalChanges === 0 && lockedUsthadAlerts.length === 0) {
+          showToast(
+            lang === "ml"
+              ? "പുതിയ മാറ്റങ്ങളൊന്നുമില്ല — ക്ലൗഡ് ഡാറ്റ അപ്‌ഡേറ്റ് ആണ്!"
+              : "No new portal updates — everything is up to date!",
+            "info"
+          );
         }
       } catch {
       } finally {
         isRunning = false;
+        if (opts?.manual) setIsPullingRemotePatches(false);
       }
     };
 
-    syncRemotePatches();
-    const intervalId = setInterval(syncRemotePatches, 6000);
-    window.addEventListener("focus", syncRemotePatches);
+    syncRemotePatchesRef.current = syncRemotePatches;
+    void syncRemotePatches();
+    const onFocusSync = () => {
+      if (Date.now() - lastPullAt >= 60_000) {
+        void syncRemotePatches();
+      }
+    };
+    window.addEventListener("focus", onFocusSync);
     return () => {
-      clearInterval(intervalId);
-      window.removeEventListener("focus", syncRemotePatches);
+      syncRemotePatchesRef.current = null;
+      window.removeEventListener("focus", onFocusSync);
     };
   }, [currentUser?.uid, madrasaRegNo, madrasaName, academicYear, activeTimetableId, autoCalculateMeeladCategory, lang]);
 
@@ -5412,6 +5447,7 @@ export default function App() {
       setGlobalToast((curr) => (curr?.id === id ? null : curr));
     }, 4500);
   };
+  showToastRef.current = showToast;
 
   const handleResetSignatureDefaults = () => {
     const defaults = getDefaultSignatureLabels(madrasaName);
@@ -5982,10 +6018,18 @@ export default function App() {
     return () => window.removeEventListener("subjects-directory-updated", handleDirUpdate);
   }, []);
 
-  // Fetch official board timetables once on app mount via Zero-Cost Server API (no continuous Firestore onSnapshot listener!)
+  // Fetch official board timetables once on app mount via Zero-Cost Server API (skip on standalone portal views!)
   React.useEffect(() => {
+    if (
+      activeAppView === "parent_portal" ||
+      activeAppView === "usthad_portal" ||
+      activeAppView === "meelad_portal" ||
+      activeAppView === "result_portal"
+    ) {
+      return;
+    }
     fetchOfficialTimetables().catch(() => {});
-  }, [applyOfficialBoardsList]);
+  }, [applyOfficialBoardsList, activeAppView]);
 
   // Real-time sync: when Super Admin updates official timetables in same browser, immediately apply!
   React.useEffect(() => {
@@ -9809,12 +9853,27 @@ export default function App() {
 
           {/* Right Area: Clean Conditional Pending Save Only */}
           <div className="flex items-center gap-2 shrink-0">
+            {currentUser && !currentUser.uid.startsWith("demo_") && !currentUser.uid.startsWith("superadmin_") && (
+              <button
+                type="button"
+                onClick={() => {
+                  void syncRemotePatchesRef.current?.({ manual: true });
+                }}
+                disabled={isPullingRemotePatches}
+                className="min-h-[38px] min-w-[38px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-70"
+                title={lang === "ml" ? "ഉസ്താദ്/രക്ഷിതാവ് മാറ്റങ്ങൾ സിങ്ക് ചെയ്യുക" : "Refresh updates from Usthad & Parent portals"}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isPullingRemotePatches ? "animate-spin text-emerald-600" : ""}`} />
+                <span className="hidden lg:inline">{lang === "ml" ? "അപ്‌ഡേറ്റ്" : "Refresh"}</span>
+              </button>
+            )}
             {currentUser && (isSyncPending || offlineSyncQueued || sadarPortalSyncPending || isCloudSyncing) && (
               <button
                 type="button"
                 onClick={() => {
                   void syncToCloud(true);
                   void pushSadarUsthadPortalSnapshot();
+                  void syncRemotePatchesRef.current?.();
                 }}
                 disabled={isCloudSyncing}
                 className={`min-h-[38px] px-3.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-80 ${

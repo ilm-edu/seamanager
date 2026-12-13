@@ -44,7 +44,7 @@ import {
   Share2,
   Loader2,
 } from "lucide-react";
-import { doc, getDoc, onSnapshot } from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import {
   Student,
@@ -143,6 +143,7 @@ import { HifzSyllabusData } from "../types";
 import DateTimeDeadlineInput from "./DateTimeDeadlineInput";
 import LiveCountdownTimer from "./LiveCountdownTimer";
 import { SavingButtonContent } from "./SavingProgressLabel";
+import { fetchWithTimeout, withAsyncTimeout } from "../utils/adminAuthHeaders";
 import {
   isDeadlineExpired,
   formatDeadlineDisplayMl,
@@ -630,7 +631,7 @@ async function fetchWithWakeupRetry(
       if (attempt > 0 && onStatusChange) {
         onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
       }
-      const res = await fetch(url, options);
+      const res = await fetchWithTimeout(url, options || {}, 15_000);
       if (res.status === 502 || res.status === 503 || res.status === 504) {
         if (attempt < maxRetries) {
           if (onStatusChange) onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
@@ -648,7 +649,7 @@ async function fetchWithWakeupRetry(
       throw err;
     }
   }
-  return fetch(url, options);
+  return fetchWithTimeout(url, options || {}, 15_000);
 }
 
 export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLanding }: UsthadPortalProps) {
@@ -1136,11 +1137,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       // Fallback: Read public-readable institution doc / portal_snapshots from Firestore if server snapshot is cold
       try {
         if (db) {
-          let snap = await getDoc(doc(db, "institutions", instId, "data", "examMaster"));
+          let snap = await withAsyncTimeout(
+            getDoc(doc(db, "institutions", instId, "data", "examMaster")),
+            10_000,
+            "Firestore read timed out",
+            "timeout"
+          );
           let cloudData: any = snap.exists() ? snap.data() : null;
           let portalSnapData: any = null;
           try {
-            const pSnap = await getDoc(doc(db, "portal_snapshots", instId));
+            const pSnap = await withAsyncTimeout(
+              getDoc(doc(db, "portal_snapshots", instId)),
+              10_000,
+              "Firestore read timed out",
+              "timeout"
+            );
             if (pSnap.exists()) portalSnapData = pSnap.data();
           } catch {}
           if (!cloudData && portalSnapData) {
@@ -1229,6 +1240,9 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       setLoggedInUsthad(null);
       setActivePin("");
       setPortalState(null);
+      hasPortalStateRef.current = false;
+      etagByUsthadRef.current = {};
+      lastFreshFetchAtRef.current = 0;
       setPinInput("");
       try {
         localStorage.removeItem(`usthad_portal_auth_${instId}`);
@@ -1243,10 +1257,16 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   );
 
   const outboxReplayInFlightRef = useRef(false);
+  const etagByUsthadRef = useRef<Record<string, string>>({});
+  const lastFreshFetchAtRef = useRef<number>(0);
+  const hasPortalStateRef = useRef<boolean>(false);
+  useEffect(() => {
+    hasPortalStateRef.current = Boolean(portalState);
+  }, [portalState]);
 
   // --- AUTO-HYDRATE SAVED SESSION ON RELOAD ---
   const fetchFreshState = useCallback(
-    async (ust: CentralUsthad, pin: string, forceOverwrite = false) => {
+    async (ust: CentralUsthad, pin: string, forceOverwrite = false, manual = false) => {
       if (!instId || instId === "demo_madrasa" || isDemoMode || !pin) {
         if (isDemoMode || !instId || instId === "demo_madrasa") {
           const demoState = buildDemoUsthadPortalState(ust);
@@ -1256,12 +1276,35 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       }
       setIsSyncingState(true);
       try {
-        const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/state`, {
-          headers: {
-            "x-usthad-id": ust.id,
-            "x-usthad-pin": pin,
+        const etagKey = `${instId}:${ust.id}`;
+        const pendingPreCheck = loadPendingUsthadOutbox(instId, ust.id);
+        const headers: Record<string, string> = {
+          "x-usthad-id": ust.id,
+          "x-usthad-pin": pin,
+        };
+        if (
+          !forceOverwrite &&
+          hasPortalStateRef.current &&
+          pendingPreCheck.length === 0 &&
+          etagByUsthadRef.current[etagKey]
+        ) {
+          headers["If-None-Match"] = etagByUsthadRef.current[etagKey];
+        }
+        const res = await fetchWithTimeout(
+          `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
+          {
+            headers,
           },
-        });
+          15_000
+        );
+        if (res.status === 304) {
+          lastFreshFetchAtRef.current = Date.now();
+          setIsSyncingState(false);
+          if (manual) {
+            showToast("ഏറ്റവും പുതിയ ക്ലൗഡ് ഡാറ്റ ഇതിനകം ലഭ്യമാണ്!");
+          }
+          return;
+        }
         if (res.status === 401 || res.status === 423) {
           let errData: any = {};
           try {
@@ -1284,6 +1327,9 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           return;
         }
         if (res.ok) {
+          const respEtag = res.headers.get("etag");
+          if (respEtag) etagByUsthadRef.current[`${instId}:${ust.id}`] = respEtag;
+          lastFreshFetchAtRef.current = Date.now();
           const data = await res.json();
           if (data.success && data.state) {
             if (data.usthad) setLoggedInUsthad(data.usthad);
@@ -1408,17 +1454,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 let replayedCount = 0;
                 for (const ob of toReplay) {
                   try {
-                    const replayRes = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`, {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({
-                        usthadId: ust.id,
-                        pin,
-                        kind: ob.kind,
-                        classKey: ob.classKey,
-                        payload: ob.payload,
-                      }),
-                    });
+                    const replayRes = await fetchWithTimeout(
+                      `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          usthadId: ust.id,
+                          pin,
+                          kind: ob.kind,
+                          classKey: ob.classKey,
+                          payload: ob.payload,
+                        }),
+                      },
+                      15_000
+                    );
                     if (replayRes.ok) {
                       const rJson = await replayRes.json();
                       if (rJson.success) {
@@ -1439,9 +1489,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 setPendingOutboxItems(nextOutbox);
                 if (replayedCount > 0) {
                   try {
-                    const refreshRes = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/state`, {
-                      headers: { "x-usthad-id": ust.id, "x-usthad-pin": pin },
-                    });
+                    const refreshRes = await fetchWithTimeout(
+                      `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
+                      {
+                        headers: { "x-usthad-id": ust.id, "x-usthad-pin": pin },
+                      },
+                      15_000
+                    );
                     if (refreshRes.ok) {
                       const rData = await refreshRes.json();
                       if (rData.success && rData.state) {
@@ -1468,6 +1522,10 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             }
 
             applyScopedStateToDrafts(effectiveState, data.usthad || ust, forceOverwrite);
+            hasPortalStateRef.current = true;
+            if (manual) {
+              showToast("ക്ലൗഡ് ഡാറ്റ പുതുക്കി!");
+            }
           }
         }
       } catch {}
@@ -1512,7 +1570,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     }
   }, [loggedInUsthad, activePin, portalState, fetchFreshState]);
 
-  // --- REAL-TIME 6s SYNC POLLING + FIRESTORE LIVE SNAPSHOT LISTENER ---
+  // --- COST-OPTIMIZED SYNC: ON-LOAD, ONLINE RECONNECT, 5-MIN THROTTLED RESUME & MANUAL REFRESH ---
   useEffect(() => {
     if (!loggedInUsthad || !activePin || !instId || isDemoMode || instId === "demo_madrasa") return;
 
@@ -1520,87 +1578,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       fetchFreshState(loggedInUsthad, activePin, false);
     };
     const handleVisibilityResume = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState !== "visible") return;
+      const elapsed = Date.now() - lastFreshFetchAtRef.current;
+      const hasPending = loadPendingUsthadOutbox(instId, loggedInUsthad.id).length > 0;
+      if (hasPending || elapsed >= 5 * 60 * 1000) {
         fetchFreshState(loggedInUsthad, activePin, false);
       }
     };
     window.addEventListener("online", handleOnlineReconnect);
     document.addEventListener("visibilitychange", handleVisibilityResume);
 
-    const timer = setInterval(() => {
-      fetchFreshState(loggedInUsthad, activePin, false);
-    }, 6000);
-
-    // Also subscribe to Firestore examMaster so Sadar's student/profile/PIN changes appear instantaneously
-    let unsubFs: (() => void) | undefined;
-    try {
-      if (db && !instId.startsWith("demo_")) {
-        unsubFs = onSnapshot(doc(db, "institutions", instId, "data", "examMaster"), (snap) => {
-          if (!snap.exists()) return;
-          const cloud = snap.data();
-
-          // Check immediate PIN change / lock / deactivation from Sadar Hub
-          if (Array.isArray(cloud.usthads)) {
-            const liveMe = cloud.usthads.find((u: any) => u?.id === loggedInUsthad.id);
-            if (
-              !liveMe ||
-              liveMe.isActive === false ||
-              liveMe.isPinLocked === true ||
-              String(liveMe.pin || "").trim() !== String(activePin).trim()
-            ) {
-              if (liveMe?.isPinLocked) {
-                setLockedUsthadInfo({
-                  usthadId: liveMe.id,
-                  usthadName: liveMe.name || loggedInUsthad.name,
-                  classLevel: normalizeHubClass(liveMe.classLevel || loggedInUsthad.classLevel),
-                  division: liveMe.division || loggedInUsthad.division || "All",
-                  lockedAt: liveMe.pinLockedAt || null,
-                  sadarWhatsapp: cloud.madrasaPhone || publicMeta?.sadarWhatsapp || "",
-                });
-              }
-              clearStickySession(
-                liveMe?.isPinLocked
-                  ? "ഈ ഉസ്താദ് അക്കൗണ്ട് ലോക്ക് ചെയ്തിരിക്കുന്നു."
-                  : "സദർ ഉസ്താദ് PIN മാറ്റിയതിനാൽ വീണ്ടും പുതിയ PIN നൽകി ലോഗിൻ ചെയ്യുക."
-              );
-              return;
-            }
-          }
-
-          if (Array.isArray(cloud.students)) {
-            const scoped = cloud.students.filter((s: Student) =>
-              doesStudentBelongToUsthad(s, loggedInUsthad)
-            );
-            setPortalState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    students: mergeMasterStudents(prev.students || [], scoped, []),
-                    madrasaProfile: {
-                      madrasaName: cloud.madrasaName || prev.madrasaProfile?.madrasaName,
-                      madrasaRegNo: cloud.madrasaRegNo || prev.madrasaProfile?.madrasaRegNo,
-                      madrasaPlace: cloud.madrasaPlace || prev.madrasaProfile?.madrasaPlace,
-                      academicYear: cloud.academicYear || prev.madrasaProfile?.academicYear,
-                    },
-                    classDivisionsMap: cloud.classDivisionsMap || prev.classDivisionsMap,
-                    classTimetables: cloud.examTimetable || prev.classTimetables,
-                  }
-                : prev
-            );
-          }
-        }, (error) => {
-          console.warn("UsthadPortal Firestore sync operating in offline/cached mode:", error.message);
-        });
-      }
-    } catch {}
-
     return () => {
       window.removeEventListener("online", handleOnlineReconnect);
       document.removeEventListener("visibilitychange", handleVisibilityResume);
-      clearInterval(timer);
-      if (unsubFs) unsubFs();
     };
-  }, [loggedInUsthad, activePin, instId, isDemoMode, fetchFreshState, clearStickySession, publicMeta?.sadarWhatsapp]);
+  }, [loggedInUsthad, activePin, instId, isDemoMode, fetchFreshState]);
 
   // --- LIVE DEMO HUB/STORAGE SYNC (SADAR <-> USTHAD <-> PARENT IN DEMO MODE) ---
   useEffect(() => {
@@ -1875,23 +1867,27 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           };
           // Warm the server store so subsequent sync-patch and parent-portal directory calls succeed cleanly
           try {
-            await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                usthadAuth: { usthadId: matched.id, pin: cleanPin },
-                madrasaProfile: coldState.madrasaProfile,
-                usthads: fallbackUsthads,
-                students: allStudents,
-                deletedStudentIds: fallbackCloudData.deletedStudentIds || [],
-                classDivisionsMap: coldState.classDivisionsMap,
-                classTimetables: coldState.classTimetables,
-                resultsClasses: coldState.resultsClasses,
-                resultsByTerm: coldState.resultsByTerm,
-                tarbiyahCycle: coldState.tarbiyahCycle,
-                tarbiyahCyclesList: coldState.tarbiyahCyclesList,
-              }),
-            });
+            await fetchWithTimeout(
+              `/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  usthadAuth: { usthadId: matched.id, pin: cleanPin },
+                  madrasaProfile: coldState.madrasaProfile,
+                  usthads: fallbackUsthads,
+                  students: allStudents,
+                  deletedStudentIds: fallbackCloudData.deletedStudentIds || [],
+                  classDivisionsMap: coldState.classDivisionsMap,
+                  classTimetables: coldState.classTimetables,
+                  resultsClasses: coldState.resultsClasses,
+                  resultsByTerm: coldState.resultsByTerm,
+                  tarbiyahCycle: coldState.tarbiyahCycle,
+                  tarbiyahCyclesList: coldState.tarbiyahCyclesList,
+                }),
+              },
+              15_000
+            );
           } catch {}
 
           setLoggedInUsthad(matched);
@@ -1963,15 +1959,19 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     });
 
     try {
-      const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/approve-pin-reset`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-usthad-id": loggedInUsthad.id,
-          "x-usthad-pin": activePin,
+      const res = await fetchWithTimeout(
+        `/api/usthad-portal/${encodeURIComponent(instId)}/approve-pin-reset`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-usthad-id": loggedInUsthad.id,
+            "x-usthad-pin": activePin,
+          },
+          body: JSON.stringify({ studentId, approve }),
         },
-        body: JSON.stringify({ studentId, approve }),
-      });
+        15_000
+      );
       const data = await res.json();
       if (res.ok && data.success) {
         showToast(approve ? `✅ പാരന്റ് PIN (${newPin || "പുതിയ PIN"}) അംഗീകരിച്ചു.` : "അഭ്യർത്ഥന നിരസിച്ചു.");
@@ -2690,17 +2690,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       syncOutboxState(loggedInUsthad.id);
     }
     try {
-      const res = await fetch(`/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          usthadId: loggedInUsthad.id,
-          pin: activePin,
-          kind,
-          classKey,
-          payload,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            usthadId: loggedInUsthad.id,
+            pin: activePin,
+            kind,
+            classKey,
+            payload,
+          }),
+        },
+        15_000
+      );
       let data: any = {};
       try {
         data = await res.json();
@@ -4307,7 +4311,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           {(!isDemoMode || !isExplicitDemoUrl) && (
             <button
               type="button"
-              onClick={() => fetchFreshState(loggedInUsthad, activePin, false)}
+              onClick={() => fetchFreshState(loggedInUsthad, activePin, false, true)}
               disabled={isSyncingState}
               className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
               title="ക്ലൗഡ് ഡാറ്റ പുതുക്കുക"

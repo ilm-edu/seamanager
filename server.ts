@@ -3,6 +3,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import zlib from "zlib";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 
@@ -12,6 +13,45 @@ const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 app.use(express.json({ limit: "10mb" }));
+
+// Lightweight Gzip compression for /api/* JSON payloads (> 1 KiB) — cuts Malayalam UTF-8 payload size by ~75%
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/")) {
+    next();
+    return;
+  }
+  const acceptEnc = String(req.headers["accept-encoding"] || "");
+  if (!/\bgzip\b/i.test(acceptEnc)) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    if (res.headersSent) return origJson(body);
+    try {
+      const jsonStr = JSON.stringify(body);
+      const rawBuf = Buffer.from(jsonStr, "utf8");
+      if (rawBuf.byteLength < 1024) {
+        return origJson(body);
+      }
+      zlib.gzip(rawBuf, { level: 6 }, (err, gzBuf) => {
+        if (err || res.headersSent) {
+          if (!res.headersSent) origJson(body);
+          return;
+        }
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Length", String(gzBuf.byteLength));
+        res.end(gzBuf);
+      });
+      return res;
+    } catch {
+      return origJson(body);
+    }
+  }) as any;
+  next();
+});
 
 // Submissions Database
 const SUBMISSIONS_FILE = path.join(process.cwd(), "submissions.json");
@@ -112,18 +152,28 @@ function fromFirestoreRestFields(fields: Record<string, any> | undefined): Recor
 async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
   if (!docId || docId.length > 200 || docId.includes("/") || docId.includes("\\")) return null;
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseAppletConfig();
-  if (!projectId || !apiKey) return null;
+  if (!projectId || !apiKey) {
+    console.warn(`[Firestore Cold Recovery] Missing projectId or apiKey in firebase-applet-config.json`);
+    return null;
+  }
   const dbId = firestoreDatabaseId || "(default)";
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/portal_snapshots/${encodeURIComponent(docId)}?key=${encodeURIComponent(apiKey)}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const resp = await fetch(url, { signal: controller.signal });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      console.warn(`[Firestore Cold Recovery] Failed to fetch portal snapshot for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      return null;
+    }
     const json: any = await resp.json();
-    if (!json || !json.fields) return null;
+    if (!json || !json.fields) {
+      console.warn(`[Firestore Cold Recovery] Portal snapshot for "${docId}" has no fields`);
+      return null;
+    }
     return fromFirestoreRestFields(json.fields);
-  } catch {
+  } catch (err: any) {
+    console.warn(`[Firestore Cold Recovery] Error fetching portal snapshot for "${docId}":`, err?.message || err);
     return null;
   } finally {
     clearTimeout(timeout);
@@ -133,18 +183,28 @@ async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Recor
 async function fetchExamMasterDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
   if (!docId || docId.length > 200 || docId.includes("/") || docId.includes("\\")) return null;
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseAppletConfig();
-  if (!projectId || !apiKey) return null;
+  if (!projectId || !apiKey) {
+    console.warn(`[Firestore Cold Recovery] Missing projectId or apiKey in firebase-applet-config.json`);
+    return null;
+  }
   const dbId = firestoreDatabaseId || "(default)";
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/institutions/${encodeURIComponent(docId)}/data/examMaster?key=${encodeURIComponent(apiKey)}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const resp = await fetch(url, { signal: controller.signal });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      console.warn(`[Firestore Cold Recovery] Failed to fetch examMaster for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      return null;
+    }
     const json: any = await resp.json();
-    if (!json || !json.fields) return null;
+    if (!json || !json.fields) {
+      console.warn(`[Firestore Cold Recovery] examMaster for "${docId}" has no fields`);
+      return null;
+    }
     return fromFirestoreRestFields(json.fields);
-  } catch {
+  } catch (err: any) {
+    console.warn(`[Firestore Cold Recovery] Error fetching examMaster for "${docId}":`, err?.message || err);
     return null;
   } finally {
     clearTimeout(timeout);
@@ -154,7 +214,7 @@ async function fetchExamMasterDocFromFirestore(docId: string): Promise<Record<st
 const coldRecoveryInflight = new Map<string, Promise<{ storeKey: string | null; rec: any | null }>>();
 const coldRecoveryMissUntil = new Map<string, number>();
 const lastFirestoreFreshnessCheckAt = new Map<string, number>();
-const FIRESTORE_FRESHNESS_TTL_MS = 15_000;
+const FIRESTORE_FRESHNESS_TTL_MS = 15 * 60 * 1000; // 15 minutes cache TTL (invalidated immediately when Sadar publishes)
 
 async function hydrateUsthadStoreFromFirestoreSnapshot(
   instKey: string,
@@ -376,7 +436,7 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
         tarbiyahCycle: mergedTarbiyahCycle,
         tarbiyahCyclesList: mergedCyclesMap.size > 0
           ? Array.from(mergedCyclesMap.values())
-          : (existing.tarbiyahCyclesList || []),
+          : (mergedTarbiyahCycle ? [mergedTarbiyahCycle] : (existing.tarbiyahCyclesList || [])),
         seatingSummary: mergedSource.seatingSummary || existing.seatingSummary || {},
         dailySeatingSummary: mergedSource.dailySeatingSummary || existing.dailySeatingSummary || {},
         meeladData: mergedSource.meeladData || existing.meeladData || null,
@@ -3222,13 +3282,47 @@ function loadUsthadPortalStore(): Record<string, any> {
   return usthadPortalCache;
 }
 
+let usthadPortalFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let usthadPortalWriteInflight = false;
+let usthadPortalDirty = false;
+
+function flushUsthadPortalStoreSync() {
+  if (usthadPortalFlushTimer) {
+    clearTimeout(usthadPortalFlushTimer);
+    usthadPortalFlushTimer = null;
+  }
+  if (!usthadPortalCache) return;
+  try {
+    fs.writeFileSync(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(usthadPortalCache), "utf-8");
+    usthadPortalDirty = false;
+  } catch (e) {
+    console.error("Failed to flush usthad_portal_sync.json:", e);
+  }
+}
+
+process.once("SIGINT", flushUsthadPortalStoreSync);
+process.once("SIGTERM", flushUsthadPortalStoreSync);
+
 function saveUsthadPortalStore(store: Record<string, any>) {
   usthadPortalCache = store;
-  try {
-    fs.writeFileSync(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(store, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Failed to write usthad_portal_sync.json:", e);
-  }
+  usthadPortalDirty = true;
+  if (usthadPortalFlushTimer) return;
+  usthadPortalFlushTimer = setTimeout(async () => {
+    usthadPortalFlushTimer = null;
+    if (!usthadPortalDirty || usthadPortalWriteInflight || !usthadPortalCache) return;
+    usthadPortalWriteInflight = true;
+    usthadPortalDirty = false;
+    try {
+      await fs.promises.writeFile(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(usthadPortalCache), "utf-8");
+    } catch (e) {
+      console.error("Failed to write usthad_portal_sync.json:", e);
+    } finally {
+      usthadPortalWriteInflight = false;
+      if (usthadPortalDirty) {
+        saveUsthadPortalStore(usthadPortalCache!);
+      }
+    }
+  }, 600);
 }
 
 function normalizeServerClass(raw?: string | number | null): string {
@@ -3339,13 +3433,18 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
     if (!tSnap || typeof tSnap !== "object") return;
     const termClasses: Record<string, any> = {};
     const termSubmissions: Record<string, any> = {};
+    let hasTermData = false;
     assignedList.forEach((cKey) => {
       const tClsArr = Array.isArray(tSnap.classes?.[cKey]) ? tSnap.classes[cKey] : [];
-      termClasses[cKey] = scopeEntriesForClass(cKey, tClsArr);
+      const scopedArr = scopeEntriesForClass(cKey, tClsArr);
+      termClasses[cKey] = scopedArr;
+      if (scopedArr.length > 0) hasTermData = true;
       if (tSnap.classSubmissions?.[cKey]) {
         termSubmissions[cKey] = tSnap.classSubmissions[cKey];
+        hasTermData = true;
       }
     });
+    if (tKey !== activeTerm && !hasTermData) return;
     scopedResultsByTerm[tKey] = {
       examTitle: tSnap.examTitle,
       classes: termClasses,
@@ -3393,6 +3492,11 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
       scopedClsRecs[cKey] = scopedSub;
     });
     clone.records = scopedClsRecs;
+    if (Array.isArray(clone.publishHistory)) {
+      clone.publishHistory = clone.publishHistory.filter((h: any) =>
+        !h?.classLevel || assignedList.includes(normalizeServerClass(h.classLevel))
+      );
+    }
     return clone;
   };
 
@@ -3437,6 +3541,14 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
     if (instRecord.dailySeatingSummary?.[sid]) scopedDailySeatingSummary[sid] = instRecord.dailySeatingSummary[sid];
   });
 
+  const rawTimetables = instRecord.classTimetables && typeof instRecord.classTimetables === "object" ? instRecord.classTimetables : {};
+  const scopedTimetables: Record<string, any> = {};
+  assignedList.forEach((cKey) => {
+    if (rawTimetables[cKey] !== undefined) scopedTimetables[cKey] = rawTimetables[cKey];
+    const num = cKey.replace(/\D/g, "");
+    if (num && rawTimetables[num] !== undefined) scopedTimetables[num] = rawTimetables[num];
+  });
+
   return {
     updatedAt: instRecord.updatedAt || new Date().toISOString(),
     madrasaProfile: {
@@ -3444,7 +3556,7 @@ function buildScopedStateForUsthad(instRecord: any, usthad: any) {
       activeExamTerm: activeTerm,
     },
     classDivisionsMap: instRecord.classDivisionsMap || {},
-    classTimetables: instRecord.classTimetables || {},
+    classTimetables: scopedTimetables,
     examTitle: scopedResultsByTerm[activeTerm]?.examTitle || instRecord.examTitle || "പാദവാർഷിക പരീക്ഷാ ഫലം 2026",
     examTerm: activeTerm,
     examSettings: instRecord.examSettings || null,
@@ -3766,6 +3878,8 @@ app.post("/api/usthad-portal/:instId/publish-snapshot", async (req, res) => {
 
     store[instId] = nextRecord;
     saveUsthadPortalStore(store);
+    lastFirestoreFreshnessCheckAt.set(instId, Date.now());
+    coldRecoveryMissUntil.delete(instId);
 
     const unapplied = isAuthorizedSadarOrSuper
       ? nextRecord.pendingPatches.filter((p: any) => !p.appliedBySadar)
@@ -3792,7 +3906,15 @@ app.get("/api/usthad-portal/:instId/public-meta", async (req, res) => {
       res.json({ success: true, exists: false, usthadList: [] });
       return;
     }
-    const usthadList = (Array.isArray(rec.usthads) ? rec.usthads : [])
+    const rawUsthads = Array.isArray(rec.usthads) ? rec.usthads : [];
+    const etag = `W/"meta-${rec.updatedAt || "0"}-${rawUsthads.length}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+    const usthadList = rawUsthads
       .filter((u: any) => u?.isActive !== false)
       .map((u: any) => {
         const cohorts = getServerUsthadCohorts(u);
@@ -4028,6 +4150,13 @@ app.get("/api/usthad-portal/:instId/state", async (req, res) => {
     const matched = verifyUsthadCredentials(rec, usthadId, pin);
     if (!matched) {
       res.status(401).json({ success: false, error: "Invalid or expired Usthad session" });
+      return;
+    }
+    const etag = `W/"ust-${rec.updatedAt || "0"}-${matched.id}-${matched.updatedAt || ""}-${Array.isArray(rec.pendingPatches) ? rec.pendingPatches.length : 0}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
       return;
     }
     res.json({
@@ -6478,6 +6607,7 @@ function buildScopedStudentPayload(rec: any, student: any) {
         cadenceSchedules: tc.cadenceSchedules,
         resultPublishConfig: tc.resultPublishConfig,
         allowParentEditBeforeDeadline: Boolean(tc.allowParentEditBeforeDeadline),
+        showPointsInParentPortal: Boolean(tc.showPointsInParentPortal),
         allowUsthadParentUnlock: Boolean(tc.allowUsthadParentUnlock),
         isParentWindowOpen: visEval.status === "visible" && !lockEval.isLocked,
         isTeacherWindowOpen: tc.isTeacherWindowOpen !== false,
@@ -6492,7 +6622,12 @@ function buildScopedStudentPayload(rec: any, student: any) {
         rawParentDeadline: tc.parentDeadline,
         parentLockReason: lockEval.lockReason,
         parentUnlockSource: lockEval.unlockSource,
-        questions: visEval.status === "upcoming" ? [] : cycleQs,
+        questions:
+          visEval.status === "upcoming"
+            ? []
+            : isPublished && resEval.showTeacherMarks && resEval.showQuestionBreakdown
+            ? cycleQs
+            : parentCycleQs,
         record: safeTarRec,
       };
     })
@@ -6668,6 +6803,13 @@ app.get("/api/parent-portal/:instKey/directory", async (req, res) => {
     }
 
     const pinSource = resolveServerEffectivePinSource(rec);
+    const dirEtag = `W/"dir-${rec.updatedAt || "0"}-${Array.isArray(rec.students) ? rec.students.length : 0}-${pinSource}"`;
+    res.setHeader("ETag", dirEtag);
+    res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+    if (req.headers["if-none-match"] === dirEtag) {
+      res.status(304).end();
+      return;
+    }
     const siblingSecurityMode =
       rec.madrasaProfile?.siblingSecurityMode ||
       rec.examSettings?.siblingSecurityMode ||
@@ -6850,6 +6992,7 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
         phone: u.phone || u.whatsapp || "",
       })) : [],
       data: buildScopedStudentPayload(rec, student),
+      updatedAt: rec.updatedAt,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -6860,7 +7003,7 @@ app.post("/api/parent-portal/:instKey/login", async (req, res) => {
 app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
   try {
     const { instKey } = req.params;
-    const { sessionToken } = req.body || {};
+    const { sessionToken, lastKnownUpdatedAt } = req.body || {};
     const sess = verifyParentSessionToken(sessionToken, instKey);
     if (!sess) {
       res.status(401).json({ success: false, error: "സെഷൻ കാലാവധി കഴിഞ്ഞു. വീണ്ടും ലോഗിൻ ചെയ്യുക." });
@@ -6870,6 +7013,18 @@ app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
     const { rec } = await resolveParentInstRecordAsync(instKey);
     if (!rec) {
       res.status(404).json({ success: false, error: "ഈ മദ്റസയുടെ വിവരങ്ങൾ ക്ലൗഡിൽ ലഭ്യമല്ല." });
+      return;
+    }
+
+    const renewedToken = createParentSessionToken(instKey, sess.verifiedStudentIds);
+    if (lastKnownUpdatedAt && rec.updatedAt && lastKnownUpdatedAt === rec.updatedAt) {
+      res.json({
+        success: true,
+        notModified: true,
+        sessionToken: renewedToken,
+        appliedPatchIds: Array.isArray(rec.appliedClientPatchIds) ? rec.appliedClientPatchIds.slice(-150) : [],
+        updatedAt: rec.updatedAt,
+      });
       return;
     }
 
@@ -6885,7 +7040,6 @@ app.post("/api/parent-portal/:instKey/refresh", async (req, res) => {
       rec.madrasaProfile?.siblingSecurityMode ||
       rec.examSettings?.siblingSecurityMode ||
       "strict_family_phone";
-    const renewedToken = createParentSessionToken(instKey, sess.verifiedStudentIds);
 
     res.json({
       success: true,
