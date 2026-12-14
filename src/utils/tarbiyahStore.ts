@@ -584,6 +584,8 @@ function sanitizeTarbiyahCycleForPortal(cycle: any): any {
     isPublishedBySadar: cycle.isPublishedBySadar,
     isArchived: Boolean(cycle.isArchived),
     allowParentEditBeforeDeadline: Boolean(cycle.allowParentEditBeforeDeadline),
+    allowBackdatedEntries: cycle.allowBackdatedEntries !== false,
+    showPointsInParentPortal: Boolean(cycle.showPointsInParentPortal),
     portalVisibility: cycle.portalVisibility,
     cadenceSchedules: cycle.cadenceSchedules,
     resultPublishConfig: cycle.resultPublishConfig,

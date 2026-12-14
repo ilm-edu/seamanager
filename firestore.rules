@@ -72,7 +72,7 @@ service cloud.firestore {
           'teacherStartDate', 'parentStartDate',
           'teacherDeadline', 'parentDeadline', 'isParentWindowOpen',
           'isTeacherWindowOpen', 'isPublishedBySadar', 'isArchived',
-          'allowParentEditBeforeDeadline', 'portalVisibility', 'cadenceSchedules',
+          'allowParentEditBeforeDeadline', 'allowBackdatedEntries', 'showPointsInParentPortal', 'portalVisibility', 'cadenceSchedules',
           'resultPublishConfig', 'publishHistory', 'applicableClasses', 'dailyTimeWindow',
           'allowUsthadParentUnlock', 'classParentOverrides',
           'unlockedParentStudentIds', 'includeExamMarksInBestStudent', 'teamSpiritEnabled',
@@ -102,6 +102,8 @@ service cloud.firestore {
         && (!('isPublishedBySadar' in data) || data.isPublishedBySadar is bool)
         && (!('isArchived' in data) || data.isArchived is bool)
         && (!('allowParentEditBeforeDeadline' in data) || data.allowParentEditBeforeDeadline is bool)
+        && (!('allowBackdatedEntries' in data) || data.allowBackdatedEntries is bool)
+        && (!('showPointsInParentPortal' in data) || data.showPointsInParentPortal is bool)
         && (!('portalVisibility' in data) || data.portalVisibility is map)
         && (!('cadenceSchedules' in data) || data.cadenceSchedules is map)
         && (!('resultPublishConfig' in data) || data.resultPublishConfig is map)

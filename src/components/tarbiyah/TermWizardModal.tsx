@@ -137,6 +137,7 @@ interface BuilderDraftPayload {
   resultScheduledAt: string;
   allowParentEditBeforeDeadline?: boolean;
   allowUsthadParentUnlock?: boolean;
+  allowBackdatedEntries?: boolean;
   showPointsInParentPortal?: boolean;
   updatedAt: string;
 }
@@ -453,6 +454,11 @@ export default function TermWizardModal({
   const [allowUsthadParentUnlock, setAllowUsthadParentUnlock] = useState<boolean>(
     Boolean(seedSource?.allowUsthadParentUnlock ?? initialDraft?.allowUsthadParentUnlock ?? false)
   );
+  const [allowBackdatedEntries, setAllowBackdatedEntries] = useState<boolean>(
+    seedSource?.allowBackdatedEntries !== undefined
+      ? seedSource.allowBackdatedEntries !== false
+      : initialDraft?.allowBackdatedEntries ?? true
+  );
   const [showPointsInParentPortal, setShowPointsInParentPortal] = useState<boolean>(
     Boolean(seedSource?.showPointsInParentPortal ?? initialDraft?.showPointsInParentPortal ?? false)
   );
@@ -733,6 +739,7 @@ export default function TermWizardModal({
       resultScheduledAt,
       allowParentEditBeforeDeadline,
       allowUsthadParentUnlock,
+      allowBackdatedEntries,
       updatedAt: new Date().toISOString(),
     };
     try {
@@ -774,6 +781,7 @@ export default function TermWizardModal({
     resultScheduledAt,
     allowParentEditBeforeDeadline,
     allowUsthadParentUnlock,
+    allowBackdatedEntries,
   ]);
 
   if (!isOpen) return null;
@@ -1271,6 +1279,7 @@ export default function TermWizardModal({
 
     created.allowParentEditBeforeDeadline = Boolean(allowParentEditBeforeDeadline);
     created.allowUsthadParentUnlock = Boolean(allowUsthadParentUnlock);
+    created.allowBackdatedEntries = allowBackdatedEntries !== false;
     created.showPointsInParentPortal = Boolean(showPointsInParentPortal);
 
     created.questions = cloneTarbiyahQuestions(finalQuestions);
@@ -3074,6 +3083,20 @@ export default function TermWizardModal({
                         <span>ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ ക്ലാസ് ഉസ്താദിന് അനുമതി നൽകുക</span>
                         <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                           സദർ ഇത് ഓൺ ചെയ്താൽ മാത്രമേ ക്ലാസ് ഉസ്താദുമാർക്ക് ലോക്കായ രക്ഷിതാക്കളെ അൺലോക്ക് ചെയ്യാൻ സാധിക്കൂ.
+                        </span>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowBackdatedEntries}
+                        onChange={(e) => setAllowBackdatedEntries(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <div>
+                        <span>പഴയ തീയതികളിലും എൻട്രി അനുവദിക്കുക (Backdated Entry)</span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          ഡിഫോൾട്ട് 'ഓൺ' ആണ്. സദർ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്യാത്ത പഴയ തീയതികളിൽ രക്ഷിതാക്കൾക്കും ഉസ്താദുമാർക്കും എൻട്രി നടത്താം.
                         </span>
                       </div>
                     </label>

@@ -170,6 +170,8 @@ import {
   partitionQuestionsByPendingPriority,
   evaluateSideActivePeriodCompletion,
   buildPeriodHistoryTimeline,
+  isTarbiyahPeriodPublishLocked,
+  isTarbiyahPeriodBackdatedEditable,
   PartitionedQuestionItem,
 } from "../utils/tarbiyahCadence";
 import {
@@ -182,7 +184,8 @@ type UsthadPortalTab = "home" | "students" | "marks" | "tarbiyah" | "fees" | "ki
 function extractTeacherDraftForCycle(
   clsTarbiyah: Record<string, any> | undefined,
   cycleQuestions: TarbiyahQuestion[] | undefined,
-  cycleObj?: Partial<TarbiyahCycle>
+  cycleObj?: Partial<TarbiyahCycle>,
+  nowMs: number = Date.now()
 ): {
   scores: Record<string, Record<string, number>>;
   bonus: Record<string, Record<string, boolean>>;
@@ -200,7 +203,7 @@ function extractTeacherDraftForCycle(
       activeTeacherQs.forEach((q) => {
         const bucket = getQuestionCadenceBucket(q);
         if (isPeriodicBucket(bucket)) {
-          const pk = resolveActivePeriodKeyForQuestion(cycleObj, q, "teacher");
+          const pk = resolveActivePeriodKeyForQuestion(cycleObj, q, "teacher", nowMs);
           const pEntry = rec?.periodLogs?.teacher?.[pk]?.[q.id];
           if (pEntry) {
             if (typeof pEntry.score === "number") sMap[q.id] = pEntry.score;
@@ -426,6 +429,57 @@ function overlayPendingUsthadOutboxOnState(
         tarbiyahCycle: state.tarbiyahCycle ? mergeCycle(state.tarbiyahCycle) : state.tarbiyahCycle,
         tarbiyahCyclesList: Array.isArray(state.tarbiyahCyclesList)
           ? state.tarbiyahCyclesList.map(mergeCycle)
+          : state.tarbiyahCyclesList,
+      };
+    } else if (ob.kind === "parent_window_override" && ob.payload) {
+      const targetCycleId = ob.payload?.cycleId || state.tarbiyahCycle?.id;
+      const isRevoke = ob.payload.action === "revoke" || ob.payload.isOpen === false;
+      const targetStuIds: string[] = Array.isArray(ob.payload.studentIds)
+        ? Array.from(new Set(ob.payload.studentIds.map((x: any) => String(x)).filter(Boolean)))
+        : ob.payload.studentId
+        ? [String(ob.payload.studentId)]
+        : [];
+      const applyOv = (c: any) => {
+        if (!c || (targetCycleId && c.id !== targetCycleId)) return c;
+        if (
+          (ob.payload.scope === "student" || ob.payload.scope === "students") &&
+          targetStuIds.length > 0
+        ) {
+          const nextStu = { ...(c.unlockedParentStudentIds || {}) };
+          targetStuIds.forEach((sid) => {
+            if (isRevoke) {
+              delete nextStu[sid];
+            } else {
+              nextStu[sid] = {
+                unlockedAt: ob.createdAt,
+                unlockedUntil: ob.payload.extendedUntil || undefined,
+                unlockedById: ob.payload.unlockedById,
+                unlockedByName: ob.payload.unlockedByName,
+                targetPeriodKey: ob.payload.targetPeriodKey || undefined,
+              };
+            }
+          });
+          return { ...c, unlockedParentStudentIds: nextStu };
+        }
+        const nextCls = { ...(c.classParentOverrides || {}) };
+        if (isRevoke) {
+          delete nextCls[clsKey];
+        } else {
+          nextCls[clsKey] = {
+            isOpen: true,
+            extendedUntil: ob.payload.extendedUntil || undefined,
+            unlockedAt: ob.createdAt,
+            unlockedByName: ob.payload.unlockedByName,
+            ...(ob.payload.targetPeriodKey ? { targetPeriodKey: ob.payload.targetPeriodKey } : {}),
+          };
+        }
+        return { ...c, classParentOverrides: nextCls };
+      };
+      state = {
+        ...state,
+        tarbiyahCycle: state.tarbiyahCycle ? applyOv(state.tarbiyahCycle) : state.tarbiyahCycle,
+        tarbiyahCyclesList: Array.isArray(state.tarbiyahCyclesList)
+          ? state.tarbiyahCyclesList.map(applyOv)
           : state.tarbiyahCyclesList,
       };
     } else if (ob.kind === "result_class_save" && Array.isArray(ob.payload?.entries)) {
@@ -910,6 +964,10 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   const [tarbiyahSubTab, setTarbiyahSubTab] = useState<"entry" | "pending_reminders" | "rank_print">("entry");
   const [tarbiyahEntryFilter, setTarbiyahEntryFilter] = useState<"all" | "pending_usthad">("all");
   const [tarbiyahPendingFilter, setTarbiyahPendingFilter] = useState<"parent_pending" | "usthad_pending" | "completed">("parent_pending");
+  const [selectedTarbiyahDateYmd, setSelectedTarbiyahDateYmd] = useState<string>(() =>
+    getLocalPeriodKey("daily", getIstWallDate())
+  );
+  const [selectedUnlockStudentIds, setSelectedUnlockStudentIds] = useState<string[]>([]);
 
   // Syllabus, Working Days, Submit & Lock, Parent Unlock, Timetable & Seating Modal States
   const [showSyllabusBreakdown, setShowSyllabusBreakdown] = useState<boolean>(false);
@@ -917,9 +975,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   const [isSubmitLockModalOpen, setIsSubmitLockModalOpen] = useState<boolean>(false);
   const [submitLockNote, setSubmitLockNote] = useState<string>("");
   const [isUnlockParentClassModalOpen, setIsUnlockParentClassModalOpen] = useState<boolean>(false);
+  const [classUnlockDayChoice, setClassUnlockDayChoice] = useState<"latest" | "yesterday" | "custom">("latest");
+  const [classUnlockCustomDate, setClassUnlockCustomDate] = useState<string>("");
   const [studentUnlockModalTarget, setStudentUnlockModalTarget] = useState<{
-    studentId: string;
-    studentName: string;
+    studentIds: string[];
+    studentNames: string[];
     isCurrentlyUnlocked: boolean;
   } | null>(null);
   const [studentUnlockDayChoice, setStudentUnlockDayChoice] = useState<"latest" | "yesterday" | "custom">("latest");
@@ -953,6 +1013,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   const hasUnsavedMarksRef = useRef(false);
   const hasUnsavedTarbiyahRef = useRef(false);
   const selectedTarbiyahCycleIdRef = useRef<string>("");
+  const selectedTarbiyahDateYmdRef = useRef<string>(selectedTarbiyahDateYmd);
   useEffect(() => {
     hasUnsavedMarksRef.current = hasUnsavedMarks;
   }, [hasUnsavedMarks]);
@@ -962,6 +1023,9 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   useEffect(() => {
     selectedTarbiyahCycleIdRef.current = selectedTarbiyahCycleId;
   }, [selectedTarbiyahCycleId]);
+  useEffect(() => {
+    selectedTarbiyahDateYmdRef.current = selectedTarbiyahDateYmd;
+  }, [selectedTarbiyahDateYmd]);
 
   const showToast = useCallback((text: string, type: "success" | "error" = "success") => {
     setToastMsg({ text, type });
@@ -1078,7 +1142,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   normalizeHubDivision(rec?.division) === targetDiv
                 )
               );
-        const extracted = extractTeacherDraftForCycle(clsTarbiyah, preferredCycle?.questions, preferredCycle);
+        const curWallToday = getLocalPeriodKey("daily", getIstWallDate());
+        const curSelectedDate = selectedTarbiyahDateYmdRef.current;
+        const evalNow =
+          curSelectedDate && curSelectedDate < curWallToday
+            ? Date.parse(`${curSelectedDate}T12:00:00+05:30`) || Date.now()
+            : Date.now();
+        const extracted = extractTeacherDraftForCycle(clsTarbiyah, preferredCycle?.questions, preferredCycle, evalNow);
         setTarbiyahDraftMap(extracted.scores);
         setTarbiyahBonusDraftMap(extracted.bonus);
       }
@@ -1415,12 +1485,25 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       : [];
                     const srvCycle =
                       cycles.find((c: any) => c?.id === ob.payload?.cycleId) || effectiveState.tarbiyahCycle;
+                    const obStuIds: string[] = Array.isArray(ob.payload?.studentIds)
+                      ? ob.payload.studentIds.map((x: any) => String(x)).filter(Boolean)
+                      : ob.payload?.studentId
+                      ? [String(ob.payload.studentId)]
+                      : [];
                     if (ob.payload?.scope === "class") {
                       const ov = srvCycle?.classParentOverrides?.[clsKey];
-                      isConfirmed = ob.payload?.isOpen ? Boolean(ov?.isOpen) : !ov?.isOpen;
-                    } else if (ob.payload?.studentId) {
-                      const sov = srvCycle?.unlockedParentStudentIds?.[ob.payload.studentId];
-                      isConfirmed = ob.payload?.isOpen ? Boolean(sov?.unlockedAt) : !sov;
+                      isConfirmed = ob.payload?.isOpen
+                        ? Boolean(ov?.isOpen) &&
+                          (!ob.payload?.targetPeriodKey || ov?.targetPeriodKey === ob.payload.targetPeriodKey)
+                        : !ov?.isOpen;
+                    } else if (obStuIds.length > 0) {
+                      isConfirmed = obStuIds.every((sid) => {
+                        const sov = srvCycle?.unlockedParentStudentIds?.[sid];
+                        return ob.payload?.isOpen
+                          ? Boolean(sov?.unlockedAt) &&
+                              (!ob.payload?.targetPeriodKey || sov?.targetPeriodKey === ob.payload.targetPeriodKey)
+                          : !sov;
+                      });
                     } else {
                       isConfirmed = true;
                     }
@@ -2354,8 +2437,35 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     );
   }, [activeTarbiyahCycle?.teacherStartDate]);
 
+  const todayTarbiyahWallYmd = useMemo(() => getLocalPeriodKey("daily", getIstWallDate()), []);
+  const isPastTarbiyahDate = selectedTarbiyahDateYmd < todayTarbiyahWallYmd;
+  const tarbiyahEvalNowMs = useMemo(() => {
+    if (!isPastTarbiyahDate) return Date.now();
+    const parsed = Date.parse(`${selectedTarbiyahDateYmd}T12:00:00+05:30`);
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+  }, [isPastTarbiyahDate, selectedTarbiyahDateYmd]);
+
+  const isSelectedTarbiyahDatePublishLocked = useMemo(
+    () => isTarbiyahPeriodPublishLocked(activeTarbiyahCycle, assignedClass, selectedTarbiyahDateYmd),
+    [activeTarbiyahCycle, assignedClass, selectedTarbiyahDateYmd]
+  );
+
+  const isSelectedTarbiyahDateBackdatedAllowed = useMemo(() => {
+    if (isSelectedTarbiyahDatePublishLocked) return false;
+    if (!isPastTarbiyahDate) return true;
+    return isTarbiyahPeriodBackdatedEditable(activeTarbiyahCycle, assignedClass, selectedTarbiyahDateYmd);
+  }, [
+    isSelectedTarbiyahDatePublishLocked,
+    isPastTarbiyahDate,
+    activeTarbiyahCycle,
+    assignedClass,
+    selectedTarbiyahDateYmd,
+  ]);
+
   const isTarbiyahTeacherLocked = useMemo(() => {
     if (isClassSubmittedLocked) return true;
+    if (isSelectedTarbiyahDatePublishLocked) return true;
+    if (isPastTarbiyahDate && !isSelectedTarbiyahDateBackdatedAllowed) return true;
     if (activeTarbiyahCycle?.isTeacherWindowOpen === false) return true;
     if (isTarbiyahTeacherNotStarted) return true;
     if (activeTarbiyahCycle?.teacherDeadline && isDeadlineExpired(activeTarbiyahCycle.teacherDeadline)) {
@@ -2364,15 +2474,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     return false;
   }, [
     isClassSubmittedLocked,
+    isSelectedTarbiyahDatePublishLocked,
+    isPastTarbiyahDate,
+    isSelectedTarbiyahDateBackdatedAllowed,
     activeTarbiyahCycle?.isTeacherWindowOpen,
     isTarbiyahTeacherNotStarted,
     activeTarbiyahCycle?.teacherDeadline,
   ]);
 
-  const handleSelectTarbiyahCycle = useCallback(
-    (cycle: any) => {
-      if (!cycle?.id || cycle.id === activeTarbiyahCycle?.id) return;
-      setSelectedTarbiyahCycleId(cycle.id);
+  const reloadTarbiyahDraftsForCycleAndDate = useCallback(
+    (cycle: any, dateYmd: string) => {
+      const wallToday = getLocalPeriodKey("daily", getIstWallDate());
+      const nowMs =
+        dateYmd && dateYmd < wallToday
+          ? Date.parse(`${dateYmd}T12:00:00+05:30`) || Date.now()
+          : Date.now();
       const rawClsRecs = cycle?.records?.[assignedClass] || {};
       const clsRecs =
         assignedDiv === "All"
@@ -2382,12 +2498,21 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 normalizeHubDivision(rec?.division) === assignedDiv
               )
             );
-      const extracted = extractTeacherDraftForCycle(clsRecs, cycle?.questions, cycle);
+      const extracted = extractTeacherDraftForCycle(clsRecs, cycle?.questions, cycle, nowMs);
       setTarbiyahDraftMap(extracted.scores);
       setTarbiyahBonusDraftMap(extracted.bonus);
       setHasUnsavedTarbiyah(false);
     },
-    [activeTarbiyahCycle?.id, assignedClass, assignedDiv]
+    [assignedClass, assignedDiv]
+  );
+
+  const handleSelectTarbiyahCycle = useCallback(
+    (cycle: any) => {
+      if (!cycle?.id || cycle.id === activeTarbiyahCycle?.id) return;
+      setSelectedTarbiyahCycleId(cycle.id);
+      reloadTarbiyahDraftsForCycleAndDate(cycle, selectedTarbiyahDateYmd);
+    },
+    [activeTarbiyahCycle?.id, reloadTarbiyahDraftsForCycleAndDate, selectedTarbiyahDateYmd]
   );
 
   const allTarbiyahQuestions: TarbiyahQuestion[] = useMemo(() => {
@@ -2437,6 +2562,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               division: st.division,
             },
             evaluatorName: portalState?.usthadName || "ഉസ്താദ്",
+            nowMs: tarbiyahEvalNowMs,
             cycle: activeTarbiyahCycle,
             skippedDates,
             skippedWeeks,
@@ -2463,7 +2589,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         teacherQuestions,
         previewMerged,
         "teacher",
-        activeTarbiyahCycle
+        activeTarbiyahCycle,
+        tarbiyahEvalNowMs
       );
       const parentPendEval = evaluateSideActivePeriodCompletion(
         parentQuestions,
@@ -2476,7 +2603,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         teacherQuestions,
         rec,
         "teacher",
-        activeTarbiyahCycle
+        activeTarbiyahCycle,
+        tarbiyahEvalNowMs
       );
       const savedTeacherDone =
         savedUsthadPendEval.openQuestionCount > 0
@@ -2562,6 +2690,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     parentQuestions,
     tarbiyahDraftMap,
     tarbiyahBonusDraftMap,
+    tarbiyahEvalNowMs,
     portalState?.usthadName,
   ]);
 
@@ -3193,6 +3322,14 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   };
 
   const handleSaveClassTarbiyah = async () => {
+    if (isSelectedTarbiyahDatePublishLocked) {
+      showToast("ഈ തീയതിയിലെ റിസൾട്ട് സദർ പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുകയാണ്.", "error");
+      return false;
+    }
+    if (isPastTarbiyahDate && !isSelectedTarbiyahDateBackdatedAllowed) {
+      showToast("തിരഞ്ഞെടുത്ത പഴയ തീയതിയിൽ എൻട്രി അനുവദിച്ചിട്ടില്ല.", "error");
+      return false;
+    }
     if (isTarbiyahTeacherLocked) {
       showToast("അധ്യാപക തർബിയ്യത്ത് എൻട്രി നിലവിൽ ലോക്ക് ചെയ്തിരിക്കുകയാണ്.", "error");
       return false;
@@ -3225,6 +3362,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         },
         evaluatorName: loggedInUsthad?.name || portalState?.usthadName || "ഉസ്താദ്",
         nowIso,
+        nowMs: tarbiyahEvalNowMs,
         cycle: activeTarbiyahCycle,
         skippedDates: activeTarbiyahCycle?.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: activeTarbiyahCycle?.cadenceSchedules?.weekly?.skippedWeeks,
@@ -3309,7 +3447,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
     const syncRes = await sendSyncPatch(
       "tarbiyah_class_save",
-      { cycleId: targetCycleId, division: assignedDiv, records: recordsPatch },
+      {
+        cycleId: targetCycleId,
+        division: assignedDiv,
+        records: recordsPatch,
+        ...(isPastTarbiyahDate ? { targetPeriodYmd: selectedTarbiyahDateYmd } : {}),
+      },
       assignedClass
     );
     if (syncRes === "synced") {
@@ -3595,8 +3738,9 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   };
 
   const handleParentWindowOverride = async (opts: {
-    scope: "class" | "student";
+    scope: "class" | "student" | "students";
     studentId?: string;
+    studentIds?: string[];
     isOpen: boolean;
     extendedUntil?: string;
     targetPeriodKey?: string;
@@ -3606,13 +3750,31 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       showToast("പാരന്റ് എൻട്രി അൺലോക്ക് ചെയ്യാൻ സദർ ഉസ്താദിന്റെ അനുമതി ആവശ്യമാണ്.", "error");
       return;
     }
+    if (
+      opts.isOpen &&
+      opts.targetPeriodKey &&
+      isTarbiyahPeriodPublishLocked(targetCycle, assignedClass, opts.targetPeriodKey)
+    ) {
+      showToast("തിരഞ്ഞെടുത്ത തീയതിയിലെ റിസൾട്ട് സദർ പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുകയാണ്.", "error");
+      return;
+    }
+    const targetStuIds: string[] = Array.isArray(opts.studentIds) && opts.studentIds.length > 0
+      ? Array.from(new Set(opts.studentIds.map((x) => String(x)).filter(Boolean)))
+      : opts.studentId
+      ? [String(opts.studentId)]
+      : [];
+
+    const effectiveScope: "class" | "student" | "students" =
+      opts.scope === "class" ? "class" : targetStuIds.length > 1 ? "students" : "student";
+
     const syncRes = await sendSyncPatch(
       "parent_window_override",
       {
         cycleId: targetCycle?.id,
-        scope: opts.scope,
+        scope: effectiveScope,
         action: opts.isOpen ? "unlock" : "revoke",
-        studentId: opts.studentId,
+        studentId: targetStuIds[0],
+        ...(targetStuIds.length > 0 ? { studentIds: targetStuIds } : {}),
         isOpen: opts.isOpen,
         extendedUntil: opts.extendedUntil,
         targetPeriodKey: opts.targetPeriodKey,
@@ -3623,7 +3785,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
     const nowIso = new Date().toISOString();
     const applyOverrideToCycle = (prevCycle: any) => {
-      if (opts.scope === "class") {
+      if (effectiveScope === "class") {
         const nextClsOverrides = { ...(prevCycle.classParentOverrides || {}) };
         if (opts.isOpen) {
           nextClsOverrides[assignedClass] = {
@@ -3631,25 +3793,28 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             extendedUntil: opts.extendedUntil,
             unlockedAt: nowIso,
             unlockedByName: loggedInUsthad?.name || "ക്ലാസ് ഉസ്താദ്",
+            ...(opts.targetPeriodKey ? { targetPeriodKey: opts.targetPeriodKey } : {}),
           };
         } else {
           delete nextClsOverrides[assignedClass];
         }
         return { ...prevCycle, classParentOverrides: nextClsOverrides };
       }
-      if (opts.studentId) {
+      if (targetStuIds.length > 0) {
         const nextStuOverrides = { ...(prevCycle.unlockedParentStudentIds || {}) };
-        if (opts.isOpen) {
-          nextStuOverrides[opts.studentId] = {
-            unlockedAt: nowIso,
-            unlockedUntil: opts.extendedUntil,
-            unlockedById: loggedInUsthad?.id,
-            unlockedByName: loggedInUsthad?.name || "ക്ലാസ് ഉസ്താദ്",
-            targetPeriodKey: opts.targetPeriodKey,
-          };
-        } else {
-          delete nextStuOverrides[opts.studentId];
-        }
+        targetStuIds.forEach((sid) => {
+          if (opts.isOpen) {
+            nextStuOverrides[sid] = {
+              unlockedAt: nowIso,
+              unlockedUntil: opts.extendedUntil,
+              unlockedById: loggedInUsthad?.id,
+              unlockedByName: loggedInUsthad?.name || "ക്ലാസ് ഉസ്താദ്",
+              targetPeriodKey: opts.targetPeriodKey,
+            };
+          } else {
+            delete nextStuOverrides[sid];
+          }
+        });
         return { ...prevCycle, unlockedParentStudentIds: nextStuOverrides };
       }
       return prevCycle;
@@ -3689,7 +3854,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       };
     });
 
-    if (opts.scope === "class") {
+    if (effectiveScope === "class") {
       setIsUnlockParentClassModalOpen(false);
       if (syncRes === "synced") {
         showToast(
@@ -3698,12 +3863,15 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             : `${activeCohortFull} അൺലോക്ക് ഒഴിവാക്കി.`
         );
       }
-    } else if (syncRes === "synced") {
-      showToast(
-        opts.isOpen
-          ? `തിരഞ്ഞെടുത്ത കുട്ടിയുടെ രക്ഷിതാവിന് ${opts.extendedUntil || ""} വരെ എൻട്രി തുറന്നു!`
-          : `കുട്ടിയുടെ പാരന്റ് എൻട്രി അൺലോക്ക് ഒഴിവാക്കി.`
-      );
+    } else {
+      setSelectedUnlockStudentIds([]);
+      if (syncRes === "synced") {
+        showToast(
+          opts.isOpen
+            ? `${targetStuIds.length > 1 ? `${targetStuIds.length} കുട്ടികളുടെ` : "തിരഞ്ഞെടുത്ത കുട്ടിയുടെ"} രക്ഷിതാക്കൾക്ക് എൻട്രി തുറന്നു!`
+            : `പാരന്റ് എൻട്രി അൺലോക്ക് ഒഴിവാക്കി.`
+        );
+      }
     }
   };
 
@@ -6773,32 +6941,93 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 </div>
 
                 {tarbiyahSubTab === "entry" && (
-                  <div className="p-1 rounded-2xl bg-slate-100/90 border border-slate-200/80 inline-flex items-center gap-1 shadow-2xs">
-                    <button
-                      type="button"
-                      onClick={() => setTarbiyahEntryFilter("all")}
-                      className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold cursor-pointer transition ${
-                        tarbiyahEntryFilter === "all" ? "bg-white text-slate-950 shadow-xs" : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      എല്ലാവരും
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTarbiyahEntryFilter("pending_usthad")}
-                      className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold cursor-pointer transition tabular-nums flex items-center gap-1 ${
-                        tarbiyahEntryFilter === "pending_usthad" ? "bg-white text-slate-950 shadow-xs" : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <span>ബാക്കി</span>
-                      <span className="font-mono text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-md font-bold">
-                        {tarbiyahAnalytics.savedPendingUsthad.length}
-                      </span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="date"
+                        aria-label="തർബിയ്യത്ത് തീയതി"
+                        value={selectedTarbiyahDateYmd}
+                        min={String(activeTarbiyahCycle?.startDate || "").slice(0, 10) || undefined}
+                        max={todayTarbiyahWallYmd}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) return;
+                          const clamped = val > todayTarbiyahWallYmd ? todayTarbiyahWallYmd : val;
+                          if (hasUnsavedTarbiyah) {
+                            showToast("തീയതി മാറ്റുന്നതിന് മുമ്പ് നിലവിലുള്ള മാറ്റങ്ങൾ സേവ് ചെയ്യുക.", "error");
+                            return;
+                          }
+                          setSelectedTarbiyahDateYmd(clamped);
+                          reloadTarbiyahDraftsForCycleAndDate(activeTarbiyahCycle, clamped);
+                        }}
+                        className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900 shadow-2xs"
+                      />
+                      {isPastTarbiyahDate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (hasUnsavedTarbiyah) {
+                              showToast("ആദ്യം നിലവിലുള്ള മാറ്റങ്ങൾ സേവ് ചെയ്യുക.", "error");
+                              return;
+                            }
+                            setSelectedTarbiyahDateYmd(todayTarbiyahWallYmd);
+                            reloadTarbiyahDraftsForCycleAndDate(activeTarbiyahCycle, todayTarbiyahWallYmd);
+                          }}
+                          className="min-h-[40px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                        >
+                          ഇന്ന്
+                        </button>
+                      )}
+                    </div>
+                    <div className="p-1 rounded-2xl bg-slate-100/90 border border-slate-200/80 inline-flex items-center gap-1 shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setTarbiyahEntryFilter("all")}
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold cursor-pointer transition ${
+                          tarbiyahEntryFilter === "all" ? "bg-white text-slate-950 shadow-xs" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        എല്ലാവരും
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTarbiyahEntryFilter("pending_usthad")}
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-extrabold cursor-pointer transition tabular-nums flex items-center gap-1 ${
+                          tarbiyahEntryFilter === "pending_usthad" ? "bg-white text-slate-950 shadow-xs" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <span>ബാക്കി</span>
+                        <span className="font-mono text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-md font-bold">
+                          {tarbiyahAnalytics.savedPendingUsthad.length}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             </div>
+
+            {tarbiyahSubTab === "entry" && isSelectedTarbiyahDatePublishLocked && (
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs font-bold text-rose-900">
+                <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>ഈ തീയതിയിലെ ({selectedTarbiyahDateYmd}) റിസൾട്ട് സദർ ഉസ്താദ് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നു. മാറ്റങ്ങൾ അനുവദനീയമല്ല.</span>
+              </div>
+            )}
+            {tarbiyahSubTab === "entry" && !isSelectedTarbiyahDatePublishLocked && isPastTarbiyahDate && !isSelectedTarbiyahDateBackdatedAllowed && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs font-bold text-amber-950">
+                <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {activeTarbiyahCycle?.allowBackdatedEntries === false
+                    ? "പഴയ തീയതികളിലെ എൻട്രി സദർ ഉസ്താദ് ക്രമീകരണത്തിൽ നിന്ന് ഓഫ് ചെയ്തിരിക്കുകയാണ്."
+                    : `തിരഞ്ഞെടുത്ത തീയതി (${selectedTarbiyahDateYmd}) അവധി അല്ലെങ്കിൽ കാലാവധിക്ക് പുറത്താണ്.`}
+                </span>
+              </div>
+            )}
+            {tarbiyahSubTab === "entry" && !isSelectedTarbiyahDatePublishLocked && isPastTarbiyahDate && isSelectedTarbiyahDateBackdatedAllowed && (
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs font-bold text-emerald-900">
+                <span>🗓️ പഴയ തീയതി ({selectedTarbiyahDateYmd}) എൻട്രി / തിരുത്തൽ മോഡ് സജീവം</span>
+              </div>
+            )}
 
             {/* TARBIYAH SUB-TAB 1: EVALUATION ENTRY */}
             {tarbiyahSubTab === "entry" && (
@@ -6809,14 +7038,53 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     const st = row.student;
                     const scores: Record<string, number> = tarbiyahDraftMap[st.id] || {};
                     const isExpanded = expandedTarbiyahStudentId === st.id;
-                    const partitioned = isExpanded
+                    const rawPartitioned = isExpanded
                       ? partitionQuestionsByPendingPriority(
                           teacherQuestions,
                           row.previewRecord,
                           "teacher",
-                          activeTarbiyahCycle
+                          activeTarbiyahCycle,
+                          tarbiyahEvalNowMs
                         )
                       : null;
+                    const partitioned =
+                      rawPartitioned && isPastTarbiyahDate && isSelectedTarbiyahDateBackdatedAllowed
+                        ? (() => {
+                            const skippedDaily = new Set(activeTarbiyahCycle?.cadenceSchedules?.daily?.skippedDates || []);
+                            const skippedWeekly = new Set(activeTarbiyahCycle?.cadenceSchedules?.weekly?.skippedWeeks || []);
+                            const nextOpen = [...rawPartitioned.fixedOpen];
+                            const nextPending = [...rawPartitioned.pendingPriority];
+                            const nextCompleted = [...rawPartitioned.completedCurrent];
+                            const remainingClosed: typeof rawPartitioned.lockedOrClosed = [];
+                            rawPartitioned.lockedOrClosed.forEach((item) => {
+                              const pk = resolveActivePeriodKeyForQuestion(
+                                activeTarbiyahCycle,
+                                item.q,
+                                "teacher",
+                                tarbiyahEvalNowMs
+                              );
+                              const isSkipped =
+                                (item.bucket === "daily" && skippedDaily.has(pk)) ||
+                                (item.bucket === "weekly" && skippedWeekly.has(pk)) ||
+                                (activeTarbiyahCycle?.cadenceSchedules?.[item.bucket]?.skippedSlots || []).includes(pk);
+                              if (!isSkipped && item.bucket !== "term") {
+                                const sub = typeof scores[item.q.id] === "number";
+                                const openItem = { ...item, avail: { ...item.avail, isOpen: true }, submittedCurrent: sub };
+                                nextOpen.push(openItem);
+                                if (sub) nextCompleted.push(openItem);
+                                else nextPending.push(openItem);
+                              } else {
+                                remainingClosed.push(item);
+                              }
+                            });
+                            return {
+                              fixedOpen: nextOpen,
+                              pendingPriority: nextPending,
+                              completedCurrent: nextCompleted,
+                              lockedOrClosed: remainingClosed,
+                            };
+                          })()
+                        : rawPartitioned;
                     const pastTeacherTimeline = isExpanded
                       ? buildPeriodHistoryTimeline(row.record, "teacher", activeTarbiyahCycle, 7)
                       : [];
@@ -7179,6 +7447,83 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   </div>
                 )}
 
+                {canUnlockParentEntry &&
+                  activeTarbiyahCycle?.allowUsthadParentUnlock === true &&
+                  (() => {
+                    const displayedRows =
+                      tarbiyahPendingFilter === "parent_pending"
+                        ? tarbiyahAnalytics.pendingParents
+                        : tarbiyahPendingFilter === "usthad_pending"
+                        ? tarbiyahAnalytics.pendingUsthad
+                        : tarbiyahAnalytics.bothCompleted;
+                    const displayedIds = displayedRows.map((r) => r.student.id);
+                    const selectedRows = displayedRows.filter((r) =>
+                      selectedUnlockStudentIds.includes(r.student.id)
+                    );
+                    return (
+                      <div className="bg-sky-50/80 border border-sky-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-sky-950">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedUnlockStudentIds((prev) =>
+                                prev.length === displayedIds.length ? [] : displayedIds
+                              )
+                            }
+                            className="min-h-[36px] px-3 rounded-xl bg-white border border-sky-200 text-sky-900 font-extrabold cursor-pointer"
+                          >
+                            {selectedUnlockStudentIds.length > 0 &&
+                            selectedUnlockStudentIds.length === displayedIds.length
+                              ? "തിരഞ്ഞെടുക്കൽ ഒഴിവാക്കുക"
+                              : `എല്ലാവരെയും തിരഞ്ഞെടുക്കുക (${displayedIds.length})`}
+                          </button>
+                          {selectedUnlockStudentIds.length > 0 && (
+                            <span className="text-sky-800 font-extrabold tabular-nums">
+                              {selectedUnlockStudentIds.length} കുട്ടികൾ തിരഞ്ഞെടുത്തു
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {selectedRows.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={isSavingPatch}
+                              onClick={() => {
+                                const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+                                setStudentUnlockDayChoice("latest");
+                                setStudentUnlockCustomDate(yestYmd);
+                                setStudentUnlockDurationHours(24);
+                                setStudentUnlockModalTarget({
+                                  studentIds: selectedRows.map((r) => r.student.id),
+                                  studentNames: selectedRows.map((r) => r.student.name),
+                                  isCurrentlyUnlocked: false,
+                                });
+                              }}
+                              className="min-h-[38px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Unlock className="w-3.5 h-3.5 shrink-0" />
+                              <span>തിരഞ്ഞെടുത്തവരെ അൺലോക്ക് ചെയ്യുക ({selectedRows.length})</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isSavingPatch}
+                            onClick={() => {
+                              const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+                              setClassUnlockDayChoice("latest");
+                              setClassUnlockCustomDate(yestYmd);
+                              setIsUnlockParentClassModalOpen(true);
+                            }}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Unlock className="w-3.5 h-3.5 shrink-0" />
+                            <span>മുഴുവൻ ക്ലാസും അൺലോക്ക്</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                 <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
                   {(tarbiyahPendingFilter === "parent_pending"
                     ? tarbiyahAnalytics.pendingParents
@@ -7201,13 +7546,31 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                         style={{ "--stagger-i": idx } as React.CSSProperties}
                         className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-stagger-item hover:bg-slate-50/70 transition-colors"
                       >
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-900 truncate">{row.student.name}</p>
-                          <p className="text-xs text-slate-500 truncate tabular-nums">
-                            രക്ഷിതാവ്: {row.student.fatherName || "—"}
-                            {row.student.phone ? ` · ${row.student.phone}` : ""}
-                            {" · "}ഉസ്താദ് {row.teacherPts} / രക്ഷിതാവ് {row.parentPts}
-                          </p>
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {canUnlockParentEntry && activeTarbiyahCycle?.allowUsthadParentUnlock === true && (
+                            <input
+                              type="checkbox"
+                              aria-label={`${row.student.name} അൺലോക്കിനായി തിരഞ്ഞെടുക്കുക`}
+                              checked={selectedUnlockStudentIds.includes(row.student.id)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSelectedUnlockStudentIds((prev) =>
+                                  checked
+                                    ? Array.from(new Set([...prev, row.student.id]))
+                                    : prev.filter((id) => id !== row.student.id)
+                                );
+                              }}
+                              className="w-4 h-4 mt-1 accent-sky-600 shrink-0 cursor-pointer"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 truncate">{row.student.name}</p>
+                            <p className="text-xs text-slate-500 truncate tabular-nums">
+                              രക്ഷിതാവ്: {row.student.fatherName || "—"}
+                              {row.student.phone ? ` · ${row.student.phone}` : ""}
+                              {" · "}ഉസ്താദ് {row.teacherPts} / രക്ഷിതാവ് {row.parentPts}
+                            </p>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -7256,8 +7619,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                     setStudentUnlockCustomDate(yestYmd);
                                     setStudentUnlockDurationHours(24);
                                     setStudentUnlockModalTarget({
-                                      studentId: row.student.id,
-                                      studentName: row.student.name,
+                                      studentIds: [row.student.id],
+                                      studentNames: [row.student.name],
                                       isCurrentlyUnlocked: isUnlocked,
                                     });
                                   }}
@@ -7762,62 +8125,117 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       )}
 
       {/* UNLOCK PARENT TARBIYAH FOR WHOLE CLASS MODAL */}
-      {isUnlockParentClassModalOpen && (
-        <div className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  {activeCohortFull} മുഴുവൻ കുട്ടികൾക്കും അൺലോക്ക്
-                </h3>
-                <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
-                  ഈ ക്ലാസ്-ഡിവിഷനിലെ ({activeCohortShort}) രക്ഷിതാക്കൾക്ക് മാത്രമായി പുതിയ അവസാന തീയതി തിരഞ്ഞെടുത്ത് തുറക്കാം (മറ്റുള്ളവരെ ബാധിക്കില്ല).
-                </p>
+      {isUnlockParentClassModalOpen && (() => {
+        const todayYmd = getLocalPeriodKey("daily", getIstWallDate());
+        const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
+        const minDateYmd = activeTarbiyahCycle?.startDate || "";
+        const classTargetPk =
+          classUnlockDayChoice === "yesterday"
+            ? yestYmd
+            : classUnlockDayChoice === "custom"
+            ? classUnlockCustomDate.trim() || yestYmd
+            : undefined;
+        const isClassTargetLocked = Boolean(
+          classTargetPk && isTarbiyahPeriodPublishLocked(activeTarbiyahCycle, assignedClass, classTargetPk)
+        );
+        return (
+          <div className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    {activeCohortFull} മുഴുവൻ കുട്ടികൾക്കും അൺലോക്ക്
+                  </h3>
+                  <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
+                    ഈ ക്ലാസ്-ഡിവിഷനിലെ ({activeCohortShort}) രക്ഷിതാക്കൾക്ക് മാത്രമായി തിരഞ്ഞെടുത്ത ദിവസവും സമയവും തുറക്കാം.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsUnlockParentClassModalOpen(false)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsUnlockParentClassModalOpen(false)}
-                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <DateTimeDeadlineInput
-              label="എന്നുവരെ തുറന്നുകൊടുക്കണം? (തീയതി & സമയം)"
-              value={parentExtendDateDraft}
-              onChange={setParentExtendDateDraft}
-            />
+              <div className="space-y-2">
+                <span className="text-xs font-extrabold text-slate-800 block">തുറന്നു നൽകേണ്ട ദിവസം / പിരീഡ്:</span>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+                  {[
+                    { id: "latest" as const, label: "ഇന്ന് / ഇപ്പോൾ" },
+                    { id: "yesterday" as const, label: "ഇന്നലെ" },
+                    { id: "custom" as const, label: "മറ്റു തീയതി" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setClassUnlockDayChoice(opt.id)}
+                      className={`min-h-[40px] px-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        classUnlockDayChoice === opt.id
+                          ? "bg-white text-slate-950 shadow-xs font-extrabold"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {classUnlockDayChoice === "custom" && (
+                  <input
+                    type="date"
+                    value={classUnlockCustomDate}
+                    min={minDateYmd || undefined}
+                    max={todayYmd}
+                    onChange={(e) => setClassUnlockCustomDate(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-900 outline-none"
+                  />
+                )}
+                {isClassTargetLocked && (
+                  <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>ഈ തീയതിയിലെ റിസൾട്ട് സദർ പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുകയാണ്. അൺലോക്ക് അനുവദിക്കില്ല.</span>
+                  </p>
+                )}
+              </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setIsUnlockParentClassModalOpen(false)}
-                className="min-h-[44px] rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
-              >
-                റദ്ദാക്കുക
-              </button>
-              <button
-                type="button"
-                disabled={isSavingPatch || !parentExtendDateDraft}
-                onClick={() =>
-                  handleParentWindowOverride({
-                    scope: "class",
-                    isOpen: true,
-                    extendedUntil: parentExtendDateDraft,
-                  })
-                }
-                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>അൺലോക്ക് ചെയ്യുക</span>
-              </button>
+              <DateTimeDeadlineInput
+                label="എന്നുവരെ തുറന്നുകൊടുക്കണം? (തീയതി & സമയം)"
+                value={parentExtendDateDraft}
+                onChange={setParentExtendDateDraft}
+              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsUnlockParentClassModalOpen(false)}
+                  className="min-h-[44px] rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  റദ്ദാക്കുക
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingPatch || !parentExtendDateDraft || isClassTargetLocked}
+                  onClick={() =>
+                    handleParentWindowOverride({
+                      scope: "class",
+                      isOpen: true,
+                      extendedUntil: parentExtendDateDraft,
+                      targetPeriodKey: classTargetPk,
+                    })
+                  }
+                  className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>അൺലോക്ക് ചെയ്യുക</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* STUDENT PAST-DAY / RESUBMIT UNLOCK MODAL (SADAR-GATED) */}
+      {/* STUDENT PAST-DAY / RESUBMIT UNLOCK MODAL (SINGLE OR MULTI, SADAR-GATED) */}
       {studentUnlockModalTarget && (() => {
         const todayYmd = getLocalPeriodKey("daily", getIstWallDate());
         const yestYmd = getLocalPeriodKey("daily", getIstWallDate(Date.now() - 86400000));
@@ -7828,10 +8246,14 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             : studentUnlockDayChoice === "custom"
             ? studentUnlockCustomDate.trim() || yestYmd
             : undefined;
+        const isTargetPublishLocked = Boolean(
+          computedTargetPk && isTarbiyahPeriodPublishLocked(activeTarbiyahCycle, assignedClass, computedTargetPk)
+        );
         const computeExtendedUntil = () => {
           const d = new Date(Date.now() + studentUnlockDurationHours * 3600000);
           return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
         };
+        const isBulk = studentUnlockModalTarget.studentIds.length > 1;
         return (
           <div
             className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -7848,7 +8270,10 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     <span>രക്ഷിതാവിന് റീ-സബ്മിറ്റ് അൺലോക്ക് നൽകുക</span>
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {studentUnlockModalTarget.studentName} · {activeCohortFull}
+                    {isBulk
+                      ? `${studentUnlockModalTarget.studentIds.length} വിദ്യാർത്ഥികൾ (${studentUnlockModalTarget.studentNames.slice(0, 3).join(", ")}${studentUnlockModalTarget.studentNames.length > 3 ? "..." : ""})`
+                      : studentUnlockModalTarget.studentNames[0]}{" "}
+                    · {activeCohortFull}
                   </p>
                 </div>
                 <button
@@ -7898,6 +8323,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     />
                   </div>
                 )}
+                {isTargetPublishLocked && (
+                  <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>തിരഞ്ഞെടുത്ത തീയതിയിലെ റിസൾട്ട് സദർ പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുകയാണ്.</span>
+                  </p>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -7930,11 +8361,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     type="button"
                     disabled={isSavingPatch}
                     onClick={() => {
-                      const sid = studentUnlockModalTarget.studentId;
+                      const ids = studentUnlockModalTarget.studentIds;
                       setStudentUnlockModalTarget(null);
                       handleParentWindowOverride({
-                        scope: "student",
-                        studentId: sid,
+                        scope: ids.length > 1 ? "students" : "student",
+                        studentId: ids[0],
+                        studentIds: ids,
                         isOpen: false,
                       });
                     }}
@@ -7955,13 +8387,14 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   </button>
                   <button
                     type="button"
-                    disabled={isSavingPatch}
+                    disabled={isSavingPatch || isTargetPublishLocked}
                     onClick={() => {
-                      const sid = studentUnlockModalTarget.studentId;
+                      const ids = studentUnlockModalTarget.studentIds;
                       setStudentUnlockModalTarget(null);
                       handleParentWindowOverride({
-                        scope: "student",
-                        studentId: sid,
+                        scope: ids.length > 1 ? "students" : "student",
+                        studentId: ids[0],
+                        studentIds: ids,
                         isOpen: true,
                         extendedUntil: computeExtendedUntil(),
                         targetPeriodKey: computedTargetPk,
@@ -7969,7 +8402,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     }}
                     className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
                   >
-                    അൺലോക്ക് നൽകുക
+                    {isBulk ? `${studentUnlockModalTarget.studentIds.length} പേർക്ക് അൺലോക്ക് നൽകുക` : "അൺലോക്ക് നൽകുക"}
                   </button>
                 </div>
               </div>

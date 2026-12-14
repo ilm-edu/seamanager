@@ -25,8 +25,18 @@ import {
 import { parseDeadlineTimestampMs } from "./deadlineTime";
 import { calculateStudentOverallResult, getLocalMadrasaResults } from "./resultUtils";
 import {
+  computeQuestionBaseMaxPoints,
+  computeQuestionBonusMaxPoints,
+  doesPeriodKeyMatchBucket,
+  doesPeriodKeyOverlapDateRange,
+  enumerateBucketIntervalSlots,
+  enumerateProgramDays,
+  enumerateProgramWeeks,
   evaluateSideActivePeriodCompletion,
+  getQuestionCadenceBucket,
   hasPendingQuestionsInActivePeriod,
+  isCustomIntervalBucket,
+  isPeriodicBucket,
 } from "./tarbiyahCadence";
 import { formatUsthadAssignmentsSummary, getUsthadAssignedCohorts } from "./centralHubSync";
 
@@ -402,6 +412,7 @@ export function createBlankTarbiyahCycle(params: {
     isPublishedBySadar: false,
     isArchived: params.status === "archived",
     allowParentEditBeforeDeadline: false,
+    allowBackdatedEntries: true,
     allowUsthadParentUnlock: false,
     applicableClasses: params.applicableClasses ?? "ALL",
     portalVisibility: {
@@ -807,6 +818,210 @@ export function computeBestStudentStandings(params: {
   });
 
   return list;
+}
+
+export interface RangeRankedTarbiyahStudent extends RankedTarbiyahStudent {
+  bonusPoints: number;
+  rangeLoggedEntriesCount: number;
+}
+
+export function computeBestStudentStandingsForDateRange(params: {
+  cycle: TarbiyahCycle;
+  students: Student[];
+  fromDate: string;
+  toDate: string;
+  classFilter?: string;
+  includeTermQuestions?: boolean;
+}): RangeRankedTarbiyahStudent[] {
+  const { cycle, students, fromDate, toDate, classFilter, includeTermQuestions = false } = params;
+  const rawFrom = String(fromDate || cycle.startDate || "").trim().slice(0, 10);
+  const rawTo = String(toDate || cycle.endDate || rawFrom).trim().slice(0, 10);
+  const fromYmd = rawFrom <= rawTo ? rawFrom : rawTo;
+  const toYmd = rawFrom <= rawTo ? rawTo : rawFrom;
+
+  const qs = (cycle.questions || []).filter((q) => q && q.enabled !== false);
+  const skippedDatesSet = new Set(cycle.cadenceSchedules?.daily?.skippedDates || []);
+  const skippedWeeksSet = new Set(cycle.cadenceSchedules?.weekly?.skippedWeeks || []);
+
+  const cycStart = String(cycle.startDate || fromYmd).slice(0, 10);
+  const cycEnd = String(cycle.endDate || toYmd).slice(0, 10);
+  const effFrom = fromYmd < cycStart ? cycStart : fromYmd;
+  const effTo = toYmd > cycEnd ? cycEnd : toYmd;
+
+  const activeDailyCount =
+    effFrom <= effTo
+      ? enumerateProgramDays(effFrom, effTo).filter((d) => !skippedDatesSet.has(d.ymd)).length
+      : 0;
+  const activeWeeklyCount =
+    effFrom <= effTo
+      ? enumerateProgramWeeks(effFrom, effTo).filter(
+          (w) => !skippedWeeksSet.has(w.weekKey) && doesPeriodKeyOverlapDateRange(cycle, w.weekKey, fromYmd, toYmd)
+        ).length
+      : 0;
+
+  const customCountCache = new Map<string, number>();
+  const getActiveCustomCount = (bucket: ReturnType<typeof getQuestionCadenceBucket>) => {
+    if (customCountCache.has(bucket)) return customCountCache.get(bucket)!;
+    const skippedSlots = new Set(cycle.cadenceSchedules?.[bucket]?.skippedSlots || []);
+    const count = enumerateBucketIntervalSlots(cycle, bucket).filter(
+      (s) => !skippedSlots.has(s.slotKey) && s.startYmd <= toYmd && s.endYmd >= fromYmd
+    ).length;
+    customCountCache.set(bucket, count);
+    return count;
+  };
+
+  const eligible = (students || []).filter((st) => {
+    if (!st || st.isActive === false) return false;
+    if (!isClassApplicableToTarbiyahCycle(cycle, st.classLevel)) return false;
+    if (classFilter && classFilter !== "ALL") {
+      if (normalizeTarbiyahClassName(st.classLevel) !== normalizeTarbiyahClassName(classFilter)) return false;
+    }
+    return true;
+  });
+
+  const rows: RangeRankedTarbiyahStudent[] = eligible.map((st) => {
+    const cls = normalizeTarbiyahClassName(st.classLevel);
+    const rec = cycle.records?.[cls]?.[st.id] || cycle.records?.[st.classLevel]?.[st.id];
+    const pLogs = rec?.periodLogs?.parent || {};
+    const tLogs = rec?.periodLogs?.teacher || {};
+
+    let parentPoints = 0;
+    let maxParentPoints = 0;
+    let teacherPoints = 0;
+    let maxTeacherPoints = 0;
+    let bonusPoints = 0;
+    let rangeLoggedEntriesCount = 0;
+
+    qs.forEach((q) => {
+      const bucket = getQuestionCadenceBucket(q);
+      const qBaseMax = computeQuestionBaseMaxPoints(q);
+      const qBonusMax = computeQuestionBonusMaxPoints(q);
+
+      if (isPeriodicBucket(bucket)) {
+        const expectedUnits =
+          bucket === "daily"
+            ? activeDailyCount
+            : bucket === "weekly"
+            ? activeWeeklyCount
+            : isCustomIntervalBucket(bucket)
+            ? getActiveCustomCount(bucket)
+            : 1;
+
+        if (isTarbiyahParentQuestion(q)) {
+          let loggedInRange = 0;
+          Object.entries(pLogs).forEach(([pk, qMap]) => {
+            if (!doesPeriodKeyMatchBucket(bucket, pk)) return;
+            if (!doesPeriodKeyOverlapDateRange(cycle, pk, fromYmd, toYmd)) return;
+            const ent = qMap?.[q.id];
+            if (!ent) return;
+            const sc = Number(ent.score) || 0;
+            const bn = Number(ent.bonusScore) || 0;
+            parentPoints += sc + bn;
+            bonusPoints += bn;
+            rangeLoggedEntriesCount++;
+            if (
+              (bucket === "daily" && !skippedDatesSet.has(pk)) ||
+              (bucket === "weekly" && !skippedWeeksSet.has(pk)) ||
+              (isCustomIntervalBucket(bucket) && !(cycle.cadenceSchedules?.[bucket]?.skippedSlots || []).includes(pk))
+            ) {
+              loggedInRange++;
+            }
+          });
+          const effUnits = Math.max(expectedUnits, loggedInRange);
+          maxParentPoints += effUnits * (qBaseMax + qBonusMax);
+        }
+
+        if (isTarbiyahTeacherQuestion(q)) {
+          let loggedInRange = 0;
+          Object.entries(tLogs).forEach(([pk, qMap]) => {
+            if (!doesPeriodKeyMatchBucket(bucket, pk)) return;
+            if (!doesPeriodKeyOverlapDateRange(cycle, pk, fromYmd, toYmd)) return;
+            const ent = qMap?.[q.id];
+            if (!ent) return;
+            const sc = Number(ent.score) || 0;
+            const bn = Number(ent.bonusScore) || 0;
+            teacherPoints += sc + bn;
+            bonusPoints += bn;
+            rangeLoggedEntriesCount++;
+            if (
+              (bucket === "daily" && !skippedDatesSet.has(pk)) ||
+              (bucket === "weekly" && !skippedWeeksSet.has(pk)) ||
+              (isCustomIntervalBucket(bucket) && !(cycle.cadenceSchedules?.[bucket]?.skippedSlots || []).includes(pk))
+            ) {
+              loggedInRange++;
+            }
+          });
+          const effUnits = Math.max(expectedUnits, loggedInRange);
+          maxTeacherPoints += effUnits * (qBaseMax + qBonusMax);
+        }
+      } else if (includeTermQuestions) {
+        if (isTarbiyahParentQuestion(q)) {
+          const sc = Number(rec?.parentScores?.[q.id]) || 0;
+          const bn = Number(rec?.parentBonusScores?.[q.id]) || 0;
+          parentPoints += sc + bn;
+          bonusPoints += bn;
+          maxParentPoints += qBaseMax + qBonusMax;
+        }
+        if (isTarbiyahTeacherQuestion(q)) {
+          const sc = Number(rec?.teacherScores?.[q.id]) || 0;
+          const bn = Number(rec?.teacherBonusScores?.[q.id]) || 0;
+          teacherPoints += sc + bn;
+          bonusPoints += bn;
+          maxTeacherPoints += qBaseMax + qBonusMax;
+        }
+      }
+    });
+
+    parentPoints = Number(parentPoints.toFixed(2));
+    teacherPoints = Number(teacherPoints.toFixed(2));
+    bonusPoints = Number(bonusPoints.toFixed(2));
+    const tarbiyahScore = Number((parentPoints + teacherPoints).toFixed(2));
+    const tarbiyahMaxScore = Number((maxParentPoints + maxTeacherPoints).toFixed(2));
+    const tarbiyahPct = tarbiyahMaxScore > 0 ? Math.round((tarbiyahScore / tarbiyahMaxScore) * 100) : 0;
+
+    return {
+      studentId: st.id,
+      studentName: st.name,
+      classLevel: cls,
+      division: String(st.division || "A").toUpperCase(),
+      rollNo: String(st.rollNo ?? st.rollNumber ?? ""),
+      parentPoints,
+      maxParentPoints: Number(maxParentPoints.toFixed(2)),
+      teacherPoints,
+      maxTeacherPoints: Number(maxTeacherPoints.toFixed(2)),
+      tarbiyahScore,
+      tarbiyahMaxScore: tarbiyahMaxScore || 1,
+      tarbiyahPct,
+      examPct: null,
+      compositeScore: tarbiyahPct,
+      rank: 0,
+      parentVerified: Boolean(rec?.parentVerified) || parentPoints > 0,
+      teacherEvaluated: hasTarbiyahTeacherProgress(rec, qs) || teacherPoints > 0,
+      record: rec,
+      bonusPoints,
+      rangeLoggedEntriesCount,
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (b.tarbiyahPct !== a.tarbiyahPct) return b.tarbiyahPct - a.tarbiyahPct;
+    if (b.tarbiyahScore !== a.tarbiyahScore) return b.tarbiyahScore - a.tarbiyahScore;
+    return a.studentName.localeCompare(b.studentName);
+  });
+
+  let currentRank = 1;
+  rows.forEach((item, idx) => {
+    if (
+      idx > 0 &&
+      (item.tarbiyahPct < rows[idx - 1].tarbiyahPct ||
+        (item.tarbiyahPct === rows[idx - 1].tarbiyahPct && item.tarbiyahScore < rows[idx - 1].tarbiyahScore))
+    ) {
+      currentRank = idx + 1;
+    }
+    item.rank = currentRank;
+  });
+
+  return rows;
 }
 
 export interface QuestionChampion {

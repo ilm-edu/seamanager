@@ -60,6 +60,7 @@ import {
   getLoggedPeriodCountForQuestion,
   getQuestionCadenceBucket,
   isPeriodicBucket,
+  isTarbiyahPeriodPublishLocked,
   mergeSidePeriodSubmission,
   partitionQuestionsByPendingPriority,
   resolveActivePeriodKeyForQuestion,
@@ -119,6 +120,16 @@ export default function SadarEntryTab({
   const [sfxMuted, setSfxMuted] = useState<boolean>(() => isTarbiyahSfxMuted());
   const [particles, setParticles] = useState<TarbiyahFloatingParticle[]>([]);
   const particleIdRef = React.useRef(1);
+  const todayWallYmd = useMemo(() => getLocalPeriodKey("daily", getIstWallDate()), []);
+  const [selectedEvalDateYmd, setSelectedEvalDateYmd] = useState<string>(() =>
+    getLocalPeriodKey("daily", getIstWallDate())
+  );
+  const isPastEvalDate = selectedEvalDateYmd < todayWallYmd;
+  const evalNowMs = useMemo(() => {
+    if (!isPastEvalDate) return Date.now();
+    const parsed = Date.parse(`${selectedEvalDateYmd}T12:00:00+05:30`);
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+  }, [isPastEvalDate, selectedEvalDateYmd]);
 
   const handleToggleSfxMute = () => {
     setSfxMuted((prev) => {
@@ -201,11 +212,16 @@ export default function SadarEntryTab({
   );
 
   const classLockEval = evaluateParentEntryLockStatus(cycle, effectiveClass);
+  const isSelectedEvalDatePublishLocked = useMemo(
+    () => isTarbiyahPeriodPublishLocked(cycle, effectiveClass, selectedEvalDateYmd),
+    [cycle, effectiveClass, selectedEvalDateYmd]
+  );
+
   const getDraftScoreForPeriod = (rec: StudentTarbiyahRecord | undefined, q: TarbiyahCycle["questions"][number]) => {
     if (!rec) return undefined;
     const bucket = getQuestionCadenceBucket(q);
     if (isPeriodicBucket(bucket)) {
-      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher");
+      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalNowMs);
       return rec.periodLogs?.teacher?.[pk]?.[q.id]?.score;
     }
     return rec.teacherScores?.[q.id];
@@ -215,7 +231,7 @@ export default function SadarEntryTab({
     if (!rec) return false;
     const bucket = getQuestionCadenceBucket(q);
     if (isPeriodicBucket(bucket)) {
-      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher");
+      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalNowMs);
       return (rec.periodLogs?.teacher?.[pk]?.[q.id]?.bonusScore || 0) > 0;
     }
     return (rec.teacherBonusScores?.[q.id] || 0) > 0;
@@ -255,6 +271,7 @@ export default function SadarEntryTab({
         skippedDates: prev.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: prev.cadenceSchedules?.weekly?.skippedWeeks,
         cycle: prev,
+        nowMs: evalNowMs,
         studentMeta: {
           studentId: student.id,
           studentName: student.name,
@@ -413,6 +430,26 @@ export default function SadarEntryTab({
               {classLockEval.isLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
               <span>{classLockEval.isLocked ? `${effectiveClass} പാരന്റ് ലോക്ക് (അൺലോക്ക് ചെയ്യുക)` : `${effectiveClass} പാരന്റ് തുറന്നത്`}</span>
             </button>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="വിലയിരുത്തൽ തീയതി"
+                value={selectedEvalDateYmd}
+                min={String(cycle.startDate || "").slice(0, 10) || undefined}
+                max={todayWallYmd}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val) setSelectedEvalDateYmd(val > todayWallYmd ? todayWallYmd : val);
+                }}
+                className={`min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
+              />
+              {isSelectedEvalDatePublishLocked && (
+                <span className="px-2.5 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-[11px] font-extrabold text-amber-800 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>പബ്ലിഷ് ലോക്ക് (സദറിന് തിരുത്താം)</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -703,7 +740,40 @@ export default function SadarEntryTab({
 
                     {studentRoleView === "teacher" ? (
                       (() => {
-                        const part = partitionQuestionsByPendingPriority(cycle.questions || [], rec, "teacher", cycle);
+                        const basePart = partitionQuestionsByPendingPriority(cycle.questions || [], rec, "teacher", cycle, evalNowMs);
+                        const part = isPastEvalDate
+                          ? (() => {
+                              const skippedDaily = new Set(cycle.cadenceSchedules?.daily?.skippedDates || []);
+                              const skippedWeekly = new Set(cycle.cadenceSchedules?.weekly?.skippedWeeks || []);
+                              const nextOpen = [...basePart.fixedOpen];
+                              const nextPending = [...basePart.pendingPriority];
+                              const nextCompleted = [...basePart.completedCurrent];
+                              const remainingClosed: typeof basePart.lockedOrClosed = [];
+                              basePart.lockedOrClosed.forEach((item) => {
+                                const pk = resolveActivePeriodKeyForQuestion(cycle, item.q, "teacher", evalNowMs);
+                                const isSkipped =
+                                  (item.bucket === "daily" && skippedDaily.has(pk)) ||
+                                  (item.bucket === "weekly" && skippedWeekly.has(pk)) ||
+                                  (cycle.cadenceSchedules?.[item.bucket]?.skippedSlots || []).includes(pk);
+                                if (!isSkipped) {
+                                  const existingVal = getDraftScoreForPeriod(rec, item.q);
+                                  const sub = typeof existingVal === "number";
+                                  const openItem = { ...item, avail: { ...item.avail, isOpen: true }, submittedCurrent: sub };
+                                  nextOpen.push(openItem);
+                                  if (sub) nextCompleted.push(openItem);
+                                  else nextPending.push(openItem);
+                                } else {
+                                  remainingClosed.push(item);
+                                }
+                              });
+                              return {
+                                fixedOpen: nextOpen,
+                                pendingPriority: nextPending,
+                                completedCurrent: nextCompleted,
+                                lockedOrClosed: remainingClosed,
+                              };
+                            })()
+                          : basePart;
                         const orderedActive = part.fixedOpen;
                         const timeline = buildPeriodHistoryTimeline(rec, "teacher", cycle, 8);
                         return (

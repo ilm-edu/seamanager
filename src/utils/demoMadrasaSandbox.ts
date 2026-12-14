@@ -62,6 +62,7 @@ import {
   getQuestionCadenceBucket,
   isPeriodicBucket,
   evaluateParentCategorySubmitLock,
+  isTarbiyahPeriodPublishLocked,
 } from "./tarbiyahCadence";
 import { scrubRecordForParentView } from "./tarbiyahEngine";
 
@@ -1000,6 +1001,7 @@ export function getDemoTarbiyahCycle(): TarbiyahCycle {
     },
     allowUsthadParentUnlock: false,
     allowParentEditBeforeDeadline: false,
+    allowBackdatedEntries: true,
     classParentOverrides: {},
     unlockedParentStudentIds: {},
     questions: sampleQuestions,
@@ -1086,6 +1088,7 @@ export function getDemoTarbiyahCyclesList(): TarbiyahCycle[] {
     },
     allowUsthadParentUnlock: false,
     allowParentEditBeforeDeadline: false,
+    allowBackdatedEntries: true,
     classParentOverrides: {
       "Class 1": {
         isOpen: true,
@@ -2303,19 +2306,40 @@ export function applyDemoUsthadSyncPatch(
     if (usthad.permissions?.canUnlockParentEntry !== true || tarCycle.allowUsthadParentUnlock !== true) {
       return { success: false, error: "പാരന്റ് എൻട്രി അൺലോക്ക് ചെയ്യാൻ സദർ ഉസ്താദിന്റെ അനുമതി ആവശ്യമാണ്." };
     }
-    if (payload.scope === "student" && payload.studentId) {
+    const cleanTargetPk =
+      typeof payload.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
+        ? payload.targetPeriodKey.trim()
+        : undefined;
+    if (
+      payload.isOpen !== false &&
+      cleanTargetPk &&
+      isTarbiyahPeriodPublishLocked(tarCycle, targetCls, cleanTargetPk)
+    ) {
+      return {
+        success: false,
+        error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതി അൺലോക്ക് ചെയ്യാനാകില്ല.",
+      };
+    }
+    const targetIds: string[] = Array.isArray(payload.studentIds)
+      ? payload.studentIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : payload.studentId
+      ? [String(payload.studentId).trim()]
+      : [];
+    if ((payload.scope === "student" || targetIds.length > 0) && targetIds.length > 0) {
       const nextStudentsMap = { ...(tarCycle.unlockedParentStudentIds || {}) };
-      if (payload.isOpen === false) {
-        delete nextStudentsMap[String(payload.studentId)];
-      } else {
-        nextStudentsMap[String(payload.studentId)] = {
-          unlockedAt: nowIso,
-          unlockedUntil: payload.extendedUntil || undefined,
-          unlockedById: usthad.id,
-          unlockedByName: usthad.name,
-          targetPeriodKey: payload.targetPeriodKey || undefined,
-        };
-      }
+      targetIds.forEach((sid) => {
+        if (payload.isOpen === false) {
+          delete nextStudentsMap[sid];
+        } else {
+          nextStudentsMap[sid] = {
+            unlockedAt: nowIso,
+            unlockedUntil: payload.extendedUntil || undefined,
+            unlockedById: usthad.id,
+            unlockedByName: usthad.name,
+            ...(cleanTargetPk ? { targetPeriodKey: cleanTargetPk } : {}),
+          };
+        }
+      });
       tarCycle.unlockedParentStudentIds = nextStudentsMap;
     } else {
       const nextClsMap = { ...(tarCycle.classParentOverrides || {}) };
@@ -2328,6 +2352,7 @@ export function applyDemoUsthadSyncPatch(
           unlockedAt: nowIso,
           unlockedById: usthad.id,
           unlockedByName: usthad.name,
+          ...(cleanTargetPk ? { targetPeriodKey: cleanTargetPk } : {}),
         };
       }
       tarCycle.classParentOverrides = nextClsMap;
@@ -2852,16 +2877,22 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
           studentObj.id,
           cad,
           Date.now(),
-          lockEval.isLocked
+          lockEval.isLocked,
+          cls
         );
         categoryLocks[cad] = {
           isSubmittedForPeriod: ev.isSubmittedForPeriod,
           isCategoryLocked: ev.isCategoryLocked,
           hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+          ...(ev.hasPastPeriodUnlock ? { hasPastPeriodUnlock: true } : {}),
+          ...(ev.isCurrentPeriodPublishLocked ? { isCurrentPeriodPublishLocked: true } : {}),
+          ...(ev.unlockedTargetPeriodKey ? { unlockedTargetPeriodKey: ev.unlockedTargetPeriodKey } : {}),
           lastSubmittedAt: ev.lastSubmittedAt,
         };
       });
-      const anyCategoryUnlock = cadencesPresent.some((cad) => categoryLocks[cad].hasPostSubmitUnlock);
+      const anyCategoryUnlock = cadencesPresent.some(
+        (cad) => categoryLocks[cad].hasPostSubmitUnlock || categoryLocks[cad].hasPastPeriodUnlock
+      );
       const allCategoriesLocked =
         cadencesPresent.length > 0
           ? cadencesPresent.every((cad) => categoryLocks[cad].isCategoryLocked)
@@ -2871,12 +2902,19 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
             );
 
       const studentOv = tc.unlockedParentStudentIds?.[studentObj.id];
+      const clsOv = tc.classParentOverrides?.[cls];
       const hasPostSubmitUnlock =
         anyCategoryUnlock ||
         Boolean(
           studentOv?.unlockedAt &&
             (!studentOv.unlockedUntil || !isDeadlineExpired(studentOv.unlockedUntil)) &&
             (!rawRec?.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
+        ) ||
+        Boolean(
+          clsOv?.isOpen &&
+            clsOv?.unlockedAt &&
+            (!clsOv.extendedUntil || !isDeadlineExpired(clsOv.extendedUntil)) &&
+            (!rawRec?.parentEvaluatedAt || new Date(clsOv.unlockedAt).getTime() > new Date(rawRec.parentEvaluatedAt).getTime())
         );
 
       const safeRec = scrubRecordForParentView(tc, rawRec);
@@ -2897,6 +2935,7 @@ export function buildDemoParentStudentPayload(studentObj: Student) {
         cadenceSchedules: tc.cadenceSchedules,
         resultPublishConfig: tc.resultPublishConfig,
         allowParentEditBeforeDeadline: Boolean(tc.allowParentEditBeforeDeadline),
+        allowBackdatedEntries: tc.allowBackdatedEntries !== false,
         isParentWindowOpen: visEval.status === "visible" && !lockEval.isLocked,
         isTeacherWindowOpen: tc.isTeacherWindowOpen !== false,
         isPublishedBySadar: isPublished,

@@ -1,5 +1,6 @@
 import {
   computeTarbiyahNamazBreakdown,
+  normalizeTarbiyahClassName,
   type StudentTarbiyahRecord,
   type TarbiyahCadenceBucketKey,
   type TarbiyahCycle,
@@ -202,6 +203,255 @@ export function resolvePeriodKeyBucket(pk: string): TarbiyahCadenceBucketKey | n
   if (/^\d{4}-\d{2}$/.test(pk)) return "monthly";
   if (pk === "term") return "term";
   return null;
+}
+
+export function getIsoWeekBoundsYmd(weekKey: string): { startYmd: string; endYmd: string } | null {
+  const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || "").trim());
+  if (!m) return null;
+  const isoYear = Number(m[1]);
+  const isoWeek = Number(m[2]);
+  if (!Number.isFinite(isoYear) || !Number.isFinite(isoWeek) || isoWeek < 1 || isoWeek > 53) {
+    return null;
+  }
+  const jan4 = new Date(isoYear, 0, 4);
+  const jan4IsoDay = jan4.getDay() || 7;
+  const week1Monday = new Date(isoYear, 0, 4 - (jan4IsoDay - 1));
+  const targetMonday = new Date(
+    week1Monday.getFullYear(),
+    week1Monday.getMonth(),
+    week1Monday.getDate() + (isoWeek - 1) * 7
+  );
+  const targetSunday = new Date(
+    targetMonday.getFullYear(),
+    targetMonday.getMonth(),
+    targetMonday.getDate() + 6
+  );
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { startYmd: fmt(targetMonday), endYmd: fmt(targetSunday) };
+}
+
+export function resolvePeriodKeyDateBounds(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  periodKey: string
+): { startYmd: string; endYmd: string } | null {
+  const pk = String(periodKey || "").trim();
+  if (!pk) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pk)) {
+    return { startYmd: pk, endYmd: pk };
+  }
+  if (/^\d{4}-W\d{2}$/.test(pk)) {
+    const ovMap = cycle?.cadenceSchedules?.weekly?.weekOverrides?.[pk];
+    const candStart = ovMap?.parent?.startYmd || ovMap?.teacher?.startYmd;
+    const candEnd = ovMap?.parent?.endYmd || ovMap?.teacher?.endYmd;
+    if (candStart && candEnd) {
+      return candStart <= candEnd ? { startYmd: candStart, endYmd: candEnd } : { startYmd: candEnd, endYmd: candStart };
+    }
+    return getIsoWeekBoundsYmd(pk);
+  }
+  const bucket = resolvePeriodKeyBucket(pk);
+  if (bucket && isCustomIntervalBucket(bucket)) {
+    const slots = enumerateBucketIntervalSlots(cycle, bucket);
+    const hit = slots.find((s) => s.slotKey === pk);
+    if (hit) {
+      return { startYmd: hit.startYmd, endYmd: hit.endYmd };
+    }
+    if (bucket === "monthly" && /^\d{4}-\d{2}$/.test(pk)) {
+      const [yStr, mStr] = pk.split("-");
+      const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
+      return { startYmd: `${pk}-01`, endYmd: `${pk}-${String(lastDay).padStart(2, "0")}` };
+    }
+  }
+  if (pk === "term") {
+    const s = String(cycle?.startDate || "").slice(0, 10);
+    const e = String(cycle?.endDate || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && /^\d{4}-\d{2}-\d{2}$/.test(e)) {
+      return s <= e ? { startYmd: s, endYmd: e } : { startYmd: e, endYmd: s };
+    }
+  }
+  return null;
+}
+
+export function doesPeriodKeyOverlapDateRange(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  periodKey: string,
+  fromDateRaw?: string | null,
+  toDateRaw?: string | null
+): boolean {
+  const fromYmd = String(fromDateRaw || "").trim().slice(0, 10);
+  const toYmd = String(toDateRaw || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
+    return false;
+  }
+  const s = fromYmd <= toYmd ? fromYmd : toYmd;
+  const e = fromYmd <= toYmd ? toYmd : fromYmd;
+  if (periodKey === "term") {
+    const cycEnd = String(cycle?.endDate || "").trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cycEnd)) {
+      return e >= cycEnd;
+    }
+    return false;
+  }
+  const bounds = resolvePeriodKeyDateBounds(cycle, periodKey);
+  if (!bounds) return false;
+  return bounds.startYmd <= e && bounds.endYmd >= s;
+}
+
+export function getMatchingPublishLockCheckpoint(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKeyOrYmd: string | null | undefined
+): TarbiyahPublishCheckpoint | null {
+  if (!cycle || !periodKeyOrYmd) return null;
+  const history = Array.isArray(cycle.publishHistory) ? cycle.publishHistory : [];
+  if (history.length === 0) return null;
+  const normCls = classLevel ? normalizeTarbiyahClassName(classLevel) : "";
+  const pk = String(periodKeyOrYmd).trim();
+
+  for (let i = history.length - 1; i >= 0; i--) {
+    const cp = history[i];
+    if (!cp || cp.isLocked === false) continue;
+    const fromYmd = String(cp.fromDate || "").trim().slice(0, 10);
+    const toYmd = String(cp.toDate || "").trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) continue;
+    const cpCls = String(cp.classLevel || "ALL").trim();
+    const classMatches =
+      !normCls ||
+      cpCls === "ALL" ||
+      normalizeTarbiyahClassName(cpCls) === normCls;
+    if (!classMatches) continue;
+    if (doesPeriodKeyOverlapDateRange(cycle, pk, fromYmd, toYmd)) {
+      return cp;
+    }
+  }
+  return null;
+}
+
+export function isTarbiyahPeriodPublishLocked(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKeyOrYmd: string | null | undefined
+): boolean {
+  return Boolean(getMatchingPublishLockCheckpoint(cycle, classLevel, periodKeyOrYmd));
+}
+
+export function isTarbiyahPeriodBackdatedEditable(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKey: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!cycle || cycle.allowBackdatedEntries === false || !periodKey) return false;
+  if (isTarbiyahPeriodPublishLocked(cycle, classLevel, periodKey)) return false;
+
+  const pk = String(periodKey).trim();
+  const bucket = resolvePeriodKeyBucket(pk);
+  if (!bucket || bucket === "term") return false;
+
+  const todayYmd = getLocalPeriodKey("daily", getIstWallDate(nowMs));
+  const rawStart = String(cycle.parentStartDate || cycle.startDate || "").slice(0, 10);
+  const rawEnd = String(cycle.parentDeadline || cycle.endDate || "").slice(0, 10);
+  const maxAllowedYmd = rawEnd && /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd < todayYmd ? rawEnd : todayYmd;
+
+  if (bucket === "daily") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pk)) return false;
+    if (pk > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && pk < rawStart) return false;
+    const skipped = cycle.cadenceSchedules?.daily?.skippedDates || [];
+    return !skipped.includes(pk);
+  }
+
+  if (bucket === "weekly") {
+    const skipped = cycle.cadenceSchedules?.weekly?.skippedWeeks || [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
+    if (!bounds) return false;
+    if (bounds.startYmd > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+
+  if (isCustomIntervalBucket(bucket)) {
+    const skipped = cycle.cadenceSchedules?.[bucket]?.skippedSlots || [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
+    if (!bounds) return false;
+    if (bounds.startYmd > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+
+  return false;
+}
+
+export interface ActiveUnlockOverrideMatch {
+  source: "student" | "class";
+  unlockedAt: string;
+  unlockedAtMs: number;
+  until?: string;
+  unlockedByName?: string;
+  targetPeriodKey?: string;
+}
+
+export function getActiveUnlockOverridesForStudent(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  studentId: string,
+  classLevel?: string | null,
+  nowMs: number = Date.now()
+): ActiveUnlockOverrideMatch[] {
+  if (!cycle) return [];
+  const candidates: ActiveUnlockOverrideMatch[] = [];
+
+  const checkEntry = (
+    source: "student" | "class",
+    ov:
+      | {
+          isOpen?: boolean;
+          unlockedAt?: string;
+          unlockedUntil?: string;
+          extendedUntil?: string;
+          unlockedByName?: string;
+          targetPeriodKey?: string;
+        }
+      | undefined
+  ) => {
+    if (!ov) return;
+    if (source === "class" && ov.isOpen === false) return;
+    if (!ov.unlockedAt) return;
+    const until = ov.unlockedUntil || ov.extendedUntil;
+    if (until) {
+      const untilMs = parseBoundaryMs(until, true);
+      if (untilMs !== null && nowMs > untilMs) return;
+    }
+    const unlockedAtMs = Date.parse(ov.unlockedAt);
+    if (Number.isNaN(unlockedAtMs)) return;
+    const cleanTargetPk = typeof ov.targetPeriodKey === "string" ? ov.targetPeriodKey.trim() : "";
+    if (cleanTargetPk && isTarbiyahPeriodPublishLocked(cycle, classLevel, cleanTargetPk)) {
+      return;
+    }
+    candidates.push({
+      source,
+      unlockedAt: ov.unlockedAt,
+      unlockedAtMs,
+      ...(until ? { until } : {}),
+      ...(ov.unlockedByName ? { unlockedByName: ov.unlockedByName } : {}),
+      ...(cleanTargetPk ? { targetPeriodKey: cleanTargetPk } : {}),
+    });
+  };
+
+  if (studentId && cycle.unlockedParentStudentIds?.[studentId]) {
+    checkEntry("student", cycle.unlockedParentStudentIds[studentId]);
+  }
+  if (classLevel && cycle.classParentOverrides) {
+    const rawCls = String(classLevel).trim();
+    const normCls = normalizeTarbiyahClassName(rawCls);
+    const clsOv = cycle.classParentOverrides[normCls] || cycle.classParentOverrides[rawCls];
+    if (clsOv) {
+      checkEntry("class", clsOv);
+    }
+  }
+
+  return candidates.sort((a, b) => b.unlockedAtMs - a.unlockedAtMs);
 }
 
 export function resolveSlotDisplayLabel(
@@ -1979,6 +2229,8 @@ export interface ParentCategoryLockEval {
   isSubmittedForPeriod: boolean;
   isCategoryLocked: boolean;
   hasPostSubmitUnlock: boolean;
+  hasPastPeriodUnlock?: boolean;
+  isCurrentPeriodPublishLocked?: boolean;
   unlockedTargetPeriodKey?: string;
   allowPreDeadlineEdit: boolean;
   lastSubmittedAt?: string;
@@ -1991,10 +2243,12 @@ export function evaluateParentCategorySubmitLock(
   studentId: string,
   cadenceOrBucket: TarbiyahQuestionCadence | TarbiyahCadenceBucketKey,
   nowMs: number = Date.now(),
-  isWindowLocked: boolean = false
+  isWindowLocked: boolean = false,
+  classLevel?: string | null
 ): ParentCategoryLockEval {
   const bucket = coerceToBucketKey(cadenceOrBucket);
   const { cadence } = bucketToQuestionCadenceFields(bucket);
+  const effClassLevel = classLevel || rec?.classLevel;
   const catQuestions = sortQuestionsPinnedFirst(
     (questions || []).filter(
       (q) =>
@@ -2010,10 +2264,12 @@ export function evaluateParentCategorySubmitLock(
 
   let lastSubmittedAt: string | undefined;
   let maxSubMs = NaN;
+  const activePk = isPeriodicBucket(bucket)
+    ? resolveActivePeriodKeyForQuestion(cycle, bucket, "parent", nowMs)
+    : "term";
 
   if (isPeriodicBucket(bucket)) {
-    const pk = resolveActivePeriodKeyForQuestion(cycle, bucket, "parent", nowMs);
-    const periodMap = rec?.periodLogs?.parent?.[pk] || {};
+    const periodMap = rec?.periodLogs?.parent?.[activePk] || {};
     catQuestions.forEach((q) => {
       const entry = periodMap[q.id];
       if (!entry) return;
@@ -2046,46 +2302,64 @@ export function evaluateParentCategorySubmitLock(
         )
       : fixedOpen.length > 0 && pendingPriority.length === 0;
 
-  const studentOv = cycle?.unlockedParentStudentIds?.[studentId] as
-    | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string; targetPeriodKey?: string }
-    | undefined;
-  const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
-  const ovUntilMs = ovUntil ? parseBoundaryMs(ovUntil, true) : null;
-  const isOvActive = Boolean(studentOv?.unlockedAt && (ovUntilMs === null || nowMs <= ovUntilMs));
-  const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
-  const rawTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
-  const matchesBucketTargetPk =
-    !rawTargetPk ||
-    (bucket === "term" ? rawTargetPk === "term" : doesPeriodKeyMatchBucket(bucket, rawTargetPk));
+  const isCurrentPeriodPublishLocked = isTarbiyahPeriodPublishLocked(cycle, effClassLevel, activePk);
 
-  let targetSubMs = maxSubMs;
-  if (rawTargetPk && matchesBucketTargetPk) {
+  const getTargetSubMs = (rawTargetPk: string): number => {
+    if (!rawTargetPk) return maxSubMs;
     if (rawTargetPk === "term") {
-      targetSubMs = rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
-    } else {
-      let latestTargetTs = NaN;
-      const targetPeriodMap = rec?.periodLogs?.parent?.[rawTargetPk] || {};
-      catQuestions.forEach((q) => {
-        const ent = targetPeriodMap[q.id];
-        const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
-        if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
-          latestTargetTs = ts;
+      return rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
+    }
+    let latestTargetTs = NaN;
+    const targetPeriodMap = rec?.periodLogs?.parent?.[rawTargetPk] || {};
+    catQuestions.forEach((q) => {
+      const ent = targetPeriodMap[q.id];
+      const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+      if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
+        latestTargetTs = ts;
+      }
+    });
+    return latestTargetTs;
+  };
+
+  const activeOverrides = getActiveUnlockOverridesForStudent(cycle, studentId, effClassLevel, nowMs);
+  let hasPostSubmitUnlock = false;
+  let hasPastPeriodUnlock = false;
+  let unlockedTargetPeriodKey: string | undefined;
+
+  for (const ov of activeOverrides) {
+    const rawTargetPk = ov.targetPeriodKey || "";
+    const matchesBucketTargetPk =
+      !rawTargetPk ||
+      (bucket === "term" ? rawTargetPk === "term" : doesPeriodKeyMatchBucket(bucket, rawTargetPk));
+    if (!matchesBucketTargetPk) continue;
+
+    const targetPkToCheck = rawTargetPk || activePk;
+    if (isTarbiyahPeriodPublishLocked(cycle, effClassLevel, targetPkToCheck)) continue;
+
+    const targetSubMs = getTargetSubMs(rawTargetPk);
+    const isNewerThanSubmit = Number.isNaN(targetSubMs) || ov.unlockedAtMs > targetSubMs;
+    if (!isNewerThanSubmit) continue;
+
+    if (!rawTargetPk || rawTargetPk === activePk) {
+      if (!isCurrentPeriodPublishLocked) {
+        hasPostSubmitUnlock = true;
+        if (rawTargetPk && !unlockedTargetPeriodKey) {
+          unlockedTargetPeriodKey = rawTargetPk;
         }
-      });
-      targetSubMs = latestTargetTs;
+      }
+    } else {
+      hasPastPeriodUnlock = true;
+      if (!unlockedTargetPeriodKey) {
+        unlockedTargetPeriodKey = rawTargetPk;
+      }
     }
   }
 
-  const hasPostSubmitUnlock = Boolean(
-    isOvActive &&
-      matchesBucketTargetPk &&
-      !Number.isNaN(unlockedAtMs) &&
-      (Number.isNaN(targetSubMs) || unlockedAtMs > targetSubMs)
-  );
-
-  const allowPreDeadlineEdit = Boolean(cycle?.allowParentEditBeforeDeadline) && !isWindowLocked;
+  const allowPreDeadlineEdit =
+    Boolean(cycle?.allowParentEditBeforeDeadline) && !isWindowLocked && !isCurrentPeriodPublishLocked;
   const isCategoryLocked = Boolean(
-    isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit
+    isCurrentPeriodPublishLocked ||
+      (isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit)
   );
 
   return {
@@ -2099,7 +2373,9 @@ export function evaluateParentCategorySubmitLock(
     isSubmittedForPeriod,
     isCategoryLocked,
     hasPostSubmitUnlock,
-    unlockedTargetPeriodKey: hasPostSubmitUnlock && rawTargetPk && matchesBucketTargetPk ? rawTargetPk : undefined,
+    hasPastPeriodUnlock,
+    isCurrentPeriodPublishLocked,
+    unlockedTargetPeriodKey,
     allowPreDeadlineEdit,
     lastSubmittedAt,
   };
@@ -2358,10 +2634,11 @@ export function computeTarbiyahHomePrioritySummary(
       isWindowClosed
     );
 
-    if (catEval.hasPostSubmitUnlock) hasUnlockedEdit = true;
+    if (catEval.hasPostSubmitUnlock || catEval.hasPastPeriodUnlock) hasUnlockedEdit = true;
 
     const isOpenForAction =
       !isWindowClosed &&
+      !catEval.isCurrentPeriodPublishLocked &&
       catEval.fixedOpen.length > 0 &&
       (!catEval.isSubmittedForPeriod || catEval.hasPostSubmitUnlock || catEval.allowPreDeadlineEdit);
 

@@ -14,6 +14,8 @@ import {
 import type { StudentTarbiyahRecord, TarbiyahCycle, TarbiyahQuestion } from "../../types";
 import {
   buildParentDayInactivePreviewQuestions,
+  isTarbiyahPeriodBackdatedEditable,
+  isTarbiyahPeriodPublishLocked,
   type ParentProgramCalendarSummary,
   type ParentProgramDayCell,
 } from "../../utils/tarbiyahCadence";
@@ -28,6 +30,7 @@ interface ParentProgramCalendarPanelProps {
   upcomingDays: ParentProgramDayCell[];
   summary: ParentProgramCalendarSummary;
   todayYmd: string;
+  classLevel?: string;
   isPublishedBySadar: boolean;
   showTeacherMarks: boolean;
   showQuestionBreakdown: boolean;
@@ -46,6 +49,7 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
   record,
   days,
   upcomingDays,
+  classLevel,
   isPublishedBySadar,
   showTeacherMarks,
   showQuestionBreakdown,
@@ -179,7 +183,17 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
                     return <div key={`empty_${sec.monthKey}_${cIdx}`} className="min-h-[58px]" />;
                   }
                   const isSel = selectedDay?.ymd === cell.ymd;
-                  const isUnlockedDay = Boolean(unlockedTargetPeriodKey && cell.ymd === unlockedTargetPeriodKey);
+                  const isDayPublishLocked = isTarbiyahPeriodPublishLocked(cycle, classLevel, cell.ymd);
+                  const isUnlockedDay = Boolean(
+                    !isDayPublishLocked && unlockedTargetPeriodKey && cell.ymd === unlockedTargetPeriodKey
+                  );
+                  const isDayBackdatedOpen = Boolean(
+                    !isDayPublishLocked &&
+                      !cell.isToday &&
+                      !cell.isFuture &&
+                      !cell.isHoliday &&
+                      isTarbiyahPeriodBackdatedEditable(cycle, classLevel, cell.ymd)
+                  );
                   const cellTone = isUnlockedDay
                     ? "bg-emerald-50 border-emerald-500 text-emerald-950 ring-2 ring-emerald-500/70 hover:bg-emerald-100"
                     : cell.status === "completed" || cell.status === "today_completed"
@@ -203,20 +217,33 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
                       key={cell.ymd}
                       type="button"
                       onClick={() => setSelectedDay(cell)}
-                      title={`${cell.labelMl} · ${cell.dateLabel} (${cell.weekdayMl})${isUnlockedDay ? " · തിരുത്താൻ അൺലോക്ക് ചെയ്തു" : ""}`}
+                      title={`${cell.labelMl} · ${cell.dateLabel} (${cell.weekdayMl})${
+                        isDayPublishLocked
+                          ? " · സദർ പബ്ലിഷ് ലോക്ക്"
+                          : isUnlockedDay
+                          ? " · തിരുത്താൻ അൺലോക്ക് ചെയ്തു"
+                          : isDayBackdatedOpen
+                          ? " · രേഖപ്പെടുത്താൻ / തിരുത്താൻ തുറന്നിരിക്കുന്നു"
+                          : ""
+                      }`}
                       className={`min-h-[60px] p-1 sm:p-1.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between tabular-nums ${cellTone} ${
                         isSel ? "ring-2 ring-slate-900 border-slate-900" : ""
                       }`}
                     >
                       <div className="w-full flex items-center justify-between gap-0.5">
                         <span className="text-[11px] font-extrabold leading-none">{cell.dayNum}</span>
-                        {cell.status === "completed" || cell.status === "today_completed" ? (
-                          <Check className="w-3 h-3 text-emerald-700 shrink-0" />
-                        ) : cell.status === "today_pending" ? (
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-600 shrink-0" />
-                        ) : cell.status === "holiday" ? (
-                          <span className="text-[8px] font-bold text-indigo-700 leading-none">അ</span>
-                        ) : null}
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {isDayPublishLocked && (
+                            <Lock className="w-2.5 h-2.5 text-amber-700 shrink-0" />
+                          )}
+                          {cell.status === "completed" || cell.status === "today_completed" ? (
+                            <Check className="w-3 h-3 text-emerald-700 shrink-0" />
+                          ) : cell.status === "today_pending" ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 shrink-0" />
+                          ) : cell.status === "holiday" ? (
+                            <span className="text-[8px] font-bold text-indigo-700 leading-none">അ</span>
+                          ) : null}
+                        </div>
                       </div>
 
                       {hasAttendedPts ? (
@@ -313,106 +340,143 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
       )}
 
       {/* Selected Day Read-Only / Inactive Preview Modal (Bottom Sheet on Mobile) */}
-      {selectedDay && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setSelectedDay(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
-          >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-sm font-extrabold text-slate-900 truncate">
-                  {selectedDay.labelMl} · {selectedDay.dateLabel} ({selectedDay.weekdayMl})
-                </h3>
-                <p className="text-[11px] font-semibold text-slate-500 mt-0.5 flex items-center gap-1">
-                  <Lock className="w-3 h-3 shrink-0 text-slate-400" />
-                  <span>
-                    {selectedDay.isFuture
-                      ? "വരാനിരിക്കുന്ന ദിനം · വായിക്കാൻ മാത്രം (Inactive)"
-                      : selectedDay.isToday
-                      ? "ഇന്നത്തെ ദിനം · പ്രിവ്യൂ (Inactive)"
-                      : "കഴിഞ്ഞ ദിനം · വായിക്കാൻ മാത്രം (Inactive)"}
-                  </span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedDay(null)}
-                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center hover:bg-slate-100 cursor-pointer shrink-0"
-                aria-label="അടയ്ക്കുക"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {selectedDay && (() => {
+        const isSelectedPublishLocked = isTarbiyahPeriodPublishLocked(cycle, classLevel, selectedDay.ymd);
+        const isSelectedUnlocked = Boolean(
+          !isSelectedPublishLocked && unlockedTargetPeriodKey && selectedDay.ymd === unlockedTargetPeriodKey
+        );
+        const isSelectedBackdatedOpen = Boolean(
+          !selectedDay.isFuture &&
+            !selectedDay.isHoliday &&
+            !isSelectedPublishLocked &&
+            isTarbiyahPeriodBackdatedEditable(cycle, classLevel, selectedDay.ymd)
+        );
+        const showTodayJumpBtn = Boolean(
+          selectedDay.isToday && isTodayStillOpen && onJumpToTodayEntry && !isSelectedPublishLocked && !isSelectedUnlocked
+        );
+        const canEditSelectedDay = Boolean(
+          onEditUnlockedDay &&
+            !selectedDay.isFuture &&
+            !selectedDay.isHoliday &&
+            !isSelectedPublishLocked &&
+            (isSelectedUnlocked || (isSelectedBackdatedOpen && !showTodayJumpBtn))
+        );
 
-            <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 text-xs">
-              {/* Day Points & Cumulative Summary */}
-              {(selectedDay.hasParentSubmission || selectedDay.teacherPoints !== null) && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200 tabular-nums">
-                  <div>
-                    <span className="text-[10px] font-bold text-emerald-900 block">അന്നത്തെ രക്ഷിതാവ്</span>
-                    <span className="font-mono text-sm font-black text-emerald-700">
-                      {selectedDay.parentPoints} / {selectedDay.parentMaxPoints} pt
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setSelectedDay(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                    {selectedDay.labelMl} · {selectedDay.dateLabel} ({selectedDay.weekdayMl})
+                  </h3>
+                  <p className="text-[11px] font-semibold text-slate-500 mt-0.5 flex items-center gap-1">
+                    <Lock className={`w-3 h-3 shrink-0 ${isSelectedPublishLocked ? "text-amber-600" : "text-slate-400"}`} />
+                    <span>
+                      {isSelectedPublishLocked
+                        ? "സദർ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്കാണ്"
+                        : isSelectedUnlocked || isSelectedBackdatedOpen
+                        ? "രേഖപ്പെടുത്താനും തിരുത്താനും തുറന്നിരിക്കുന്നു"
+                        : selectedDay.isFuture
+                        ? "വരാനിരിക്കുന്ന ദിനം · വായിക്കാൻ മാത്രം (Inactive)"
+                        : selectedDay.isToday
+                        ? "ഇന്നത്തെ ദിനം · പ്രിവ്യൂ (Inactive)"
+                        : "കഴിഞ്ഞ ദിനം · വായിക്കാൻ മാത്രം (Inactive)"}
                     </span>
-                  </div>
-                  {selectedDay.teacherPoints !== null && (
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDay(null)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center hover:bg-slate-100 cursor-pointer shrink-0"
+                  aria-label="അടയ്ക്കുക"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 text-xs">
+                {/* Day Points & Cumulative Summary */}
+                {(selectedDay.hasParentSubmission || selectedDay.teacherPoints !== null) && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200 tabular-nums">
                     <div>
-                      <span className="text-[10px] font-bold text-indigo-900 block">അന്നത്തെ ഉസ്താദ്</span>
-                      <span className="font-mono text-sm font-black text-indigo-700">
-                        {selectedDay.teacherPoints}
-                        {selectedDay.teacherMaxPoints ? ` / ${selectedDay.teacherMaxPoints}` : ""} pt
+                      <span className="text-[10px] font-bold text-emerald-900 block">അന്നത്തെ രക്ഷിതാവ്</span>
+                      <span className="font-mono text-sm font-black text-emerald-700">
+                        {selectedDay.parentPoints} / {selectedDay.parentMaxPoints} pt
                       </span>
                     </div>
-                  )}
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-600 block">അതുവരെ ആകെ</span>
-                    <span className="font-mono text-sm font-black text-slate-900">
-                      {selectedDay.cumulativeCombinedPoints !== null
-                        ? selectedDay.cumulativeCombinedPoints
-                        : selectedDay.cumulativeParentPoints}{" "}
-                      pt
-                    </span>
+                    {selectedDay.teacherPoints !== null && (
+                      <div>
+                        <span className="text-[10px] font-bold text-indigo-900 block">അന്നത്തെ ഉസ്താദ്</span>
+                        <span className="font-mono text-sm font-black text-indigo-700">
+                          {selectedDay.teacherPoints}
+                          {selectedDay.teacherMaxPoints ? ` / ${selectedDay.teacherMaxPoints}` : ""} pt
+                        </span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-600 block">അതുവരെ ആകെ</span>
+                      <span className="font-mono text-sm font-black text-slate-900">
+                        {selectedDay.cumulativeCombinedPoints !== null
+                          ? selectedDay.cumulativeCombinedPoints
+                          : selectedDay.cumulativeParentPoints}{" "}
+                        pt
+                      </span>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {selectedDay.isHoliday && (
-                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold text-xs">
-                  ഈ ദിവസം പ്രോഗ്രാമിൽ അവധി / ഒഴിവാക്കിയ ദിനമായി രേഖപ്പെടുത്തിയിരിക്കുന്നു.
-                </div>
-              )}
+                {selectedDay.isHoliday && (
+                  <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold text-xs">
+                    ഈ ദിവസം പ്രോഗ്രാമിൽ അവധി / ഒഴിവാക്കിയ ദിനമായി രേഖപ്പെടുത്തിയിരിക്കുന്നു.
+                  </div>
+                )}
 
-              {unlockedTargetPeriodKey && selectedDay.ymd === unlockedTargetPeriodKey && onEditUnlockedDay && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ymd = selectedDay.ymd;
-                    setSelectedDay(null);
-                    onEditUnlockedDay(ymd);
-                  }}
-                  className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>ഈ ദിവസത്തെ തർബിയ്യത്ത് തിരുത്തുക / സമർപ്പിക്കുക</span>
-                </button>
-              )}
+                {isSelectedPublishLocked && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-bold text-xs flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>സദർ ഉസ്താദ് ഈ തീയതിയിലെ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നതിനാൽ തിരുത്താൻ കഴിയില്ല.</span>
+                  </div>
+                )}
 
-              {selectedDay.isToday && isTodayStillOpen && onJumpToTodayEntry && !(unlockedTargetPeriodKey && selectedDay.ymd === unlockedTargetPeriodKey) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedDay(null);
-                    onJumpToTodayEntry();
-                  }}
-                  className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>ഇന്നത്തെ ചോദ്യങ്ങൾ പൂരിപ്പിക്കാൻ പോവുക</span>
-                </button>
-              )}
+                {canEditSelectedDay && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ymd = selectedDay.ymd;
+                      setSelectedDay(null);
+                      onEditUnlockedDay!(ymd);
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>
+                      {isSelectedUnlocked
+                        ? "ഈ ദിവസത്തെ തർബിയ്യത്ത് തിരുത്തുക / സമർപ്പിക്കുക"
+                        : "ഈ ദിവസത്തെ തർബിയ്യത്ത് രേഖപ്പെടുത്തുക / തിരുത്തുക"}
+                    </span>
+                  </button>
+                )}
+
+                {showTodayJumpBtn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDay(null);
+                      onJumpToTodayEntry!();
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition shadow-2xs"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>ഇന്നത്തെ ചോദ്യങ്ങൾ പൂരിപ്പിക്കാൻ പോവുക</span>
+                  </button>
+                )}
 
               {selectedDayQuestions.length === 0 ? (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-slate-500 font-semibold">
@@ -491,8 +555,9 @@ export const ParentProgramCalendarPanel: React.FC<ParentProgramCalendarPanelProp
               )}
             </div>
           </div>
-        </div>
-      )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

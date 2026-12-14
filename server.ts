@@ -2130,10 +2130,23 @@ function mergeTarbiyahCyclesSafely(
     }
   });
 
+  const mergedClassOverrides: Record<string, any> = {
+    ...(existingCycle.classParentOverrides || {}),
+  };
+  Object.entries(incomingCycle.classParentOverrides || {}).forEach(([clsKey, ov]: [string, any]) => {
+    const prevOv = mergedClassOverrides[clsKey];
+    const inTs = ov?.unlockedAt ? Date.parse(String(ov.unlockedAt)) : 0;
+    const prevTs = prevOv?.unlockedAt ? Date.parse(String(prevOv.unlockedAt)) : 0;
+    if (!prevOv || inTs >= prevTs) {
+      mergedClassOverrides[clsKey] = ov;
+    }
+  });
+
   return {
     ...incomingCycle,
     ...(Array.isArray(mergedHistory) ? { publishHistory: mergedHistory } : {}),
     ...(Object.keys(mergedUnlockedStudents).length > 0 ? { unlockedParentStudentIds: mergedUnlockedStudents } : {}),
+    ...(Object.keys(mergedClassOverrides).length > 0 ? { classParentOverrides: mergedClassOverrides } : {}),
     records: mergedRecords,
   };
 }
@@ -4335,7 +4348,51 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
       const currentCycleObj = targetCycleInList || rec.tarbiyahCycle;
       const existingClsMap = currentCycleObj?.records?.[targetCls] || {};
 
+      const targetCycleObjPre = currentCycleObj;
+      const requestedTeacherPk =
+        typeof (payload?.targetPeriodKey || payload?.targetPeriodYmd) === "string"
+          ? String(payload.targetPeriodKey || payload.targetPeriodYmd).trim()
+          : "";
+      if (requestedTeacherPk) {
+        if (isServerPeriodPublishLocked(targetCycleObjPre, targetCls, requestedTeacherPk)) {
+          res.status(403).json({
+            success: false,
+            error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതിയിൽ മാറ്റങ്ങൾ വരുത്താനാകില്ല.",
+          });
+          return;
+        }
+        const todayYmdServer = getServerIstClockInfo(Date.now()).todayServerYmd;
+        if (
+          /^\d{4}-\d{2}-\d{2}$/.test(requestedTeacherPk) &&
+          requestedTeacherPk < todayYmdServer &&
+          targetCycleObjPre?.allowBackdatedEntries === false
+        ) {
+          res.status(403).json({
+            success: false,
+            error: "പഴയ തീയതികളിലെ എൻട്രി സദർ ഉസ്താദ് അനുവദിച്ചിട്ടില്ല.",
+          });
+          return;
+        }
+      }
+
       const incomingRecs = payload?.records && typeof payload.records === "object" ? payload.records : {};
+      for (const [sid, r] of Object.entries(incomingRecs as Record<string, any>)) {
+        if (!r || !isCohortAllowedOnServer(matched, targetCls, r.division || "A")) continue;
+        const exStuRec = existingClsMap[sid];
+        const inLogs = r?.periodLogs?.teacher || {};
+        const exLogs = exStuRec?.periodLogs?.teacher || {};
+        for (const pk of Object.keys(inLogs)) {
+          const changed = JSON.stringify(inLogs[pk]) !== JSON.stringify(exLogs[pk]);
+          if (changed && isServerPeriodPublishLocked(targetCycleObjPre, targetCls, pk)) {
+            res.status(403).json({
+              success: false,
+              error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതിയിൽ മാറ്റങ്ങൾ വരുത്താനാകില്ല.",
+            });
+            return;
+          }
+        }
+      }
+
       const filteredRecs: Record<string, any> = {};
       const currentQuestions = Array.isArray(currentCycleObj?.questions) ? currentCycleObj.questions : [];
       Object.entries(incomingRecs).forEach(([sid, r]: [string, any]) => {
@@ -5067,32 +5124,47 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         return;
       }
 
-      const scope = payload?.scope === "student" ? "student" : "class";
+      const targetIdsRaw: string[] = Array.isArray(payload?.studentIds)
+        ? payload.studentIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+        : payload?.studentId
+        ? [String(payload.studentId).trim()]
+        : [];
+      const scope = payload?.scope === "student" || targetIdsRaw.length > 0 ? "student" : "class";
       const isRevoke = payload?.action === "revoke" || payload?.isOpen === false;
+      const cleanTargetPeriodKey =
+        typeof payload?.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
+          ? payload.targetPeriodKey.trim().slice(0, 32)
+          : undefined;
+
+      if (!isRevoke && cleanTargetPeriodKey && isServerPeriodPublishLocked(targetCycleObj, targetCls, cleanTargetPeriodKey)) {
+        res.status(403).json({
+          success: false,
+          error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതി അൺലോക്ക് ചെയ്യാനാകില്ല.",
+        });
+        return;
+      }
+
       if (scope === "student") {
-        const sid = String(payload?.studentId || "").trim();
         const scopedIds = new Set(filterStudentsForUsthadScope(rec.students || [], matched).map((s: any) => s.id));
-        if (!sid || !scopedIds.has(sid)) {
-          res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ വിദ്യാർത്ഥിയെ മാത്രമേ അൺലോക്ക് ചെയ്യാൻ കഴിയൂ." });
+        if (targetIdsRaw.length === 0 || targetIdsRaw.some((sid) => !scopedIds.has(sid))) {
+          res.status(403).json({ success: false, error: "നിങ്ങളുടെ ക്ലാസിലെ വിദ്യാർത്ഥികളെ മാത്രമേ അൺലോക്ക് ചെയ്യാൻ കഴിയൂ." });
           return;
         }
         targetCycleObj.unlockedParentStudentIds = targetCycleObj.unlockedParentStudentIds || {};
-        const cleanTargetPeriodKey =
-          typeof payload?.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
-            ? payload.targetPeriodKey.trim().slice(0, 32)
-            : undefined;
-        if (isRevoke) {
-          delete targetCycleObj.unlockedParentStudentIds[sid];
-        } else {
-          targetCycleObj.unlockedParentStudentIds[sid] = {
-            unlockedAt: nowIso,
-            unlockedUntil: payload?.extendedUntil ? String(payload.extendedUntil).trim() : undefined,
-            unlockedById: matched.id,
-            unlockedByName: matched.name,
-            reason: payload?.reason ? String(payload.reason).trim() : undefined,
-            ...(cleanTargetPeriodKey ? { targetPeriodKey: cleanTargetPeriodKey } : {}),
-          };
-        }
+        targetIdsRaw.forEach((sid) => {
+          if (isRevoke) {
+            delete targetCycleObj.unlockedParentStudentIds[sid];
+          } else {
+            targetCycleObj.unlockedParentStudentIds[sid] = {
+              unlockedAt: nowIso,
+              unlockedUntil: payload?.extendedUntil ? String(payload.extendedUntil).trim() : undefined,
+              unlockedById: matched.id,
+              unlockedByName: matched.name,
+              reason: payload?.reason ? String(payload.reason).trim() : undefined,
+              ...(cleanTargetPeriodKey ? { targetPeriodKey: cleanTargetPeriodKey } : {}),
+            };
+          }
+        });
       } else {
         targetCycleObj.classParentOverrides = targetCycleObj.classParentOverrides || {};
         if (isRevoke) {
@@ -5107,6 +5179,7 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
             unlockedAt: nowIso,
             unlockedById: matched.id,
             unlockedByName: matched.name,
+            ...(cleanTargetPeriodKey ? { targetPeriodKey: cleanTargetPeriodKey } : {}),
           };
         }
       }
@@ -5121,10 +5194,6 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
         targetCycleObj.id === rec.tarbiyahCycle?.id
       );
 
-      const cleanPayloadTargetPk =
-        typeof payload?.targetPeriodKey === "string" && payload.targetPeriodKey.trim()
-          ? payload.targetPeriodKey.trim().slice(0, 32)
-          : undefined;
       rec.pendingPatches = Array.isArray(rec.pendingPatches) ? rec.pendingPatches : [];
       rec.pendingPatches.push({
         id: patchId,
@@ -5138,14 +5207,15 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
           cycleId: targetCycleObj.id,
           scope,
           action: isRevoke ? "revoke" : "unlock",
-          studentId: payload?.studentId,
+          studentId: targetIdsRaw[0] || payload?.studentId,
+          ...(targetIdsRaw.length > 0 ? { studentIds: targetIdsRaw } : {}),
           isOpen: !isRevoke,
           extendedUntil: payload?.extendedUntil,
           unlockedAt: nowIso,
           unlockedById: matched.id,
           unlockedByName: matched.name,
           reason: payload?.reason,
-          ...(cleanPayloadTargetPk ? { targetPeriodKey: cleanPayloadTargetPk } : {}),
+          ...(cleanTargetPeriodKey ? { targetPeriodKey: cleanTargetPeriodKey } : {}),
         },
         createdAt: nowIso,
         appliedBySadar: false,
@@ -6042,6 +6112,198 @@ function doesServerPeriodKeyMatchBucket(bucket: string, logK: string): boolean {
   return false;
 }
 
+function resolveServerPeriodKeyBucket(pk: string): string | null {
+  if (!pk) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pk)) return "daily";
+  if (/^\d{4}-W\d{2}$/.test(pk)) return "weekly";
+  const nd = /^ND([2-6])-\d{2,}$/.exec(pk);
+  if (nd) return `every_${nd[1]}_days`;
+  if (/^BW-\d{2,}$/.test(pk)) return "biweekly";
+  if (/^\d{4}-\d{2}$/.test(pk)) return "monthly";
+  if (pk === "term") return "term";
+  return null;
+}
+
+function getServerIsoWeekBoundsYmd(weekKey: string): { startYmd: string; endYmd: string } | null {
+  const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || "").trim());
+  if (!m) return null;
+  const isoYear = Number(m[1]);
+  const isoWeek = Number(m[2]);
+  if (!Number.isFinite(isoYear) || !Number.isFinite(isoWeek) || isoWeek < 1 || isoWeek > 53) return null;
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4IsoDay = jan4.getUTCDay() || 7;
+  const week1Mon = new Date(Date.UTC(isoYear, 0, 4 - (jan4IsoDay - 1)));
+  const mon = new Date(week1Mon.getTime() + (isoWeek - 1) * 7 * 86400000);
+  const sun = new Date(mon.getTime() + 6 * 86400000);
+  return { startYmd: mon.toISOString().slice(0, 10), endYmd: sun.toISOString().slice(0, 10) };
+}
+
+function resolveServerPeriodKeyDateBounds(tc: any, periodKey: string): { startYmd: string; endYmd: string } | null {
+  const pk = String(periodKey || "").trim();
+  if (!pk) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pk)) return { startYmd: pk, endYmd: pk };
+  if (/^\d{4}-W\d{2}$/.test(pk)) {
+    const ov = tc?.cadenceSchedules?.weekly?.weekOverrides?.[pk];
+    const s = ov?.parent?.startYmd || ov?.teacher?.startYmd;
+    const e = ov?.parent?.endYmd || ov?.teacher?.endYmd;
+    if (s && e) return s <= e ? { startYmd: s, endYmd: e } : { startYmd: e, endYmd: s };
+    return getServerIsoWeekBoundsYmd(pk);
+  }
+  const bucket = resolveServerPeriodKeyBucket(pk);
+  if (bucket && isServerCustomIntervalBucket(bucket)) {
+    const slots = enumerateServerBucketSlots(tc, bucket, getServerIstClockInfo().todayServerYmd);
+    const hit = slots.find((sl) => sl.slotKey === pk);
+    if (hit) return { startYmd: hit.startYmd, endYmd: hit.endYmd };
+    if (bucket === "monthly" && /^\d{4}-\d{2}$/.test(pk)) {
+      const [yStr, mStr] = pk.split("-");
+      const lastDay = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+      return { startYmd: `${pk}-01`, endYmd: `${pk}-${String(lastDay).padStart(2, "0")}` };
+    }
+  }
+  if (pk === "term") {
+    const s = String(tc?.startDate || "").slice(0, 10);
+    const e = String(tc?.endDate || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && /^\d{4}-\d{2}-\d{2}$/.test(e)) {
+      return s <= e ? { startYmd: s, endYmd: e } : { startYmd: e, endYmd: s };
+    }
+  }
+  return null;
+}
+
+function doesServerPeriodKeyOverlapRange(tc: any, periodKey: string, fromRaw?: string, toRaw?: string): boolean {
+  const fromYmd = String(fromRaw || "").trim().slice(0, 10);
+  const toYmd = String(toRaw || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) return false;
+  const s = fromYmd <= toYmd ? fromYmd : toYmd;
+  const e = fromYmd <= toYmd ? toYmd : fromYmd;
+  if (periodKey === "term") {
+    const cycEnd = String(tc?.endDate || "").trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cycEnd)) return e >= cycEnd;
+    return false;
+  }
+  const bounds = resolveServerPeriodKeyDateBounds(tc, periodKey);
+  if (!bounds) return false;
+  return bounds.startYmd <= e && bounds.endYmd >= s;
+}
+
+function isServerPeriodPublishLocked(tc: any, classLevel: string | undefined, periodKeyOrYmd: string | undefined): boolean {
+  if (!tc || !periodKeyOrYmd) return false;
+  const history = Array.isArray(tc.publishHistory) ? tc.publishHistory : [];
+  if (history.length === 0) return false;
+  const normCls = classLevel ? normalizeServerClass(classLevel) : "";
+  const pk = String(periodKeyOrYmd).trim();
+  for (let i = history.length - 1; i >= 0; i--) {
+    const cp = history[i];
+    if (!cp || cp.isLocked === false) continue;
+    const fromYmd = String(cp.fromDate || "").trim().slice(0, 10);
+    const toYmd = String(cp.toDate || "").trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) continue;
+    const cpCls = String(cp.classLevel || "ALL").trim();
+    const classMatches = !normCls || cpCls === "ALL" || normalizeServerClass(cpCls) === normCls;
+    if (!classMatches) continue;
+    if (doesServerPeriodKeyOverlapRange(tc, pk, fromYmd, toYmd)) return true;
+  }
+  return false;
+}
+
+function isServerPeriodBackdatedEditable(
+  tc: any,
+  classLevel: string | undefined,
+  periodKey: string | undefined,
+  nowMsServer: number = Date.now()
+): boolean {
+  if (!tc || tc.allowBackdatedEntries === false || !periodKey) return false;
+  if (isServerPeriodPublishLocked(tc, classLevel, periodKey)) return false;
+  const pk = String(periodKey).trim();
+  const bucket = resolveServerPeriodKeyBucket(pk);
+  if (!bucket || bucket === "term") return false;
+  const { todayServerYmd } = getServerIstClockInfo(nowMsServer);
+  const rawStart = String(tc.parentStartDate || tc.startDate || "").slice(0, 10);
+  const rawEnd = String(tc.parentDeadline || tc.endDate || "").slice(0, 10);
+  const maxYmd = rawEnd && /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd < todayServerYmd ? rawEnd : todayServerYmd;
+
+  if (bucket === "daily") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pk) || pk > maxYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && pk < rawStart) return false;
+    const skipped = Array.isArray(tc.cadenceSchedules?.daily?.skippedDates) ? tc.cadenceSchedules.daily.skippedDates : [];
+    return !skipped.includes(pk);
+  }
+  if (bucket === "weekly") {
+    const skipped = Array.isArray(tc.cadenceSchedules?.weekly?.skippedWeeks) ? tc.cadenceSchedules.weekly.skippedWeeks : [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolveServerPeriodKeyDateBounds(tc, pk);
+    if (!bounds || bounds.startYmd > maxYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+  if (isServerCustomIntervalBucket(bucket)) {
+    const skipped = Array.isArray(tc.cadenceSchedules?.[bucket]?.skippedSlots) ? tc.cadenceSchedules[bucket].skippedSlots : [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolveServerPeriodKeyDateBounds(tc, pk);
+    if (!bounds || bounds.startYmd > maxYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+  return false;
+}
+
+function getServerActiveUnlockOverrides(
+  tc: any,
+  studentId: string,
+  classLevel?: string,
+  nowMsServer: number = Date.now()
+): Array<{
+  source: "student" | "class";
+  unlockedAt: string;
+  unlockedAtMs: number;
+  until?: string;
+  unlockedByName?: string;
+  reason?: string;
+  targetPeriodKey?: string;
+}> {
+  if (!tc) return [];
+  const res: Array<{
+    source: "student" | "class";
+    unlockedAt: string;
+    unlockedAtMs: number;
+    until?: string;
+    unlockedByName?: string;
+    reason?: string;
+    targetPeriodKey?: string;
+  }> = [];
+
+  const checkEntry = (source: "student" | "class", ov: any) => {
+    if (!ov) return;
+    if (source === "class" && ov.isOpen === false) return;
+    if (!ov.unlockedAt) return;
+    const until = ov.unlockedUntil || ov.extendedUntil;
+    if (until && isServerDeadlineExpired(until, nowMsServer)) return;
+    const unlockedAtMs = Date.parse(ov.unlockedAt);
+    if (Number.isNaN(unlockedAtMs)) return;
+    const cleanPk = typeof ov.targetPeriodKey === "string" ? ov.targetPeriodKey.trim() : "";
+    if (cleanPk && isServerPeriodPublishLocked(tc, classLevel, cleanPk)) return;
+    res.push({
+      source,
+      unlockedAt: ov.unlockedAt,
+      unlockedAtMs,
+      ...(until ? { until } : {}),
+      ...(ov.unlockedByName ? { unlockedByName: ov.unlockedByName } : {}),
+      ...(ov.reason ? { reason: ov.reason } : {}),
+      ...(cleanPk ? { targetPeriodKey: cleanPk } : {}),
+    });
+  };
+
+  if (studentId && tc.unlockedParentStudentIds?.[studentId]) {
+    checkEntry("student", tc.unlockedParentStudentIds[studentId]);
+  }
+  if (classLevel && tc.classParentOverrides) {
+    const normCls = normalizeServerClass(classLevel);
+    const clsOv = tc.classParentOverrides[normCls] || tc.classParentOverrides[classLevel];
+    if (clsOv) checkEntry("class", clsOv);
+  }
+  return res.sort((a, b) => b.unlockedAtMs - a.unlockedAtMs);
+}
+
 function parseServerHHmmMin(hhmm?: string): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
   if (!m) return null;
@@ -6262,16 +6524,20 @@ function evaluateServerParentCategoryLock(
   studentId: string,
   cadence: string,
   isWindowLocked: boolean,
-  nowMsServer: number = Date.now()
+  nowMsServer: number = Date.now(),
+  classLevel?: string
 ) {
   const catQs = parentQs.filter((q) => resolveServerParentQBucket(q) === cadence);
+  const effClass = classLevel || rec?.classLevel;
   let openCount = 0;
   let pendingCount = 0;
   let lastSubmittedAt: string | undefined;
   let maxSubMs = NaN;
+  let activePk = "";
 
   catQs.forEach((q) => {
     const cadEval = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
+    if (!activePk && cadEval.periodKey) activePk = cadEval.periodKey;
     if (!cadEval.isOpen) return;
     openCount++;
     if (isServerPeriodicBucket(cadence)) {
@@ -6293,12 +6559,15 @@ function evaluateServerParentCategoryLock(
   });
 
   if (cadence === "term") {
+    activePk = "term";
     const fallbackTermTs =
       rec?.parentVerified && catQs.some((q) => typeof rec?.parentScores?.[q.id] === "number")
         ? rec?.parentEvaluatedAt
         : undefined;
     lastSubmittedAt = rec?.termEvaluatedAt || fallbackTermTs;
     maxSubMs = lastSubmittedAt ? Date.parse(lastSubmittedAt) : NaN;
+  } else if (!activePk && catQs[0]) {
+    activePk = evaluateServerCadenceForParentQ(tc, catQs[0], nowMsServer).periodKey;
   }
 
   const isSubmittedForPeriod =
@@ -6310,39 +6579,59 @@ function evaluateServerParentCategoryLock(
         )
       : openCount > 0 && pendingCount === 0;
 
-  const studentOv = tc?.unlockedParentStudentIds?.[studentId];
-  const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
-  const isOvActive = Boolean(
-    studentOv?.unlockedAt && (!ovUntil || !isServerDeadlineExpired(ovUntil, nowMsServer))
-  );
-  const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
-  const rawTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
-  const unlockedTargetMatchesCadence = rawTargetPk
-    ? (cadence === "term" ? rawTargetPk === "term" : doesServerPeriodKeyMatchBucket(cadence, rawTargetPk))
-    : true;
+  const isCurrentPeriodPublishLocked = isServerPeriodPublishLocked(tc, effClass, activePk);
 
-  let targetSubMs = maxSubMs;
-  if (rawTargetPk && unlockedTargetMatchesCadence && cadence !== "term") {
+  const getTargetSubMs = (rawTargetPk: string): number => {
+    if (!rawTargetPk) return maxSubMs;
+    if (rawTargetPk === "term") {
+      return rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
+    }
     let tMax = NaN;
     catQs.forEach((q) => {
       const entry = rec?.periodLogs?.parent?.[rawTargetPk]?.[q.id];
-      const tsStr = entry?.updatedAt;
-      const ts = tsStr ? Date.parse(tsStr) : NaN;
+      const ts = entry?.updatedAt ? Date.parse(entry.updatedAt) : NaN;
       if (!Number.isNaN(ts) && (Number.isNaN(tMax) || ts > tMax)) {
         tMax = ts;
       }
     });
-    targetSubMs = tMax;
+    return tMax;
+  };
+
+  const activeOverrides = getServerActiveUnlockOverrides(tc, studentId, effClass, nowMsServer);
+  let hasPostSubmitUnlock = false;
+  let hasPastPeriodUnlock = false;
+  let unlockedTargetPeriodKey: string | undefined;
+
+  for (const ov of activeOverrides) {
+    const rawTargetPk = ov.targetPeriodKey || "";
+    const matchesCadence = rawTargetPk
+      ? cadence === "term"
+        ? rawTargetPk === "term"
+        : doesServerPeriodKeyMatchBucket(cadence, rawTargetPk)
+      : true;
+    if (!matchesCadence) continue;
+    const pkCheck = rawTargetPk || activePk;
+    if (isServerPeriodPublishLocked(tc, effClass, pkCheck)) continue;
+
+    const targetSubMs = getTargetSubMs(rawTargetPk);
+    if (!(Number.isNaN(targetSubMs) || ov.unlockedAtMs > targetSubMs)) continue;
+
+    if (!rawTargetPk || rawTargetPk === activePk) {
+      if (!isCurrentPeriodPublishLocked) {
+        hasPostSubmitUnlock = true;
+        if (rawTargetPk && !unlockedTargetPeriodKey) unlockedTargetPeriodKey = rawTargetPk;
+      }
+    } else {
+      hasPastPeriodUnlock = true;
+      if (!unlockedTargetPeriodKey) unlockedTargetPeriodKey = rawTargetPk;
+    }
   }
 
-  const hasPostSubmitUnlock = Boolean(
-    isOvActive &&
-      unlockedTargetMatchesCadence &&
-      !Number.isNaN(unlockedAtMs) &&
-      (Number.isNaN(targetSubMs) || unlockedAtMs > targetSubMs)
+  const allowPreDeadlineEdit = Boolean(tc?.allowParentEditBeforeDeadline) && !isWindowLocked && !isCurrentPeriodPublishLocked;
+  const isCategoryLocked = Boolean(
+    isCurrentPeriodPublishLocked ||
+      (isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit)
   );
-  const allowPreDeadlineEdit = Boolean(tc?.allowParentEditBeforeDeadline) && !isWindowLocked;
-  const isCategoryLocked = Boolean(isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit);
 
   return {
     cadence,
@@ -6351,7 +6640,9 @@ function evaluateServerParentCategoryLock(
     isSubmittedForPeriod,
     isCategoryLocked,
     hasPostSubmitUnlock,
-    unlockedTargetPeriodKey: hasPostSubmitUnlock && rawTargetPk ? rawTargetPk : undefined,
+    hasPastPeriodUnlock,
+    isCurrentPeriodPublishLocked,
+    unlockedTargetPeriodKey,
     allowPreDeadlineEdit,
     lastSubmittedAt,
   };
@@ -6441,10 +6732,10 @@ function buildScopedStudentPayload(rec: any, student: any) {
       if (!isPublished && !isInvited && !hasSubmitted && visEval.status !== "upcoming") return null;
 
       const studentOv = tc.unlockedParentStudentIds?.[sid];
-      const hasPostSubmitUnlock = Boolean(
-        studentOv?.unlockedAt &&
-          (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil)) &&
-          (!rawTarRec?.parentEvaluatedAt || new Date(studentOv.unlockedAt).getTime() > new Date(rawTarRec.parentEvaluatedAt).getTime())
+      const clsOv = tc.classParentOverrides?.[cls] || tc.classParentOverrides?.[student.classLevel];
+      const activeOverridesForStu = getServerActiveUnlockOverrides(tc, sid, cls);
+      const hasPostSubmitUnlock = activeOverridesForStu.some(
+        (ov) => !rawTarRec?.parentEvaluatedAt || ov.unlockedAtMs > new Date(rawTarRec.parentEvaluatedAt).getTime()
       );
 
       let safeTarRec = rawTarRec
@@ -6544,16 +6835,20 @@ function buildScopedStudentPayload(rec: any, student: any) {
       );
       const categoryLocks: Record<string, any> = {};
       cadencesPresent.forEach((cad) => {
-        const ev = evaluateServerParentCategoryLock(tc, parentCycleQs, rawTarRec, sid, cad, lockEval.isLocked);
+        const ev = evaluateServerParentCategoryLock(tc, parentCycleQs, rawTarRec, sid, cad, lockEval.isLocked, Date.now(), cls);
         categoryLocks[cad] = {
           isSubmittedForPeriod: ev.isSubmittedForPeriod,
           isCategoryLocked: ev.isCategoryLocked,
           hasPostSubmitUnlock: ev.hasPostSubmitUnlock,
+          ...(ev.hasPastPeriodUnlock ? { hasPastPeriodUnlock: true } : {}),
+          ...(ev.isCurrentPeriodPublishLocked ? { isCurrentPeriodPublishLocked: true } : {}),
           ...(ev.unlockedTargetPeriodKey ? { unlockedTargetPeriodKey: ev.unlockedTargetPeriodKey } : {}),
           lastSubmittedAt: ev.lastSubmittedAt,
         };
       });
-      const anyCatUnlock = cadencesPresent.some((cad) => categoryLocks[cad].hasPostSubmitUnlock);
+      const anyCatUnlock = cadencesPresent.some(
+        (cad) => categoryLocks[cad].hasPostSubmitUnlock || categoryLocks[cad].hasPastPeriodUnlock
+      );
       const firstCatUnlockTargetPk = cadencesPresent
         .map((cad) => categoryLocks[cad].unlockedTargetPeriodKey)
         .find(Boolean);
@@ -6564,9 +6859,9 @@ function buildScopedStudentPayload(rec: any, student: any) {
               rawTarRec?.parentVerified &&
                 !(Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked)
             );
-      const scopedHistory = isPublished && Array.isArray(tc.publishHistory)
+      const scopedHistory = Array.isArray(tc.publishHistory)
         ? tc.publishHistory
-            .filter((cp: any) => cp && (cp.classLevel === "ALL" || cp.classLevel === cls))
+            .filter((cp: any) => cp && (cp.classLevel === "ALL" || normalizeServerClass(cp.classLevel) === cls))
             .map((cp: any) => ({
               id: cp.id,
               classLevel: cp.classLevel,
@@ -6574,21 +6869,22 @@ function buildScopedStudentPayload(rec: any, student: any) {
               publishedAt: cp.publishedAt,
               ...(cp.fromDate ? { fromDate: cp.fromDate } : {}),
               ...(cp.toDate ? { toDate: cp.toDate } : {}),
-              studentTotals: cp.studentTotals?.[sid] ? { [sid]: cp.studentTotals[sid] } : {},
-              ...(cp.periodTotals?.[sid] ? { periodTotals: { [sid]: cp.periodTotals[sid] } } : {}),
+              isLocked: cp.isLocked !== false,
+              studentTotals: isPublished && cp.studentTotals?.[sid] ? { [sid]: cp.studentTotals[sid] } : {},
+              ...(isPublished && cp.periodTotals?.[sid] ? { periodTotals: { [sid]: cp.periodTotals[sid] } } : {}),
             }))
         : [];
 
-      const activeStudentUnlockObj =
-        studentOv?.unlockedAt && (!studentOv.unlockedUntil || !isServerDeadlineExpired(studentOv.unlockedUntil))
-          ? {
-              unlockedAt: studentOv.unlockedAt,
-              unlockedUntil: studentOv.unlockedUntil,
-              unlockedByName: studentOv.unlockedByName,
-              reason: studentOv.reason,
-              targetPeriodKey: studentOv.targetPeriodKey || firstCatUnlockTargetPk,
-            }
-          : undefined;
+      const topActiveOv = activeOverridesForStu[0];
+      const activeStudentUnlockObj = topActiveOv
+        ? {
+            unlockedAt: topActiveOv.unlockedAt,
+            unlockedUntil: topActiveOv.until,
+            unlockedByName: topActiveOv.unlockedByName,
+            reason: topActiveOv.reason,
+            targetPeriodKey: topActiveOv.targetPeriodKey || firstCatUnlockTargetPk,
+          }
+        : undefined;
 
       return {
         id: tc.id,
@@ -6607,8 +6903,11 @@ function buildScopedStudentPayload(rec: any, student: any) {
         cadenceSchedules: tc.cadenceSchedules,
         resultPublishConfig: tc.resultPublishConfig,
         allowParentEditBeforeDeadline: Boolean(tc.allowParentEditBeforeDeadline),
+        allowBackdatedEntries: tc.allowBackdatedEntries !== false,
         showPointsInParentPortal: Boolean(tc.showPointsInParentPortal),
         allowUsthadParentUnlock: Boolean(tc.allowUsthadParentUnlock),
+        ...(clsOv ? { classParentOverrides: { [cls]: clsOv } } : {}),
+        ...(studentOv ? { unlockedParentStudentIds: { [sid]: studentOv } } : {}),
         isParentWindowOpen: visEval.status === "visible" && !lockEval.isLocked,
         isTeacherWindowOpen: tc.isTeacherWindowOpen !== false,
         isPublishedBySadar: isPublished,
@@ -7527,21 +7826,26 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         studentId,
         cad,
         lockEval.isLocked,
-        nowMsServer
+        nowMsServer,
+        cls
       );
     });
 
-    // Check if this is an explicitly unlocked past-period edit/resubmit
-    const studentOv = tc.unlockedParentStudentIds?.[studentId];
-    const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
-    const isOvActive = Boolean(
-      studentOv?.unlockedAt && (!ovUntil || !isServerDeadlineExpired(ovUntil, nowMsServer))
-    );
-    const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
-    const ovTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
+    // Check publish lock, backdated access, or explicit student/class unlock override
+    const activeOverrides = getServerActiveUnlockOverrides(tc, studentId, cls, nowMsServer);
+    const hasActiveGenericOv = activeOverrides.some((ov) => !ov.targetPeriodKey);
 
     let isUnlockedPastPeriodSubmit = false;
+    let isBackdatedOpenSubmit = false;
     if (requestedTargetPeriodKey) {
+      if (isServerPeriodPublishLocked(tc, cls, requestedTargetPeriodKey)) {
+        res.status(403).json({
+          success: false,
+          error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതിയിൽ ഇനി മാറ്റങ്ങൾ വരുത്താനാകില്ല.",
+        });
+        return;
+      }
+
       const targetMatchingQs = cadenceFilter
         ? parentQs.filter((q: any) => resolveServerParentQBucket(q) === cadenceFilter)
         : parentQs.filter((q: any) => {
@@ -7552,14 +7856,8 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         const cEv = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
         return cEv.isOpen && cEv.periodKey === requestedTargetPeriodKey;
       });
+
       if (!currentOpenPeriodMatchesRequested) {
-        if (!isOvActive || !ovTargetPk || ovTargetPk !== requestedTargetPeriodKey) {
-          res.status(403).json({
-            success: false,
-            error: "കഴിഞ്ഞ ദിവസത്തെ/പിരീഡിലെ തർബിയ്യത്ത് സമർപ്പിക്കാൻ സദർ അല്ലെങ്കിൽ ഉസ്താദ് അൺലോക്ക് ചെയ്തിരിക്കണം.",
-          });
-          return;
-        }
         let targetLastSubMs = NaN;
         if (requestedTargetPeriodKey === "term") {
           targetLastSubMs = existingRec?.termEvaluatedAt ? Date.parse(existingRec.termEvaluatedAt) : NaN;
@@ -7572,20 +7870,36 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
             }
           });
         }
-        if (Number.isNaN(unlockedAtMs) || (!Number.isNaN(targetLastSubMs) && unlockedAtMs <= targetLastSubMs)) {
+
+        const matchingOv = activeOverrides.find(
+          (ov) =>
+            ov.targetPeriodKey === requestedTargetPeriodKey &&
+            (Number.isNaN(targetLastSubMs) || ov.unlockedAtMs > targetLastSubMs)
+        );
+        if (matchingOv) {
+          isUnlockedPastPeriodSubmit = true;
+        } else if (isServerPeriodBackdatedEditable(tc, cls, requestedTargetPeriodKey, nowMsServer)) {
+          isBackdatedOpenSubmit = true;
+        } else {
           res.status(403).json({
             success: false,
-            error: "ഈ ദിവസത്തേക്കുള്ള റീ-സബ്മിറ്റ് അനുമതി ഇതിനകം ഉപയോഗിച്ചു അല്ലെങ്കിൽ കാലഹരണപ്പെട്ടു.",
+            error: "കഴിഞ്ഞ ദിവസത്തെ/പിരീഡിലെ തർബിയ്യത്ത് സമർപ്പിക്കാൻ സദർ അല്ലെങ്കിൽ ഉസ്താദ് അൺലോക്ക് ചെയ്തിരിക്കണം.",
           });
           return;
         }
-        isUnlockedPastPeriodSubmit = true;
       }
     }
 
-    if (!isUnlockedPastPeriodSubmit) {
+    if (!isUnlockedPastPeriodSubmit && !isBackdatedOpenSubmit) {
       if (cadenceFilter) {
         const targetEval = catEvalByCadence[cadenceFilter];
+        if (targetEval?.isCurrentPeriodPublishLocked) {
+          res.status(403).json({
+            success: false,
+            error: "സദർ ഉസ്താദ് റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതിയിൽ ഇനി മാറ്റങ്ങൾ വരുത്താനാകില്ല.",
+          });
+          return;
+        }
         if (!targetEval || targetEval.openCount === 0) {
           res.status(403).json({
             success: false,
@@ -7614,8 +7928,10 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
         }
       } else {
         const hasPostSubmitUnlock = Boolean(
-          isOvActive &&
-            (!existingRec.parentEvaluatedAt || unlockedAtMs > new Date(existingRec.parentEvaluatedAt).getTime())
+          hasActiveGenericOv &&
+            activeOverrides.some(
+              (ov) => !existingRec.parentEvaluatedAt || ov.unlockedAtMs > new Date(existingRec.parentEvaluatedAt).getTime()
+            )
         );
         const allowPreDeadlineEdit = Boolean(tc.allowParentEditBeforeDeadline) && !lockEval.isLocked;
         if (existingRec.parentVerified && !hasPostSubmitUnlock && !allowPreDeadlineEdit) {
@@ -7720,6 +8036,7 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       : parentQs;
     const anyTargetQOpen =
       isUnlockedPastPeriodSubmit ||
+      isBackdatedOpenSubmit ||
       targetScopedQs.length === 0 ||
       targetScopedQs.some((q: any) => evaluateServerCadenceForParentQ(tc, q, nowMsServer).isOpen);
     if (!anyTargetQOpen) {
@@ -7748,11 +8065,12 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       const cadEval = evaluateServerCadenceForParentQ(tc, q, nowMsServer);
       const catEval = catEvalByCadence[cadence];
       const matchesFilter = !cadenceFilter || cadence === cadenceFilter;
+      const isDirectTargetSubmit = isUnlockedPastPeriodSubmit || isBackdatedOpenSubmit;
       const pastTargetMatchesThisQ =
-        isUnlockedPastPeriodSubmit &&
+        isDirectTargetSubmit &&
         requestedTargetPeriodKey &&
         (cadence === "term" ? requestedTargetPeriodKey === "term" : doesServerPeriodKeyMatchBucket(cadence, requestedTargetPeriodKey));
-      const canWriteThisQ = isUnlockedPastPeriodSubmit
+      const canWriteThisQ = isDirectTargetSubmit
         ? Boolean(matchesFilter && pastTargetMatchesThisQ)
         : Boolean(matchesFilter && cadEval.isOpen && !catEval?.isCategoryLocked);
 
@@ -7762,8 +8080,8 @@ app.post("/api/parent-portal/:instKey/tarbiyah", async (req, res) => {
       const bonusEarned = qBonusMax > 0 && bonusCheckedMap?.[q.id] ? qBonusMax : 0;
 
       if (isServerPeriodicBucket(cadence)) {
-        const pk = isUnlockedPastPeriodSubmit && requestedTargetPeriodKey ? requestedTargetPeriodKey : cadEval.periodKey;
-        if (canWriteThisQ && hasInput) {
+        const pk = isDirectTargetSubmit && requestedTargetPeriodKey ? requestedTargetPeriodKey : cadEval.periodKey;
+        if (canWriteThisQ && hasInput && !isServerPeriodPublishLocked(tc, cls, pk)) {
           prevParentLogs[pk] = {
             ...(prevParentLogs[pk] || {}),
             [q.id]: { score: bounded, bonusScore: bonusEarned, updatedAt: nowIso },

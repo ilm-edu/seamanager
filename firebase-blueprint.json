@@ -108,6 +108,8 @@
         "isPublishedBySadar": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
         "allowParentEditBeforeDeadline": { "type": "boolean" },
+        "allowBackdatedEntries": { "type": "boolean" },
+        "showPointsInParentPortal": { "type": "boolean" },
         "portalVisibility": { "type": "object" },
         "cadenceSchedules": { "type": "object", "description": "Per-cadence schedules for daily, every_2_days..every_6_days, weekly, biweekly, monthly, term including slotPrefixMl, slotLabels, slotOverrides, skippedDates/Weeks/Slots" },
         "resultPublishConfig": { "type": "object" },

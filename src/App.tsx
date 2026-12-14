@@ -5104,21 +5104,31 @@ export default function App() {
             const clsKey = normalizeHubClass(p.classKey || p.classLevel);
             const patchCycleId = p.payload.cycleId;
             const isRevoke = p.payload.action === "revoke" || p.payload.isOpen === false;
+            const targetStuIds: string[] = Array.isArray(p.payload.studentIds)
+              ? Array.from(new Set(p.payload.studentIds.map((x: any) => String(x)).filter(Boolean)))
+              : p.payload.studentId
+                ? [String(p.payload.studentId)]
+                : [];
             const applyParentOverrideToTar = (targetTar: TarbiyahCycle): TarbiyahCycle => {
-              if (p.payload.scope === "student" && p.payload.studentId) {
+              if (
+                (p.payload.scope === "student" || p.payload.scope === "students") &&
+                targetStuIds.length > 0
+              ) {
                 const nextStu = { ...(targetTar.unlockedParentStudentIds || {}) };
-                if (isRevoke) {
-                  delete nextStu[String(p.payload.studentId)];
-                } else {
-                  nextStu[String(p.payload.studentId)] = {
-                    unlockedAt: p.payload.unlockedAt || p.createdAt || new Date().toISOString(),
-                    unlockedUntil: p.payload.extendedUntil || undefined,
-                    unlockedById: p.payload.unlockedById || p.usthadId,
-                    unlockedByName: p.payload.unlockedByName || p.usthadName,
-                    reason: p.payload.reason,
-                    targetPeriodKey: p.payload.targetPeriodKey || undefined,
-                  };
-                }
+                targetStuIds.forEach((sid) => {
+                  if (isRevoke) {
+                    delete nextStu[sid];
+                  } else {
+                    nextStu[sid] = {
+                      unlockedAt: p.payload.unlockedAt || p.createdAt || new Date().toISOString(),
+                      unlockedUntil: p.payload.extendedUntil || undefined,
+                      unlockedById: p.payload.unlockedById || p.usthadId,
+                      unlockedByName: p.payload.unlockedByName || p.usthadName,
+                      reason: p.payload.reason,
+                      targetPeriodKey: p.payload.targetPeriodKey || undefined,
+                    };
+                  }
+                });
                 return { ...targetTar, schemaVersion: 2, unlockedParentStudentIds: nextStu, updatedAt: new Date().toISOString() };
               }
               const nextCls = { ...(targetTar.classParentOverrides || {}) };
@@ -5131,6 +5141,7 @@ export default function App() {
                   unlockedAt: p.payload.unlockedAt || p.createdAt || new Date().toISOString(),
                   unlockedById: p.payload.unlockedById || p.usthadId,
                   unlockedByName: p.payload.unlockedByName || p.usthadName,
+                  ...(p.payload.targetPeriodKey ? { targetPeriodKey: p.payload.targetPeriodKey } : {}),
                 };
               }
               return { ...targetTar, schemaVersion: 2, classParentOverrides: nextCls, updatedAt: new Date().toISOString() };

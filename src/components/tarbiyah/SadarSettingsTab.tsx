@@ -1336,6 +1336,26 @@ export default function SadarSettingsTab({
                 </span>
               </div>
             </label>
+            <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cycle.allowBackdatedEntries !== false}
+                onChange={(e) =>
+                  onUpdateCycle((prev) => ({
+                    ...prev,
+                    allowBackdatedEntries: e.target.checked,
+                    updatedAt: new Date().toISOString(),
+                  }))
+                }
+                className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+              />
+              <div>
+                <span>പഴയ തീയതികളിലും എൻട്രി അനുവദിക്കുക (Backdated Entry)</span>
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  ഡിഫോൾട്ട് 'ഓൺ' ആണ്. രക്ഷിതാക്കൾക്കും ക്ലാസ് ഉസ്താദുമാർക്കും ലോക്ക് ചെയ്യാത്ത പഴയ തീയതികളിലെ വിവരങ്ങൾ ചേർക്കാനും തിരുത്താനും കഴിയും. സദർ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതികൾ ഒഴികെ.
+                </span>
+              </div>
+            </label>
           </div>
         </div>
       </div>

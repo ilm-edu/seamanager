@@ -1199,6 +1199,7 @@ export interface TarbiyahPublishCheckpoint {
   publishedAt: string;
   fromDate?: string;
   toDate?: string;
+  isLocked?: boolean;
   studentTotals: Record<
     string,
     {
@@ -1369,6 +1370,7 @@ export interface ParentClassOverride {
   unlockedAt?: string;
   unlockedById?: string;
   unlockedByName?: string;
+  targetPeriodKey?: string;
 }
 
 export interface ParentStudentOverride {
@@ -1479,6 +1481,7 @@ export interface TarbiyahCycle {
   isPublishedBySadar: boolean;
   isArchived?: boolean;
   allowParentEditBeforeDeadline?: boolean;
+  allowBackdatedEntries?: boolean;
   showPointsInParentPortal?: boolean;
   portalVisibility?: TarbiyahPortalVisibility;
   cadenceSchedules?: {
