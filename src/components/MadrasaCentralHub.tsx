@@ -142,6 +142,7 @@ export interface MadrasaCentralHubProps {
   classShiftMap?: Record<string, "Shift 1" | "Shift 2" | "Shift 3">;
   isCloudSyncing?: boolean;
   isCloudSyncPending?: boolean;
+  cloudSyncPendingReason?: string;
   onRetryCloudSync?: () => void;
   lastSyncedTime?: string;
   isDark?: boolean;
@@ -221,6 +222,7 @@ export default function MadrasaCentralHub({
   classShiftMap = {},
   isCloudSyncing = false,
   isCloudSyncPending = false,
+  cloudSyncPendingReason,
   onRetryCloudSync,
   lastSyncedTime,
   isDark = false,
@@ -1407,9 +1409,15 @@ export default function MadrasaCentralHub({
                 <p className="text-xs sm:text-sm font-extrabold">
                   ⏳ മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
                 </p>
-                <p className="text-[11px] text-amber-800">
-                  നെറ്റ്‌വർക്ക് വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ ഉടൻ സിങ്ക് ചെയ്യാൻ ബട്ടൺ അമർത്തുക.
-                </p>
+                {cloudSyncPendingReason ? (
+                  <p className="text-[11px] text-amber-900 font-semibold mt-0.5">
+                    കാരണം: {cloudSyncPendingReason}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-amber-800">
+                    നെറ്റ്‌വർക്ക് വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ ഉടൻ സിങ്ക് ചെയ്യാൻ ബട്ടൺ അമർത്തുക.
+                  </p>
+                )}
               </div>
             </div>
             {(onRetryCloudSync || onSyncToCloud) && (

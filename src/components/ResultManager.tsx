@@ -300,13 +300,26 @@ export default function ResultManager({
       return false;
     }
   });
-  const setResultPendingSyncFlag = (pending: boolean) => {
+  const [lastResultSyncError, setLastResultSyncError] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(`madrasa_result_last_sync_error_${madrasaId}`);
+    } catch {
+      return null;
+    }
+  });
+  const setResultPendingSyncFlag = (pending: boolean, errorDetail?: string | null) => {
     setResultPendingSync(pending);
     try {
       if (pending) {
         localStorage.setItem(`madrasa_result_pending_sync_${madrasaId}`, "1");
+        if (errorDetail) {
+          localStorage.setItem(`madrasa_result_last_sync_error_${madrasaId}`, errorDetail);
+          setLastResultSyncError(errorDetail);
+        }
       } else {
         localStorage.removeItem(`madrasa_result_pending_sync_${madrasaId}`);
+        localStorage.removeItem(`madrasa_result_last_sync_error_${madrasaId}`);
+        setLastResultSyncError(null);
       }
       window.dispatchEvent(new CustomEvent("madrasa_pending_sync_updated", { detail: { source: "result_manager", pending } }));
     } catch {}
@@ -2242,7 +2255,18 @@ ${usthadPortalUrl}
         setResultPendingSyncFlag(false);
         setFeedback("✅ റിസൾട്ടുകൾ പോർട്ടൽ സെർവറിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.");
       } else {
-        setResultPendingSyncFlag(true);
+        const errCode = e?.code || "";
+        const isQuota = isFirestoreQuotaError(e);
+        const isPerm = errCode === "permission-denied" || String(e?.message).includes("permission");
+        const isLarge = errCode === "document-too-large" || String(e?.message).includes("too large");
+        const reasonMsg = isQuota
+          ? "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു [quota-exceeded]"
+          : isPerm
+          ? "അനുമതി നിഷേധിക്കപ്പെട്ടു [permission-denied]"
+          : isLarge
+          ? "വിവരങ്ങളുടെ വലുപ്പം 1MB പരിധി കവിഞ്ഞു [document-too-large]"
+          : e?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യാനായില്ല [sync-failed]";
+        setResultPendingSyncFlag(true, reasonMsg);
         setHasPendingChanges(true);
         setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
       }
@@ -2620,9 +2644,15 @@ ${portalUrl}
               <p className="text-xs sm:text-sm font-extrabold">
                 ⏳ റിസൾട്ട് മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
               </p>
-              <p className="text-[11px] text-amber-800">
-                നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
-              </p>
+              {lastResultSyncError ? (
+                <p className="text-[11px] text-amber-900 font-semibold mt-0.5">
+                  കാരണം: {lastResultSyncError}
+                </p>
+              ) : (
+                <p className="text-[11px] text-amber-800">
+                  നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
+                </p>
+              )}
             </div>
           </div>
           <button

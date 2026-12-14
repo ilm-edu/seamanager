@@ -3279,19 +3279,61 @@ app.post("/api/device-sync/workspace", async (req, res) => {
 // DEDICATED USTHAD PIN PORTAL & TWO-WAY CLOUD SYNC BRIDGE
 // ==========================================
 const USTHAD_PORTAL_SYNC_FILE = path.join(process.cwd(), "usthad_portal_sync.json");
+const USTHAD_PATCHES_JOURNAL_FILE = path.join(process.cwd(), "usthad_patches_journal.json");
 let usthadPortalCache: Record<string, any> | null = null;
+
+function loadUsthadJournal(): Record<string, any[]> {
+  try {
+    if (fs.existsSync(USTHAD_PATCHES_JOURNAL_FILE)) {
+      return JSON.parse(fs.readFileSync(USTHAD_PATCHES_JOURNAL_FILE, "utf-8")) || {};
+    }
+  } catch (e) {
+    console.error("Failed to read usthad_patches_journal.json:", e);
+  }
+  return {};
+}
+
+function saveUsthadJournalSync(journal: Record<string, any[]>) {
+  try {
+    fs.writeFileSync(USTHAD_PATCHES_JOURNAL_FILE, JSON.stringify(journal, null, 2), "utf-8");
+  } catch (e) {
+    console.error("Failed to write usthad_patches_journal.json:", e);
+  }
+}
 
 function loadUsthadPortalStore(): Record<string, any> {
   if (usthadPortalCache) return usthadPortalCache;
   try {
     if (fs.existsSync(USTHAD_PORTAL_SYNC_FILE)) {
       usthadPortalCache = JSON.parse(fs.readFileSync(USTHAD_PORTAL_SYNC_FILE, "utf-8")) || {};
-      return usthadPortalCache!;
     }
   } catch (e) {
     console.error("Failed to read usthad_portal_sync.json:", e);
   }
-  usthadPortalCache = {};
+  usthadPortalCache = usthadPortalCache || {};
+
+  // Reconcile and recover unapplied patches from durable journal across restarts
+  try {
+    const journal = loadUsthadJournal();
+    for (const [instId, patches] of Object.entries(journal)) {
+      if (Array.isArray(patches) && patches.length > 0) {
+        if (!usthadPortalCache[instId]) {
+          usthadPortalCache[instId] = { instId, pendingPatches: [] };
+        }
+        const existingPatchIds = new Set(
+          (usthadPortalCache[instId].pendingPatches || []).map((p: any) => p.id)
+        );
+        for (const p of patches) {
+          if (!existingPatchIds.has(p.id) && !p.appliedBySadar) {
+            usthadPortalCache[instId].pendingPatches.push(p);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to reconcile usthad journal on startup:", e);
+  }
+
   return usthadPortalCache;
 }
 
@@ -3315,6 +3357,29 @@ function flushUsthadPortalStoreSync() {
 
 process.once("SIGINT", flushUsthadPortalStoreSync);
 process.once("SIGTERM", flushUsthadPortalStoreSync);
+
+async function persistUsthadPatchDurable(instId: string, store: Record<string, any>, patch?: any): Promise<void> {
+  usthadPortalCache = store;
+  if (patch && patch.id) {
+    try {
+      const journal = loadUsthadJournal();
+      journal[instId] = Array.isArray(journal[instId]) ? journal[instId] : [];
+      if (!journal[instId].some((p: any) => p.id === patch.id)) {
+        journal[instId].push(patch);
+      }
+      await fs.promises.writeFile(USTHAD_PATCHES_JOURNAL_FILE, JSON.stringify(journal, null, 2), "utf-8");
+    } catch (jErr) {
+      console.error("Failed to persist patch to journal:", jErr);
+      throw jErr;
+    }
+  }
+  try {
+    await fs.promises.writeFile(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(store), "utf-8");
+  } catch (sErr) {
+    console.error("Failed to persist store to usthad_portal_sync.json:", sErr);
+    throw sErr;
+  }
+}
 
 function saveUsthadPortalStore(store: Record<string, any>) {
   usthadPortalCache = store;
@@ -5227,7 +5292,19 @@ app.post("/api/usthad-portal/:instId/sync-patch", async (req, res) => {
 
     rec.updatedAt = nowIso;
     store[instId] = rec;
-    saveUsthadPortalStore(store);
+    
+    // Durable disk & journal write BEFORE returning 200 success
+    const currentPatch = rec.pendingPatches[rec.pendingPatches.length - 1];
+    try {
+      await persistUsthadPatchDurable(instId, store, currentPatch);
+    } catch (saveErr: any) {
+      console.error("[Usthad Sync] Failed durable save:", saveErr);
+      res.status(500).json({
+        success: false,
+        error: "സെർവറിൽ മാറ്റങ്ങൾ സ്ഥിരമായി സൂക്ഷിക്കാനായില്ല [storage-write-failed]. മാറ്റങ്ങൾ ഫോണിൽ സുരക്ഷിതമാണ്.",
+      });
+      return;
+    }
 
     res.json({ success: true, patchId, updatedAt: nowIso });
   } catch (err: any) {
@@ -5299,6 +5376,16 @@ app.post("/api/usthad-portal/:instId/ack-patches", async (req, res) => {
       .map((p: any) => (idSet.has(p.id) ? { ...p, appliedBySadar: true } : p))
       .filter((p: any) => !p.appliedBySadar || new Date(p.createdAt || 0).getTime() > cutoff);
     saveUsthadPortalStore(store);
+
+    // Also update durable journal to mark acknowledged/applied
+    try {
+      const journal = loadUsthadJournal();
+      if (Array.isArray(journal[instId])) {
+        journal[instId] = journal[instId].filter((p: any) => !idSet.has(p.id));
+        saveUsthadJournalSync(journal);
+      }
+    } catch {}
+
     res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });

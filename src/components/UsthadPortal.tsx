@@ -772,6 +772,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     return loadPendingUsthadOutbox(instId, loggedInUsthad.id);
   });
   const [manualOutboxSyncBusy, setManualOutboxSyncBusy] = useState<boolean>(false);
+  const [lastSyncErrorReason, setLastSyncErrorReason] = useState<string | null>(null);
 
   const syncOutboxState = useCallback(
     (ustIdOverride?: string) => {
@@ -1552,18 +1553,29 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       },
                       15_000
                     );
+                    let replayErrReason = "";
                     if (replayRes.ok) {
                       const rJson = await replayRes.json();
                       if (rJson.success) {
                         replayedCount += 1;
                         continue;
                       }
+                      replayErrReason = rJson.error || "സിങ്ക് അസാധുവാണ്";
+                    } else {
+                      try {
+                        const rErrJson = await replayRes.json();
+                        replayErrReason = rErrJson.error || (replayRes.status === 404 ? "മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]" : `സെർവർ പിശക് [HTTP ${replayRes.status}]`);
+                      } catch {
+                        replayErrReason = replayRes.status === 404 ? "മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]" : `സെർവർ പിശക് [HTTP ${replayRes.status}]`;
+                      }
                     }
+                    if (replayErrReason) setLastSyncErrorReason(replayErrReason);
                     if (replayRes.status >= 400 && replayRes.status < 500 && replayRes.status !== 404) {
                       continue;
                     }
                     nextOutbox.push(ob);
                   } catch {
+                    setLastSyncErrorReason("സെർവറിലേക്ക് ബന്ധപ്പെടാനായില്ല [server-unreachable]");
                     nextOutbox.push(ob);
                   }
                 }
@@ -2843,9 +2855,9 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
           syncOutboxState(loggedInUsthad.id);
         }
-        clearStickySession(
-          data?.error || "സദർ ഉസ്താദ് PIN മാറ്റിയതിനാലോ അക്കൗണ്ട് ലോക്ക് ചെയ്തതിനാലോ സെഷൻ അവസാനിച്ചു. വീണ്ടും ലോഗിൻ ചെയ്യുക."
-        );
+        const authErr = data?.error || "സദർ ഉസ്താദ് PIN മാറ്റിയതിനാലോ അക്കൗണ്ട് ലോക്ക് ചെയ്തതിനാലോ ലോഗിൻ കാലാവധി കഴിഞ്ഞു [login-expired].";
+        setLastSyncErrorReason(authErr);
+        clearStickySession(authErr);
         return "error";
       }
       if (res.status >= 400 && res.status < 500 && res.status !== 404) {
@@ -2853,29 +2865,41 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
           syncOutboxState(loggedInUsthad.id);
         }
-        showToast(data?.error || "സിങ്ക് ചെയ്യുന്നതിൽ തടസ്സമുണ്ടായി.", "error");
+        const clientErr = data?.error || `അനുമതിയില്ല അല്ലെങ്കിൽ തെറ്റായ വിവരങ്ങൾ [HTTP ${res.status}]`;
+        setLastSyncErrorReason(clientErr);
+        showToast(clientErr, "error");
         return "error";
       }
       if (!res.ok || !data.success) {
+        const serverError =
+          data?.error ||
+          data?.message ||
+          (res.status === 404
+            ? "ഈ മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]"
+            : `സെർവർ പിശക് [HTTP ${res.status}]`);
+        setLastSyncErrorReason(serverError);
         if (outboxEntry) {
-          showToast("സർവർ താൽക്കാലികമായി തിരക്കിലാണ് — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.", "error");
+          showToast(`${serverError} — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.`, "error");
           return "queued";
         }
-        showToast(data?.error || "സിങ്ക് ചെയ്യുന്നതിൽ തടസ്സമുണ്ടായി.", "error");
+        showToast(serverError, "error");
         return "error";
       }
       if (outboxEntry) {
         removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
         syncOutboxState(loggedInUsthad.id);
       }
+      setLastSyncErrorReason(null);
       setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       return "synced";
     } catch {
+      const netMsg = "സെർവറിലേക്ക് ബന്ധപ്പെടാനായില്ല, കണക്ഷൻ പരിശോധിക്കുക [server-unreachable]";
+      setLastSyncErrorReason(netMsg);
       if (outboxEntry) {
-        showToast("നെറ്റ്‌വർക്ക് തടസ്സം — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.", "error");
+        showToast(`${netMsg} — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.`, "error");
         return "queued";
       }
-      showToast("ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിക്കുക.", "error");
+      showToast(netMsg, "error");
       return "error";
     } finally {
       setIsSavingPatch(false);
@@ -4510,20 +4534,31 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       {pendingOutboxItems.length > 0 && (
         <div className="print:hidden bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2.5">
           <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-950">
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-              <span className="font-extrabold leading-snug">
-                ⏳ {pendingOutboxItems.length} മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി (
-                {[
-                  isTarbiyahPendingSync ? "തർബിയ്യത്ത്" : "",
-                  isMarksPendingSync ? "മാർക്ക്" : "",
-                  isWorkingDaysPendingSync ? "ഹാജർ ദിനങ്ങൾ" : "",
-                  isFeesPendingSync ? "ഫീസ്" : "",
-                ]
-                  .filter(Boolean)
-                  .join(", ") || "ക്ലാസ് ഡാറ്റ"}
-                )
-              </span>
+            <div className="flex items-start gap-2 min-w-0">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <span className="font-extrabold leading-snug block">
+                  ⏳ {pendingOutboxItems.length} മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി (
+                  {[
+                    isTarbiyahPendingSync ? "തർബിയ്യത്ത്" : "",
+                    isMarksPendingSync ? "മാർക്ക്" : "",
+                    isWorkingDaysPendingSync ? "ഹാജർ ദിനങ്ങൾ" : "",
+                    isFeesPendingSync ? "ഫീസ്" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", ") || "ക്ലാസ് ഡാറ്റ"}
+                  )
+                </span>
+                {lastSyncErrorReason ? (
+                  <span className="text-[11px] text-amber-900 font-semibold block mt-0.5">
+                    കാരണം: {lastSyncErrorReason}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-amber-800 block mt-0.5">
+                    നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ തനിയെ സിങ്ക് ആകും.
+                  </span>
+                )}
+              </div>
             </div>
             <button
               type="button"

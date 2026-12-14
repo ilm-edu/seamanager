@@ -136,13 +136,27 @@ export default function TarbiyahManager({
       return false;
     }
   });
-  const setTarbiyahPendingSyncFlag = (pending: boolean) => {
+  const [lastTarbiyahSyncError, setLastTarbiyahSyncError] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(`madrasa_tarbiyah_last_sync_error_${canonicalId}`);
+    } catch {
+      return null;
+    }
+  });
+
+  const setTarbiyahPendingSyncFlag = (pending: boolean, errorDetail?: string | null) => {
     setPendingServerSync(pending);
     try {
       if (pending) {
         localStorage.setItem(`madrasa_tarbiyah_pending_sync_${canonicalId}`, "1");
+        if (errorDetail) {
+          localStorage.setItem(`madrasa_tarbiyah_last_sync_error_${canonicalId}`, errorDetail);
+          setLastTarbiyahSyncError(errorDetail);
+        }
       } else {
         localStorage.removeItem(`madrasa_tarbiyah_pending_sync_${canonicalId}`);
+        localStorage.removeItem(`madrasa_tarbiyah_last_sync_error_${canonicalId}`);
+        setLastTarbiyahSyncError(null);
       }
       window.dispatchEvent(new CustomEvent("madrasa_pending_sync_updated", { detail: { source: "tarbiyah", pending } }));
     } catch {}
@@ -806,9 +820,15 @@ export default function TarbiyahManager({
                 <p className="text-xs sm:text-sm font-extrabold">
                   ⏳ തർബിയ്യത്ത് മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
                 </p>
-                <p className="text-[11px] text-amber-800">
-                  സെർവറിലേക്ക് സിങ്ക് ചെയ്യാൻ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
-                </p>
+                {lastTarbiyahSyncError ? (
+                  <p className="text-[11px] text-amber-900 font-semibold mt-0.5">
+                    കാരണം: {lastTarbiyahSyncError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-amber-800">
+                    സെർവറിലേക്ക് സിങ്ക് ചെയ്യാൻ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
+                  </p>
+                )}
               </div>
             </div>
             <button

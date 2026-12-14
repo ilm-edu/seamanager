@@ -1945,7 +1945,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
     feeRules?: FeeRule[];
   },
   forceWrite: boolean = false
-): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+): Promise<{ ok: boolean; error?: string; errorCode?: string; aliasWarning?: string }> {
   if (!db || !instId || !ownerUid || instId.startsWith("demo_") || instId.startsWith("superadmin_")) {
     return { ok: true };
   }
@@ -1999,6 +1999,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
     if (isFirestoreWritesPaused()) return { ok: true };
 
     // Also maintain lightweight alias pointers for madrasaRegNo & madrasaName slug
+    let aliasWarning: string | undefined = undefined;
     const aliasCandidates = [
       snapshot.madrasaProfile?.madrasaRegNo,
       snapshot.madrasaProfile?.madrasaName,
@@ -2022,17 +2023,22 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         isAlias: true,
         updatedAt: cleanPayload.updatedAt,
       };
-      await withAsyncTimeout(
-        setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload),
-        8_000,
-        "Portal alias write timed out",
-        "timeout"
-      );
       try {
-        localStorage.setItem(aliasFpKey, instId);
-      } catch {}
+        await withAsyncTimeout(
+          setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload),
+          8_000,
+          "Portal alias write timed out",
+          "timeout"
+        );
+        try {
+          localStorage.setItem(aliasFpKey, instId);
+        } catch {}
+      } catch (aliasErr: any) {
+        console.warn(`[Portal Snapshot] Alias write skipped or failed for ${aliasDocId}:`, aliasErr);
+        aliasWarning = "റജിസ്ട്രേഷൻ നമ്പർ / പേരിലുള്ള ക്വിക്ക് ലിങ്ക് സേവ് ചെയ്യാനായില്ല [alias-write-failed]. പ്രധാന ഡാറ്റ സേവായിട്ടുണ്ട്.";
+      }
     }
-    return { ok: true };
+    return { ok: true, aliasWarning };
   } catch (err: any) {
     try {
       localStorage.removeItem(`portal_snapshot_fp_${instId}`);
@@ -2075,7 +2081,15 @@ export async function pushSadarSnapshotToServer(
     feeRefunds?: FeeRefundRecord[];
   },
   options?: { forceFirestore?: boolean }
-): Promise<{ success: boolean; firestoreOk?: boolean; serverOk?: boolean; firestoreError?: string; pendingPatches?: UsthadSyncPatch[] }> {
+): Promise<{
+  success: boolean;
+  firestoreOk?: boolean;
+  serverOk?: boolean;
+  firestoreError?: string;
+  firestoreErrorCode?: string;
+  aliasWarning?: string;
+  pendingPatches?: UsthadSyncPatch[];
+}> {
   if (!instId) return { success: false };
 
   const signedInUid = auth?.currentUser?.uid;
@@ -2085,7 +2099,7 @@ export async function pushSadarSnapshotToServer(
 
   const firestorePromise = shouldSyncFirestore
     ? publishSanitizedPortalSnapshotToFirestore(instId, signedInUid!, snapshot, Boolean(options?.forceFirestore))
-    : Promise.resolve({ ok: true } as { ok: boolean; error?: string });
+    : Promise.resolve({ ok: true } as { ok: boolean; error?: string; errorCode?: string; aliasWarning?: string });
 
   const serverPromise = (async () => {
     try {
@@ -2114,6 +2128,8 @@ export async function pushSadarSnapshotToServer(
     firestoreOk: fsRes.ok,
     serverOk: srvRes.ok,
     firestoreError: fsRes.error,
+    firestoreErrorCode: fsRes.errorCode,
+    aliasWarning: fsRes.aliasWarning,
     pendingPatches: srvRes.data?.pendingPatches,
   };
 }

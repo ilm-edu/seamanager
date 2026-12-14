@@ -1208,6 +1208,10 @@ export default function App() {
   );
   const [offlineSyncQueued, setOfflineSyncQueued] = useState(false);
   const [sadarPortalSyncPending, setSadarPortalSyncPending] = useState(false);
+  const [sadarSyncErrorMessage, setSadarSyncErrorMessage] = useState<string | null>(null);
+  const [sadarSyncErrorCode, setSadarSyncErrorCode] = useState<string | null>(null);
+  const sadarSyncRetryCountRef = useRef(0);
+  const sadarSyncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSyncPendingRef = useRef(false);
   const sadarPortalSyncPendingRef = useRef(false);
 
@@ -4300,6 +4304,8 @@ export default function App() {
 
   const showToastRef = useRef<(message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void>(() => {});
 
+  const SADAR_SYNC_BACKOFF_MS = [4_000, 15_000, 60_000, 300_000]; // 4s, 15s, 60s, 5 min (max 4 retries)
+
   // Two-Way Real-Time Bridge: Push Sadar Snapshot & Merge External Usthad / Parent Patches Automatically
   const pushSadarUsthadPortalSnapshot = useCallback(async (overrides?: {
     studentPinSource?: StudentPinSourceType;
@@ -4308,7 +4314,15 @@ export default function App() {
     timetablePublished?: boolean;
     forceFirestore?: boolean;
     tarbiyahStore?: TarbiyahV2Store;
+    isManual?: boolean;
   }): Promise<boolean> => {
+    if (overrides?.isManual) {
+      if (sadarSyncRetryTimerRef.current) {
+        clearTimeout(sadarSyncRetryTimerRef.current);
+        sadarSyncRetryTimerRef.current = null;
+      }
+      sadarSyncRetryCountRef.current = 0;
+    }
     if (!currentUser?.uid || currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return true;
     if (
       typeof window !== "undefined" &&
@@ -4319,6 +4333,8 @@ export default function App() {
     ) return true;
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setSadarPortalSyncPending(true);
+      setSadarSyncErrorMessage("ഇന്റർനെറ്റ് കണക്ഷൻ ലഭ്യമല്ല [server-unreachable]");
+      setSadarSyncErrorCode("server-unreachable");
       return false;
     }
 
@@ -4503,11 +4519,77 @@ export default function App() {
     );
     const ok = Boolean(snapRes?.success);
     setSadarPortalSyncPending(!ok);
-    if (!ok && snapRes?.firestoreError) {
-      showToastRef.current(snapRes.firestoreError, "error");
-      setTimeout(() => {
+
+    if (snapRes?.aliasWarning) {
+      showToastRef.current(snapRes.aliasWarning, "warning");
+    }
+
+    if (ok) {
+      sadarSyncRetryCountRef.current = 0;
+      if (sadarSyncRetryTimerRef.current) {
+        clearTimeout(sadarSyncRetryTimerRef.current);
+        sadarSyncRetryTimerRef.current = null;
+      }
+      setSadarSyncErrorMessage(null);
+      setSadarSyncErrorCode(null);
+      return true;
+    }
+
+    // Resolve error code and human-readable Malayalam message
+    const errText = snapRes?.firestoreError || "ക്ലൗഡ് സിങ്ക് പരാജയപ്പെട്ടു";
+    const rawCode = (snapRes as any)?.firestoreErrorCode || "";
+    const combinedStr = `${errText} ${rawCode}`.toLowerCase();
+
+    let resolvedCode = "sync-failed";
+    if (combinedStr.includes("quota") || combinedStr.includes("resource-exhausted")) {
+      resolvedCode = "quota-exceeded";
+    } else if (combinedStr.includes("permission") || combinedStr.includes("denied")) {
+      resolvedCode = "permission-denied";
+    } else if (combinedStr.includes("too-large") || combinedStr.includes("too large") || combinedStr.includes("1mb")) {
+      resolvedCode = "document-too-large";
+    } else if (combinedStr.includes("unauthenticated") || combinedStr.includes("auth/") || combinedStr.includes("login")) {
+      resolvedCode = "login-expired";
+    } else if (combinedStr.includes("network") || combinedStr.includes("offline") || combinedStr.includes("unreachable") || combinedStr.includes("timeout")) {
+      resolvedCode = "server-unreachable";
+    }
+
+    let mlReason = errText;
+    if (resolvedCode === "permission-denied") {
+      mlReason = "ഡാറ്റാബേസ് അനുമതി നിഷേധിക്കപ്പെട്ടു (സദർ അക്കൗണ്ട് പരിശോധിക്കുക) [permission-denied]";
+    } else if (resolvedCode === "quota-exceeded") {
+      mlReason = "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു [quota-exceeded]";
+    } else if (resolvedCode === "document-too-large") {
+      mlReason = "വിവരങ്ങളുടെ വലുപ്പം ഫയർസ്റ്റോർ 1MB പരിധി കവിഞ്ഞു [document-too-large]";
+    } else if (resolvedCode === "login-expired") {
+      mlReason = "സദർ ലോഗിൻ കാലാവധി കഴിഞ്ഞു, വീണ്ടും ലോഗിൻ ചെയ്യുക [login-expired]";
+    } else if (resolvedCode === "server-unreachable") {
+      mlReason = "സെർവറിലേക്ക് ബന്ധപ്പെടാനായില്ല, കണക്ഷൻ പരിശോധിക്കുക [server-unreachable]";
+    }
+
+    setSadarSyncErrorMessage(mlReason);
+    setSadarSyncErrorCode(resolvedCode);
+    showToastRef.current(mlReason, "error");
+
+    // Clear any previous timer to ensure strictly one timer at a time
+    if (sadarSyncRetryTimerRef.current) {
+      clearTimeout(sadarSyncRetryTimerRef.current);
+      sadarSyncRetryTimerRef.current = null;
+    }
+
+    // Do NOT auto-retry on permission-denied, document-too-large, quota errors or login expired
+    const isTerminal =
+      resolvedCode === "permission-denied" ||
+      resolvedCode === "quota-exceeded" ||
+      resolvedCode === "document-too-large" ||
+      resolvedCode === "login-expired";
+
+    if (!isTerminal && sadarSyncRetryCountRef.current < SADAR_SYNC_BACKOFF_MS.length) {
+      const delayMs = SADAR_SYNC_BACKOFF_MS[sadarSyncRetryCountRef.current];
+      sadarSyncRetryCountRef.current += 1;
+      sadarSyncRetryTimerRef.current = setTimeout(() => {
+        sadarSyncRetryTimerRef.current = null;
         void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: true });
-      }, 4000);
+      }, delayMs);
     }
     return ok;
   }, [
@@ -9243,9 +9325,15 @@ export default function App() {
           classShiftMap={classShiftMap}
           isCloudSyncing={isCloudSyncing}
           isCloudSyncPending={Boolean(currentUser && (offlineSyncQueued || sadarPortalSyncPending || isSyncPending))}
+          cloudSyncPendingReason={sadarSyncErrorMessage || undefined}
           onRetryCloudSync={() => {
+            if (sadarSyncRetryTimerRef.current) {
+              clearTimeout(sadarSyncRetryTimerRef.current);
+              sadarSyncRetryTimerRef.current = null;
+            }
+            sadarSyncRetryCountRef.current = 0;
             void syncToCloud(true);
-            void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+            void pushSadarUsthadPortalSnapshot({ forceFirestore: true, isManual: true });
           }}
           lastSyncedTime={lastCloudSyncTime || undefined}
           institutionUid={currentUser?.uid}
@@ -9929,16 +10017,27 @@ export default function App() {
                   <p className="font-extrabold">
                     ⏳ മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി
                   </p>
-                  <p className="text-[11px] text-amber-800">
-                    നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ വലതുവശത്തുള്ള ബട്ടൺ അമർത്തുക.
-                  </p>
+                  {sadarSyncErrorMessage ? (
+                    <p className="text-[11px] text-amber-900 font-semibold mt-0.5">
+                      കാരണം: {sadarSyncErrorMessage}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-800">
+                      നെറ്റ്‌വർക്ക് തിരികെ വരുമ്പോൾ സിങ്ക് ആകും, അല്ലെങ്കിൽ വലതുവശത്തുള്ള ബട്ടൺ അമർത്തുക.
+                    </p>
+                  )}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
+                  if (sadarSyncRetryTimerRef.current) {
+                    clearTimeout(sadarSyncRetryTimerRef.current);
+                    sadarSyncRetryTimerRef.current = null;
+                  }
+                  sadarSyncRetryCountRef.current = 0;
                   void syncToCloud(true);
-                  void pushSadarUsthadPortalSnapshot();
+                  void pushSadarUsthadPortalSnapshot({ forceFirestore: true, isManual: true });
                 }}
                 disabled={isCloudSyncing}
                 className="min-h-[36px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer shrink-0"
