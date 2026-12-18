@@ -1,7 +1,24 @@
 import React, { useState, useEffect } from "react";
 import { ShieldAlert, Trash2, X, RefreshCcw, Layers, Globe } from "lucide-react";
 import { db, auth } from "../firebase";
-import { doc, collection, getDocs, getCountFromServer, query, where, writeBatch, DocumentReference } from "firebase/firestore";
+import {
+  doc,
+  collection,
+  getDocs,
+  getCountFromServer,
+  query,
+  where,
+  writeBatch,
+  orderBy,
+  limit,
+  startAfter,
+  documentId,
+  DocumentReference,
+  CollectionReference,
+  Query,
+  QueryDocumentSnapshot,
+  DocumentData,
+} from "firebase/firestore";
 import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
 
 interface AdminCleanupModalProps {
@@ -85,26 +102,82 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
         }
       };
 
+      const PAGE_SIZE = 100;
+      const collectPaginatedDocs = async (
+        baseTarget: CollectionReference<DocumentData> | Query<DocumentData>
+      ): Promise<QueryDocumentSnapshot<DocumentData>[]> => {
+        const collected: QueryDocumentSnapshot<DocumentData>[] = [];
+        let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+        while (true) {
+          const q = cursor
+            ? query(baseTarget, orderBy(documentId()), startAfter(cursor), limit(PAGE_SIZE))
+            : query(baseTarget, orderBy(documentId()), limit(PAGE_SIZE));
+          const snap = await getDocs(q);
+          if (snap.empty) break;
+          collected.push(...snap.docs);
+          if (snap.size < PAGE_SIZE) break;
+          cursor = snap.docs[snap.docs.length - 1];
+        }
+        return collected;
+      };
+
       if (scope === "global") {
         const collectionsToClean = ["madrasa_results", "tarbiyah_cycles", "suggestions"];
         for (const colName of collectionsToClean) {
-          const querySnapshot = await getDocs(collection(db, colName));
-          querySnapshot.forEach((docSnap) => pushUniqueRef(docSnap.ref));
+          const docsList = await collectPaginatedDocs(collection(db, colName));
+          for (let i = 0; i < docsList.length; i += 10) {
+            const chunk = docsList.slice(i, i + 10);
+            await Promise.all(
+              chunk.map(async (docSnap) => {
+                if (colName === "tarbiyah_cycles" || colName === "madrasa_results") {
+                  try {
+                    const subDocs = await collectPaginatedDocs(collection(db, colName, docSnap.id, "classes"));
+                    subDocs.forEach((sd) => pushUniqueRef(sd.ref));
+                  } catch {}
+                }
+                pushUniqueRef(docSnap.ref);
+              })
+            );
+          }
         }
       } else {
         const [ownResults, ownCyclesByOwner, ownCyclesByMadrasa] = await Promise.all([
-          getDocs(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid))),
-          getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid))),
-          getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.uid)))
+          getDocs(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid), limit(200))),
+          getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid), limit(200))),
+          getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.uid), limit(200))).catch(() => ({ docs: [] as any[] }))
         ]);
-        ownResults.forEach((d) => pushUniqueRef(d.ref));
-        ownCyclesByOwner.forEach((d) => pushUniqueRef(d.ref));
-        ownCyclesByMadrasa.forEach((d) => pushUniqueRef(d.ref));
+        const resultDocsToPurge = [...ownResults.docs];
+        for (const d of resultDocsToPurge) {
+          try {
+            const subSnap = await getDocs(query(collection(db, "madrasa_results", d.id, "classes"), where("ownerUid", "==", user.uid), limit(200)));
+            subSnap.forEach((sd) => pushUniqueRef(sd.ref));
+          } catch {}
+          pushUniqueRef(d.ref);
+        }
+        try {
+          const directResSub = await getDocs(query(collection(db, "madrasa_results", user.uid, "classes"), where("ownerUid", "==", user.uid), limit(200)));
+          directResSub.forEach((sd) => pushUniqueRef(sd.ref));
+        } catch {}
         pushUniqueRef(doc(db, "madrasa_results", user.uid));
+
+        const cycleDocsSeen = new Set<string>();
+        for (const d of [...ownCyclesByOwner.docs, ...ownCyclesByMadrasa.docs]) {
+          if (!cycleDocsSeen.has(d.id)) {
+            cycleDocsSeen.add(d.id);
+            try {
+              const subSnap = await getDocs(query(collection(db, "tarbiyah_cycles", d.id, "classes"), where("ownerUid", "==", user.uid), limit(200)));
+              subSnap.forEach((sd) => pushUniqueRef(sd.ref));
+            } catch {}
+          }
+          pushUniqueRef(d.ref);
+        }
       }
 
-      // Clear current institution examMaster doc if present
-      pushUniqueRef(doc(db, "institutions", user.uid, "data", "examMaster"));
+      // Clear current institution modular data docs & legacy examMaster doc if present
+      ["roster", "timetables", "seating", "settings", "examMaster"].forEach((modDocId) => {
+        pushUniqueRef(doc(db, "institutions", user.uid, "data", modDocId));
+      });
+      pushUniqueRef(doc(db, "portal_snapshots", `${user.uid}__tarbiyah`));
 
       // Chunk writes cleanly below Firestore's 500-op batch limit
       const CHUNK_SIZE = 400;

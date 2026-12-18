@@ -40,6 +40,7 @@ import {
 import {
   saveStoredDeviceSessionCredentials,
   getStoredLocalDeviceId,
+  fetchWithWakeupRetry,
 } from "../utils/adminAuthHeaders";
 import { Language } from "../translations";
 import { InlineLoginSpinner } from "./PortalLoadingSkeleton";
@@ -326,7 +327,7 @@ export default function AuthModal({
     try {
       setQrStatusText("pending");
       setErrorMsg(null);
-      const res = await fetch("/api/auth/qr-session", {
+      const res = await fetchWithWakeupRetry("/api/auth/qr-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ deviceInfo: detectClientDeviceInfo() }),

@@ -23,7 +23,7 @@ import {
   normalizeTarbiyahMadrasaId,
 } from "../types";
 import { auth } from "../firebase";
-import { fetchWithTimeout, getFirebaseAuthHeaders } from "../utils/adminAuthHeaders";
+import { fetchWithWakeupRetry, getFirebaseAuthHeaders } from "../utils/adminAuthHeaders";
 import {
   ClassDivisionEntry,
   dispatchHubSyncEvent,
@@ -287,7 +287,7 @@ export default function TarbiyahManager({
         hydratedRef.current = true;
         try {
           const headers = await getFirebaseAuthHeaders();
-          const res = await fetchWithTimeout(`/api/tarbiyah/${encodeURIComponent(canonicalId)}`, { headers }, 12_000);
+          const res = await fetchWithWakeupRetry(`/api/tarbiyah/${encodeURIComponent(canonicalId)}`, { headers });
           if (res.ok && mounted) {
             const json = await res.json();
             if (json?.success && json?.data?.schemaVersion === 2 && Array.isArray(json.data.cycles)) {
@@ -410,6 +410,7 @@ export default function TarbiyahManager({
         madrasaId: canonicalId,
         store: nextStore,
         cycleToCloud: newCycle,
+        skipPortalSnapshot: true,
       });
       setStore(res.saved);
     } catch (err: any) {
@@ -499,6 +500,7 @@ export default function TarbiyahManager({
         madrasaId: canonicalId,
         store: storeToPersist,
         cycleToCloud: stampedActiveCycle,
+        skipPortalSnapshot: true,
       });
       setStore(res.saved);
     } catch (err: any) {
@@ -595,6 +597,7 @@ export default function TarbiyahManager({
         madrasaId: canonicalId,
         store: nextStore,
         cycleToCloud: updatedCycle,
+        skipPortalSnapshot: true,
       });
       setStore(res.saved);
     } catch (err: any) {
@@ -633,6 +636,7 @@ export default function TarbiyahManager({
         madrasaId: canonicalId,
         store: nextStore,
         deletedCycleId: targetCycle.id,
+        skipPortalSnapshot: true,
       });
       setStore(res.saved);
       if (!res.success) {
@@ -670,6 +674,7 @@ export default function TarbiyahManager({
         madrasaId: canonicalId,
         store: storeToPersist,
         cycleToCloud: stamped,
+        skipPortalSnapshot: true,
       });
       setStore(res.saved);
       if (res.success) {

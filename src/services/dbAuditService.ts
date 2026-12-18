@@ -1,5 +1,5 @@
 import { db, handleFirestoreError, OperationType } from "../firebase";
-import { collection, doc, getDoc, getDocs, limit, query } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, orderBy, documentId, startAfter } from "firebase/firestore";
 
 export interface AuditReport {
   institutionId: string;
@@ -23,36 +23,66 @@ export interface FullAuditSummary {
   totalStudentsScanned: number;
   warnings: string[];
   truncated: boolean;
+  nextCursorDocId?: string | null;
 }
 
-const AUDIT_INSTITUTION_LIMIT = 100;
-const AUDIT_BATCH_CONCURRENCY = 10;
+const AUDIT_INSTITUTION_LIMIT = 25;
+const AUDIT_BATCH_CONCURRENCY = 5;
 
-export async function runFullAuditWithSummary(): Promise<FullAuditSummary> {
+export async function runFullAuditWithSummary(options?: {
+  startAfterDocId?: string | null;
+  pageSize?: number;
+}): Promise<FullAuditSummary> {
   const reports: AuditReport[] = [];
   const warnings: string[] = [];
   let totalInstitutions = 0;
   let totalStudentsScanned = 0;
 
+  const pageLimit = Math.min(Math.max(Number(options?.pageSize || AUDIT_INSTITUTION_LIMIT), 1), 50);
+
   let instSnap;
   try {
-    instSnap = await getDocs(query(collection(db, "institutions"), limit(AUDIT_INSTITUTION_LIMIT)));
+    const q = options?.startAfterDocId
+      ? query(
+          collection(db, "institutions"),
+          orderBy(documentId()),
+          startAfter(options.startAfterDocId),
+          limit(pageLimit + 1)
+        )
+      : query(collection(db, "institutions"), orderBy(documentId()), limit(pageLimit + 1));
+    instSnap = await getDocs(q);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, "institutions");
   }
 
-  totalInstitutions = instSnap.size;
-  const truncated = instSnap.size >= AUDIT_INSTITUTION_LIMIT;
-
-  const docs = instSnap.docs;
+  const truncated = instSnap.docs.length > pageLimit;
+  const docs = truncated ? instSnap.docs.slice(0, pageLimit) : instSnap.docs;
+  totalInstitutions = docs.length;
+  const nextCursorDocId = truncated && docs.length > 0 ? docs[docs.length - 1].id : null;
   for (let i = 0; i < docs.length; i += AUDIT_BATCH_CONCURRENCY) {
     const batch = docs.slice(i, i + AUDIT_BATCH_CONCURRENCY);
     const results = await Promise.allSettled(
       batch.map(async (instDoc) => {
         const institutionId = instDoc.id;
         const institution = instDoc.data();
-        const examMasterSnap = await getDoc(doc(db, "institutions", institutionId, "data", "examMaster"));
-        return { institutionId, institution, examMasterSnap };
+        const [rosterSnap, seatingSnap, settingsSnap] = await Promise.all([
+          getDoc(doc(db, "institutions", institutionId, "data", "roster")),
+          getDoc(doc(db, "institutions", institutionId, "data", "seating")),
+          getDoc(doc(db, "institutions", institutionId, "data", "settings")),
+        ]);
+        const hasModular = rosterSnap.exists() || seatingSnap.exists() || settingsSnap.exists();
+        let examMasterSnap: any = { exists: () => false };
+        if (!hasModular) {
+          examMasterSnap = await getDoc(doc(db, "institutions", institutionId, "data", "examMaster"));
+        }
+        const mergedData = {
+          ...(examMasterSnap.exists() ? examMasterSnap.data() : {}),
+          ...(settingsSnap.exists() ? settingsSnap.data() : {}),
+          ...(seatingSnap.exists() ? seatingSnap.data() : {}),
+          ...(rosterSnap.exists() ? rosterSnap.data() : {}),
+        };
+        const hasData = hasModular || examMasterSnap.exists();
+        return { institutionId, institution, hasData, mergedData };
       })
     );
 
@@ -66,10 +96,10 @@ export async function runFullAuditWithSummary(): Promise<FullAuditSummary> {
         return;
       }
 
-      const { institution, examMasterSnap } = res.value;
-      if (!examMasterSnap.exists()) return;
+      const { institution, hasData, mergedData } = res.value;
+      if (!hasData) return;
 
-      const data = examMasterSnap.data();
+      const data = mergedData;
       if (!data) return;
 
       const report: AuditReport = {
@@ -150,7 +180,7 @@ export async function runFullAuditWithSummary(): Promise<FullAuditSummary> {
     });
   }
 
-  return { reports, totalInstitutions, totalStudentsScanned, warnings, truncated };
+  return { reports, totalInstitutions, totalStudentsScanned, warnings, truncated, nextCursorDocId };
 }
 
 export async function runFullAudit(): Promise<AuditReport[]> {

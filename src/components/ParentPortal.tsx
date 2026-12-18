@@ -117,8 +117,12 @@ import {
   saveTarbiyahV2StoreLocally,
 } from "../utils/tarbiyahStore";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "../firebase";
-import { fetchWithTimeout, withAsyncTimeout } from "../utils/adminAuthHeaders";
+import { auth, db } from "../firebase";
+import {
+  withAsyncTimeout,
+  fetchWithWakeupRetry as sharedFetchWithWakeupRetry,
+  wakeUpServerInBackground,
+} from "../utils/adminAuthHeaders";
 import {
   HUB_KEYS,
   normalizeHubClass,
@@ -132,6 +136,7 @@ import {
   sha256Hex,
   parseDobPartsClient,
   sanitizeAliasDocKey,
+  fetchModularPortalSnapshotFromFirestore,
 } from "../utils/centralHubSync";
 import { getLocalMadrasaResults, saveLocalMadrasaResults } from "./ResultManager";
 import { renderQuestionInputWidget } from "./TarbiyahManager";
@@ -753,32 +758,7 @@ async function fetchWithWakeupRetry(
   options?: RequestInit,
   onStatusChange?: (statusText: string) => void
 ): Promise<Response> {
-  const maxRetries = 4;
-  const delays = [1000, 2000, 4000, 6000];
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      if (attempt > 0 && onStatusChange) {
-        onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
-      }
-      const res = await fetchWithTimeout(url, options || {}, 15_000);
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        if (attempt < maxRetries) {
-          if (onStatusChange) onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
-          await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
-          continue;
-        }
-      }
-      return res;
-    } catch (err) {
-      if (attempt < maxRetries) {
-        if (onStatusChange) onStatusChange("നെറ്റ്‌വർക്ക് കണക്ഷൻ പരിശോധിക്കുന്നു... കണക്റ്റിംഗ്...");
-        await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
-        continue;
-      }
-      throw err;
-    }
-  }
-  return fetchWithTimeout(url, options || {}, 15_000);
+  return sharedFetchWithWakeupRetry(url, options, { onStatusChange });
 }
 
 export default function ParentPortal({
@@ -1737,6 +1717,8 @@ export default function ParentPortal({
 
       if (!shouldForceDemoSandbox && isDirCacheFresh && !cancelled) {
         if (applyServerDirJson(cachedDir)) {
+          // Even when serving cached directory (<15m), silently wake sleeping server so PIN login / refresh is instant
+          void wakeUpServerInBackground();
           return;
         }
       }
@@ -1790,40 +1772,16 @@ export default function ParentPortal({
             let resolvedInstId = effectiveInstKey;
             let snapData: any = null;
 
-            const trySnapshotDoc = async (docId: string) => {
-              const s = await withAsyncTimeout(
-                getDoc(doc(db, "portal_snapshots", docId)),
-                10_000,
-                "Firestore read timed out",
-                "timeout"
-              );
-              if (!s.exists()) return null;
-              const d = s.data() as any;
-              if (d?.isAlias && d?.targetInstId) {
-                resolvedInstId = d.targetInstId;
-                const ts = await withAsyncTimeout(
-                  getDoc(doc(db, "portal_snapshots", d.targetInstId)),
-                  10_000,
-                  "Firestore read timed out",
-                  "timeout"
-                );
-                return ts.exists() ? (ts.data() as any) : null;
-              }
-              resolvedInstId = d?.id || d?.targetInstId || docId;
-              return d;
-            };
-
-            snapData = await trySnapshotDoc(effectiveInstKey);
-            if (!snapData || !Array.isArray(snapData.students) || snapData.students.length === 0) {
-              const aliasKey = sanitizeAliasDocKey(effectiveInstKey);
-              if (aliasKey) {
-                const aliasSnap = await trySnapshotDoc(`alias__${aliasKey}`);
-                if (aliasSnap && Array.isArray(aliasSnap.students) && aliasSnap.students.length > 0) {
-                  snapData = aliasSnap;
-                }
-              }
+            const modularRes = await fetchModularPortalSnapshotFromFirestore(
+              db,
+              effectiveInstKey,
+              ["results", "tarbiyah", "seating"]
+            );
+            if (modularRes) {
+              resolvedInstId = modularRes.resolvedInstId;
+              snapData = modularRes.data;
             }
-            if (!snapData || !Array.isArray(snapData.students) || snapData.students.length === 0) {
+            if ((!snapData || !Array.isArray(snapData.students) || snapData.students.length === 0) && auth?.currentUser?.uid === resolvedInstId) {
               try {
                 const emSnap = await withAsyncTimeout(
                   getDoc(doc(db, "institutions", resolvedInstId, "data", "examMaster")),
@@ -2960,15 +2918,14 @@ export default function ParentPortal({
         } catch {}
 
         const resolvedId = firestoreFallbackDocRef.current?.instId || effectiveInstKey;
-        const snap = await withAsyncTimeout(
-          getDoc(doc(db, "portal_snapshots", resolvedId)),
-          10_000,
-          "Firestore read timed out",
-          "timeout"
+        const modularRefresh = await fetchModularPortalSnapshotFromFirestore(
+          db,
+          resolvedId,
+          ["results", "tarbiyah", "seating"]
         );
-        if (snap.exists()) {
-          const snapData = snap.data() as any;
-          firestoreFallbackDocRef.current = { instId: resolvedId, data: snapData };
+        if (modularRefresh?.data) {
+          const snapData = modularRefresh.data;
+          firestoreFallbackDocRef.current = { instId: modularRefresh.resolvedInstId || resolvedId, data: snapData };
           const studentsArr: any[] = Array.isArray(snapData?.students) ? snapData.students : [];
           const refreshedMap: Record<string, ScopedStudentPayload> = {};
           Object.keys(linkedChildren).forEach((cid) => {

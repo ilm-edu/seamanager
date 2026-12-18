@@ -4,33 +4,45 @@ import { registerSW } from 'virtual:pwa-register';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { MobileViewportGuard } from './components/MobileViewportGuard.tsx';
 import PortalLoadingSkeleton from './components/PortalLoadingSkeleton.tsx';
+import { wakeUpServerInBackground } from './utils/serverWakeup.ts';
 import './index.css';
 
 const App = lazy(() => import('./App.tsx'));
 const ParentPortal = lazy(() => import('./components/ParentPortal'));
 const UsthadPortal = lazy(() => import('./components/UsthadPortal'));
+const StudentResultPortal = lazy(() => import('./components/StudentResultPortal'));
+const StandaloneMeeladPortal = lazy(() => import('./components/meelad/StandaloneMeeladPortal'));
 
-type StandaloneRouteMode = 'parent' | 'usthad' | 'app';
+type StandaloneRouteMode = 'parent' | 'usthad' | 'result' | 'meelad_portal' | 'meelad_judge' | 'app';
 
 function detectStandalonePortalRoute(): StandaloneRouteMode {
   if (typeof window === 'undefined') return 'app';
   const search = window.location.search || '';
   const hash = window.location.hash || '';
+  const params = new URLSearchParams(search);
+  const view = params.get('view') || '';
+  const portal = params.get('portal') || '';
+
   if (
-    search.includes('view=parent-portal') ||
-    search.includes('portal=parent') ||
-    search.includes('view=tarbiyah-portal') ||
-    search.includes('portal=tarbiyah') ||
+    view === 'parent-portal' ||
+    portal === 'parent' ||
+    view === 'tarbiyah-portal' ||
+    portal === 'tarbiyah' ||
     hash === '#parent-portal'
   ) {
     return 'parent';
   }
-  if (
-    search.includes('view=usthad') ||
-    search.includes('portal=usthad') ||
-    hash === '#usthad'
-  ) {
+  if (view === 'usthad' || portal === 'usthad' || hash === '#usthad') {
     return 'usthad';
+  }
+  if (view === 'result' || portal === 'result') {
+    return 'result';
+  }
+  if (view === 'meelad-portal' || portal === 'meelad') {
+    return 'meelad_portal';
+  }
+  if (view === 'meelad-judge') {
+    return 'meelad_judge';
   }
   return 'app';
 }
@@ -61,16 +73,51 @@ function readLocalParentBootstrap() {
   return { instId, defaultMadrasaId, isGuestDemoSandbox, fromAppState };
 }
 
+function readLocalDefaultMadrasaId(): string {
+  try {
+    return (
+      localStorage.getItem('madrasa_reg_no') ||
+      localStorage.getItem('madrasa_name') ||
+      'demo_madrasa'
+    );
+  } catch {
+    return 'demo_madrasa';
+  }
+}
+
 function RootRouter() {
   const [routeMode, setRouteMode] = useState<StandaloneRouteMode>(() => detectStandalonePortalRoute());
 
   useEffect(() => {
+    void wakeUpServerInBackground();
     const onPopState = () => {
       setRouteMode(detectStandalonePortalRoute());
     };
+    const onResumeWakeup = () => {
+      if (document.visibilityState === 'visible') {
+        void wakeUpServerInBackground();
+      }
+    };
+    const onOnlineWakeup = () => {
+      void wakeUpServerInBackground(true);
+    };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    document.addEventListener('visibilitychange', onResumeWakeup);
+    window.addEventListener('online', onOnlineWakeup);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('visibilitychange', onResumeWakeup);
+      window.removeEventListener('online', onOnlineWakeup);
+    };
   }, []);
+
+  const navigateBackToLanding = () => {
+    try {
+      sessionStorage.removeItem('madrasa_active_view');
+    } catch {}
+    window.history.pushState({}, '', window.location.pathname);
+    setRouteMode('app');
+  };
 
   if (routeMode === 'parent') {
     const { instId, defaultMadrasaId, isGuestDemoSandbox, fromAppState } = readLocalParentBootstrap();
@@ -91,13 +138,7 @@ function RootRouter() {
                 }
               : undefined
           }
-          onBackToLanding={() => {
-            try {
-              sessionStorage.removeItem('madrasa_active_view');
-            } catch {}
-            window.history.pushState({}, '', window.location.pathname);
-            setRouteMode('app');
-          }}
+          onBackToLanding={navigateBackToLanding}
         />
       </Suspense>
     );
@@ -112,13 +153,30 @@ function RootRouter() {
         <UsthadPortal
           instId={instParam}
           preselectedUsthadId={usthadParam}
-          onBackToLanding={() => {
-            try {
-              sessionStorage.removeItem('madrasa_active_view');
-            } catch {}
-            window.history.pushState({}, '', window.location.pathname);
-            setRouteMode('app');
-          }}
+          onBackToLanding={navigateBackToLanding}
+        />
+      </Suspense>
+    );
+  }
+
+  if (routeMode === 'result') {
+    return (
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <StudentResultPortal
+          defaultMadrasaId={readLocalDefaultMadrasaId()}
+          isPublicPortal={true}
+          isAdminPreview={false}
+        />
+      </Suspense>
+    );
+  }
+
+  if (routeMode === 'meelad_portal' || routeMode === 'meelad_judge') {
+    return (
+      <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
+        <StandaloneMeeladPortal
+          mode={routeMode === 'meelad_judge' ? 'judge' : 'public'}
+          onBackToLanding={navigateBackToLanding}
         />
       </Suspense>
     );

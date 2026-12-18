@@ -1,4 +1,7 @@
 import { auth } from "../firebase";
+import { fetchWithTimeout, fetchWithWakeupRetry, wakeUpServerInBackground } from "./serverWakeup";
+export type { WakeupRetryOptions } from "./serverWakeup";
+export { fetchWithTimeout, fetchWithWakeupRetry, wakeUpServerInBackground };
 
 export const DEVICE_SESSION_TOKEN_KEY = "madrasa_device_session_token";
 export const DEVICE_SESSION_ID_KEY = "madrasa_local_device_id";
@@ -70,32 +73,6 @@ export async function withAsyncTimeout<T>(
     return await Promise.race([promise, timeoutPromise]);
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
-  }
-}
-
-export async function fetchWithTimeout(
-  input: RequestInfo | URL,
-  init: RequestInit = {},
-  timeoutMs = 15_000
-): Promise<Response> {
-  const controller = new AbortController();
-  const externalSignal = init.signal;
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-  const timerId = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timerId);
-    if (externalSignal) {
-      externalSignal.removeEventListener("abort", onExternalAbort);
-    }
   }
 }
 

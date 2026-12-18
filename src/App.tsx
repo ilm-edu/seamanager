@@ -268,7 +268,7 @@ export const getClassColor = (classLevel: string | null | undefined) => {
   }
 };
 
-import { postgresSchema, pythonScript, nodeScript } from "./saasDeliverables";
+const SaasDeliverablesPanel = lazy(() => import("./components/SaasDeliverablesPanel"));
 const PublicPortal = lazy(() => import("./components/PublicPortal"));
 const SuperAdminPortal = lazy(() => import("./components/SuperAdminPortal"));
 const LandingPage = lazy(() => import("./components/LandingPage"));
@@ -352,6 +352,8 @@ import {
   buildSeatingSummaryMap,
   buildDailySeatingSummaryMap,
   collectStoredMeeladSnapshot,
+  measureUtf8ByteLength,
+  fetchModularPortalSnapshotFromFirestore,
 } from "./utils/centralHubSync";
 import {
   TarbiyahV2Store,
@@ -360,6 +362,7 @@ import {
   persistTarbiyahV2Store,
   purgeLegacyTarbiyahStorageAndCloud,
   syncTarbiyahCycleToFirestore,
+  loadTarbiyahCycleFromFirestore,
 } from "./utils/tarbiyahStore";
 import {
   getStoredMeeladRuleConfig,
@@ -374,10 +377,10 @@ const WhatsAppShareModal = lazy(() => import("./components/WhatsAppShareModal"))
 import type { SaaSInstitutionProfile } from "./components/AuthModal";
 const AuthModal = lazy(() => import("./components/AuthModal"));
 const HallPlannerModal = lazy(() => import("./components/HallPlannerModal"));
-import SaveWorkPromptModal from "./components/SaveWorkPromptModal";
-import FactoryResetModal from "./components/FactoryResetModal";
+const SaveWorkPromptModal = lazy(() => import("./components/SaveWorkPromptModal"));
+const FactoryResetModal = lazy(() => import("./components/FactoryResetModal"));
 import ConfirmModal, { ConfirmDialogOptions } from "./components/ConfirmModal";
-import CommunityMissionModal from "./components/CommunityMissionModal";
+const CommunityMissionModal = lazy(() => import("./components/CommunityMissionModal"));
 const InstallAppModal = lazy(() => import("./components/InstallAppModal"));
 import { MASTER_SUBJECTS_DIRECTORY, getSubjectsForClass, getSeparatedSubjectsForClass, SubjectItem, normalizeClassKey, formatDateWithDay, toDateInputValue, compute7DayExamSlots, ExamDaySlot, saveMasterSubjectsDirectory, getMasterSubjectsDirectory, fetchRemoteSubjectDirectory } from "./data/subjectDirectory";
 import { DEFAULT_OFFICIAL_TIMETABLES } from "./data/defaultTimetables";
@@ -398,6 +401,8 @@ import {
   clearStoredDeviceSessionCredentials,
   DEVICE_REVOKED_EVENT,
   withAsyncTimeout,
+  fetchWithWakeupRetry,
+  wakeUpServerInBackground,
 } from "./utils/adminAuthHeaders";
 import PortalLoadingSkeleton from "./components/PortalLoadingSkeleton";
 import { auth, db } from "./firebase";
@@ -409,7 +414,7 @@ import {
   tripFirestoreQuotaCircuitBreaker,
 } from "./utils/firestoreQuotaGuard";
 import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
-import { doc, getDoc, setDoc, onSnapshot, serverTimestamp, collection, getDocs } from "firebase/firestore";
+import { doc, getDoc, setDoc, onSnapshot, serverTimestamp, collection, getDocs, writeBatch } from "firebase/firestore";
 import { convertToArabicName, parseBatchStudentLine } from "./arabicConverter";
 import {
   Language,
@@ -913,7 +918,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void wakeUpServerInBackground();
+    const onResumeWakeup = () => {
+      if (document.visibilityState === "visible") {
+        void wakeUpServerInBackground();
+      }
+    };
+    const onOnlineWakeup = () => {
+      void wakeUpServerInBackground(true);
+    };
+    document.addEventListener("visibilitychange", onResumeWakeup);
+    window.addEventListener("online", onOnlineWakeup);
     fetchRemoteSubjectDirectory().catch(e => console.warn("Init subject directory fetch:", e));
+    return () => {
+      document.removeEventListener("visibilitychange", onResumeWakeup);
+      window.removeEventListener("online", onOnlineWakeup);
+    };
   }, []);
 
   // Robust Print Handler ensuring ZERO blank pages and 100% full A4 scaling in all devices
@@ -1181,11 +1201,18 @@ export default function App() {
       localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(blankMap));
     } catch (e) {}
     if (currentUser && !isFirestoreWritesPaused()) {
-      setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
-        students: [],
-        halls: [],
-        updatedAt: serverTimestamp()
-      }, { merge: true }).catch(err => {
+      Promise.all([
+        setDoc(doc(db, "institutions", currentUser.uid, "data", "roster"), {
+          students: [],
+          classDivisionsMap: blankMap,
+          updatedAt: serverTimestamp(),
+        }, { merge: true }),
+        setDoc(doc(db, "institutions", currentUser.uid, "data", "seating"), {
+          halls: [],
+          shiftAllocations: "{}",
+          updatedAt: serverTimestamp(),
+        }, { merge: true }),
+      ]).catch(err => {
         if (isFirestoreQuotaError(err)) {
           tripFirestoreQuotaCircuitBreaker(err);
         } else {
@@ -1244,9 +1271,156 @@ export default function App() {
   }, []);
   const offlineSyncQueuedRef = useRef(false);
   const syncToCloudRef = useRef<(isManual?: boolean, options?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const sadarSnapDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { isSyncPendingRef.current = isSyncPending; }, [isSyncPending]);
   useEffect(() => { offlineSyncQueuedRef.current = offlineSyncQueued; }, [offlineSyncQueued]);
   useEffect(() => { sadarPortalSyncPendingRef.current = sadarPortalSyncPending; }, [sadarPortalSyncPending]);
+
+  const WORKSPACE_MODULES = ["roster", "timetables", "seating", "settings"] as const;
+  type WorkspaceModuleName = (typeof WORKSPACE_MODULES)[number];
+  const activeAppViewRef = useRef<string>("landing");
+  const loadedWorkspaceModulesRef = useRef<{
+    uid: string | null;
+    loaded: Record<WorkspaceModuleName, boolean>;
+  }>({
+    uid: null,
+    loaded: { roster: false, timetables: false, seating: false, settings: false },
+  });
+  const existingModularDocsRef = useRef<{
+    uid: string | null;
+    docs: Record<WorkspaceModuleName, boolean>;
+  }>({
+    uid: null,
+    docs: { roster: false, timetables: false, seating: false, settings: false },
+  });
+  const instSnapExistsForUidRef = useRef<string | null>(null);
+
+  const splitWorkspaceIntoModules = (payload: Record<string, any>) => ({
+    roster: stripUndefinedDeep({
+      students: payload.students,
+      usthads: payload.usthads,
+      deletedStudentIds: payload.deletedStudentIds,
+      classDivisionsMap: payload.classDivisionsMap,
+    }),
+    timetables: stripUndefinedDeep({
+      examTimetable: payload.examTimetable,
+      namedTimetables: payload.namedTimetables,
+      activeTimetableId: payload.activeTimetableId,
+      selectedSyllabusId: payload.selectedSyllabusId,
+      selectedSyllabusName: payload.selectedSyllabusName,
+      customSubjectsDirectory: payload.customSubjectsDirectory,
+    }),
+    seating: stripUndefinedDeep({
+      halls: payload.halls,
+      classShiftMap: payload.classShiftMap,
+      shiftAllocations: payload.shiftAllocations,
+      isSeatingLocked: payload.isSeatingLocked,
+      hallTicketInstructions: payload.hallTicketInstructions,
+      attendanceDays: payload.attendanceDays,
+    }),
+    settings: stripUndefinedDeep({
+      madrasaName: payload.madrasaName,
+      madrasaRegNo: payload.madrasaRegNo,
+      madrasaPlace: payload.madrasaPlace,
+      madrasaPhone: payload.madrasaPhone,
+      classSignatureLabel: payload.classSignatureLabel,
+      headSignatureLabel: payload.headSignatureLabel,
+      signatureLabelsCustomized: payload.signatureLabelsCustomized,
+      academicYear: payload.academicYear,
+      activeExamTerm: payload.activeExamTerm,
+      autoCalculateMeeladCategory: payload.autoCalculateMeeladCategory,
+      meeladRuleConfig: payload.meeladRuleConfig,
+      madrasaTeams: payload.madrasaTeams,
+      teamSpiritConfig: payload.teamSpiritConfig,
+      studentPinSource: payload.studentPinSource,
+      siblingSecurityMode: payload.siblingSecurityMode,
+      seatingPublished: payload.seatingPublished,
+      timetablePublished: payload.timetablePublished,
+      examSettings: payload.examSettings,
+      lastDevice: payload.lastDevice,
+    }),
+  });
+
+  const getDocUpdatedAtMs = (d: any): number => {
+    if (!d?.updatedAt) return 0;
+    if (typeof d.updatedAt?.toMillis === "function") return d.updatedAt.toMillis();
+    const parsed = new Date(d.updatedAt).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const fetchModularWorkspaceFromFirestore = async (
+    uid: string,
+    modulesToFetch: readonly WorkspaceModuleName[] = WORKSPACE_MODULES
+  ): Promise<{
+    exists: boolean;
+    hasModularDocs: boolean;
+    data: Record<string, any> | null;
+    updatedAtMs: number;
+  }> => {
+    if (loadedWorkspaceModulesRef.current.uid !== uid) {
+      loadedWorkspaceModulesRef.current = {
+        uid,
+        loaded: { roster: false, timetables: false, seating: false, settings: false },
+      };
+    }
+    if (existingModularDocsRef.current.uid !== uid) {
+      existingModularDocsRef.current = {
+        uid,
+        docs: { roster: false, timetables: false, seating: false, settings: false },
+      };
+    }
+
+    const modSnaps = await Promise.all(
+      modulesToFetch.map((modName) => getDoc(doc(db, "institutions", uid, "data", modName)))
+    );
+
+    const hasModularDocs = modSnaps.some((s) => s.exists());
+    modulesToFetch.forEach((modName, idx) => {
+      if (modSnaps[idx]?.exists()) {
+        existingModularDocsRef.current.docs[modName] = true;
+      }
+      if (modSnaps[idx]?.exists() || hasModularDocs) {
+        loadedWorkspaceModulesRef.current.loaded[modName] = true;
+      }
+    });
+
+    // Skip legacy monolithic examMaster read when modular docs already exist
+    let legacySnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+    if (!hasModularDocs) {
+      legacySnap = await getDoc(doc(db, "institutions", uid, "data", "examMaster"));
+      if (legacySnap.exists()) {
+        modulesToFetch.forEach((modName) => {
+          loadedWorkspaceModulesRef.current.loaded[modName] = true;
+        });
+      }
+    }
+
+    const exists = hasModularDocs || Boolean(legacySnap?.exists());
+    if (!exists) {
+      return { exists: false, hasModularDocs: false, data: null, updatedAtMs: 0 };
+    }
+
+    const merged: Record<string, any> = {};
+    let updatedAtMs = 0;
+    if (legacySnap?.exists()) {
+      const ld = legacySnap.data() as Record<string, any>;
+      Object.assign(merged, ld);
+      updatedAtMs = Math.max(updatedAtMs, getDocUpdatedAtMs(ld));
+    }
+    // Apply modular docs in stable precedence order (settings -> seating -> timetables -> roster)
+    const precedence: WorkspaceModuleName[] = ["settings", "seating", "timetables", "roster"];
+    precedence.forEach((modName) => {
+      const idx = modulesToFetch.indexOf(modName);
+      if (idx === -1) return;
+      const s = modSnaps[idx];
+      if (s?.exists()) {
+        const d = s.data() as Record<string, any>;
+        Object.assign(merged, d);
+        updatedAtMs = Math.max(updatedAtMs, getDocUpdatedAtMs(d));
+      }
+    });
+    return { exists: true, hasModularDocs, data: merged, updatedAtMs };
+  };
 
   // Restore & listen to Auth state
   useEffect(() => {
@@ -1313,11 +1487,20 @@ export default function App() {
 
         try {
           const instDocRef = doc(db, "institutions", user.uid);
-          const dataDocRef = doc(db, "institutions", user.uid, "data", "examMaster");
+          const rosterDocRef = doc(db, "institutions", user.uid, "data", "roster");
+          const settingsDocRef = doc(db, "institutions", user.uid, "data", "settings");
 
-          const [instSnap, dataSnap] = await Promise.all([
+          const startupView = activeAppViewRef.current;
+          const startupModules: WorkspaceModuleName[] =
+            startupView === "workspace"
+              ? ["roster", "timetables", "seating", "settings"]
+              : startupView === "result_manager"
+              ? ["roster", "timetables", "settings"]
+              : ["roster", "settings"];
+
+          const [instSnap, workspaceFetch] = await Promise.all([
             getDoc(instDocRef),
-            getDoc(dataDocRef)
+            fetchModularWorkspaceFromFirestore(user.uid, startupModules),
           ]);
 
           const rawLocalName = localStorage.getItem("madrasa_name") || "";
@@ -1333,6 +1516,7 @@ export default function App() {
           let resolvedMadrasaPhone = "";
 
           if (instSnap.exists()) {
+            instSnapExistsForUidRef.current = user.uid;
             const data = instSnap.data() as SaaSInstitutionProfile;
             setCurrentInstitution(data);
             if (data.role === "superadmin") {
@@ -1369,8 +1553,8 @@ export default function App() {
             }
           }
 
-          if (dataSnap.exists()) {
-            const cloudData = dataSnap.data();
+          if (workspaceFetch.exists && workspaceFetch.data) {
+            const cloudData = workspaceFetch.data;
 
             // 1. Madrasa profile fields from cloud data
             if (cloudData.madrasaName && cloudData.madrasaName.trim() && cloudData.madrasaName !== "My Madrasa") {
@@ -1457,7 +1641,7 @@ export default function App() {
                 try {
                   const parsed = JSON.parse(localStudentsStr);
                   if (Array.isArray(parsed) && parsed.length > 0 && !isFirestoreWritesPaused()) {
-                    await setDoc(dataDocRef, {
+                    await setDoc(rosterDocRef, {
                       students: stripUndefinedDeep(parsed),
                       updatedAt: serverTimestamp()
                     }, { merge: true }).catch((err) => {
@@ -1559,16 +1743,26 @@ export default function App() {
             }
 
             if (!isFirestoreWritesPaused()) {
-              await setDoc(dataDocRef, {
+              const initBatch = writeBatch(db);
+              initBatch.set(rosterDocRef, {
                 students: toSyncStudents,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              }, { merge: true });
+              initBatch.set(doc(db, "institutions", user.uid, "data", "seating"), {
                 halls: toSyncHalls,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              }, { merge: true });
+              initBatch.set(settingsDocRef, {
                 madrasaName: localSavedName || (wasDemoActiveBeforeAuth ? "" : madrasaName),
                 madrasaRegNo: localSavedReg || (wasDemoActiveBeforeAuth ? "" : madrasaRegNo),
                 madrasaPlace: localSavedPlace || (wasDemoActiveBeforeAuth ? "" : madrasaPlace),
                 madrasaPhone: localSavedPhone || (wasDemoActiveBeforeAuth ? "" : madrasaWhatsapp),
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp()
-              }, { merge: true }).catch((err) => {
+              }, { merge: true });
+              await initBatch.commit().catch((err) => {
                 if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
               });
             }
@@ -1616,25 +1810,42 @@ export default function App() {
 
           try {
             const bridge = await fetchSyncedWorkspaceSnapshot();
-            const fsUpdatedMs = dataSnap.exists() && dataSnap.data()?.updatedAt?.toMillis
-              ? dataSnap.data().updatedAt.toMillis()
-              : (dataSnap.exists() && dataSnap.data()?.updatedAt ? new Date(dataSnap.data().updatedAt).getTime() : 0);
+            const fsUpdatedMs = workspaceFetch.updatedAtMs;
             const bridgeUpdatedMs = bridge.updatedAt ? new Date(bridge.updatedAt).getTime() : 0;
 
             if (bridge.success && bridge.workspace && bridgeUpdatedMs > fsUpdatedMs + 2000) {
-              // Linked device made newer edits while primary device was closed -> hydrate & flush to Firestore
+              // Linked device made newer edits while primary device was closed -> hydrate & flush modularly to Firestore
               applyCloudWorkspacePayloadRef.current(bridge.workspace);
               if (!isFirestoreWritesPaused()) {
-                await setDoc(dataDocRef, stripUndefinedDeep({
-                  ...bridge.workspace,
-                  updatedAt: serverTimestamp(),
-                }), { merge: true }).catch((err) => {
+                const modMap = splitWorkspaceIntoModules(bridge.workspace);
+                const bridgeBatch = writeBatch(db);
+                Object.entries(modMap).forEach(([modName, modData]) => {
+                  bridgeBatch.set(
+                    doc(db, "institutions", user.uid, "data", modName),
+                    stripUndefinedDeep({
+                      ...modData,
+                      updatedAt: serverTimestamp(),
+                    }),
+                    { merge: true }
+                  );
+                });
+                await bridgeBatch.commit().catch((err) => {
                   if (isFirestoreQuotaError(err)) tripFirestoreQuotaCircuitBreaker(err);
                 });
               }
-            } else if (dataSnap.exists()) {
+            } else if (workspaceFetch.exists && workspaceFetch.data) {
               // Push authoritative Firestore snapshot into Workspace Sync Bridge for linked devices
-              void pushSyncedWorkspaceSnapshot(dataSnap.data());
+              if (
+                loadedWorkspaceModulesRef.current.loaded.timetables &&
+                loadedWorkspaceModulesRef.current.loaded.seating
+              ) {
+                void pushSyncedWorkspaceSnapshot(workspaceFetch.data);
+              } else {
+                void pushSyncedWorkspaceSnapshot({
+                  ...buildWorkspaceSnapshotPayload(),
+                  ...workspaceFetch.data,
+                });
+              }
             }
           } catch {}
 
@@ -1745,14 +1956,14 @@ export default function App() {
     };
   }, [currentUser?.uid, currentUser?.authType]);
 
-  // Real-time Firestore listener so edits from another device/suite sync automatically
+  const applyRemoteModuleSnapshotRef = useRef<(cloudData: Record<string, any>) => void>(() => {});
+
+  // Real-time Firestore listeners on core modular workspace docs (timetables & seating attach on demand in workspace view)
   useEffect(() => {
     if (!currentUser?.uid || !db) return;
     if (currentUser.uid.startsWith("demo_") || currentUser.uid.startsWith("superadmin_")) return;
-    const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
-    const unsubSnap = onSnapshot(dataDocRef, (snap) => {
-      if (!snap.exists() || snap.metadata.hasPendingWrites) return;
-      const cloudData = snap.data();
+
+    const applyRemoteModuleSnapshot = (cloudData: Record<string, any>) => {
       isApplyingRemoteSnapshotRef.current = true;
       try {
         const remoteTombstones: TombstoneEntry[] = Array.isArray(cloudData.deletedStudentIds)
@@ -1768,8 +1979,52 @@ export default function App() {
           try { localStorage.setItem("madrasa_students", JSON.stringify(clean)); } catch {}
         }
         if (Array.isArray(cloudData.usthads)) {
-          const savedU = saveCentralUsthads(cloudData.usthads, cloudData.madrasaRegNo || cloudData.madrasaName || "demo_madrasa");
+          const savedU = saveCentralUsthads(cloudData.usthads, cloudData.madrasaRegNo || madrasaRegNo || cloudData.madrasaName || madrasaName || "demo_madrasa");
           setUsthads(savedU);
+        }
+        if (Array.isArray(cloudData.halls)) {
+          setHalls(cloudData.halls);
+          try { localStorage.setItem("madrasa_halls", JSON.stringify(cloudData.halls)); } catch {}
+        }
+        if (cloudData.classShiftMap) {
+          setClassShiftMap(cloudData.classShiftMap);
+          try { localStorage.setItem("madrasa_class_shifts", JSON.stringify(cloudData.classShiftMap)); } catch {}
+        }
+        if (Array.isArray(cloudData.attendanceDays)) {
+          setAttendanceDays(cloudData.attendanceDays);
+          try { localStorage.setItem("madrasa_attendance_days", JSON.stringify(cloudData.attendanceDays)); } catch {}
+        }
+        if (Array.isArray(cloudData.hallTicketInstructions)) {
+          setHallTicketInstructions(cloudData.hallTicketInstructions);
+          try { localStorage.setItem("madrasa_hall_ticket_instructions", JSON.stringify(cloudData.hallTicketInstructions)); } catch {}
+        }
+        if (cloudData.shiftAllocations) {
+          const parsedAllocations =
+            typeof cloudData.shiftAllocations === "string"
+              ? JSON.parse(cloudData.shiftAllocations)
+              : cloudData.shiftAllocations;
+          setShiftAllocations(parsedAllocations);
+          if (parsedAllocations[activeShift]) setSeatingResult(parsedAllocations[activeShift]);
+          try { localStorage.setItem("madrasa_saved_shift_allocations", JSON.stringify(parsedAllocations)); } catch {}
+        }
+        if (typeof cloudData.isSeatingLocked === "boolean") {
+          setIsSeatingLocked(cloudData.isSeatingLocked);
+          try { localStorage.setItem("madrasa_seating_locked", String(cloudData.isSeatingLocked)); } catch {}
+        }
+        if (cloudData.examTimetable) {
+          setClassTimetableMap(cloudData.examTimetable);
+          try { localStorage.setItem("madrasa_exam_timetable", JSON.stringify(cloudData.examTimetable)); } catch {}
+        }
+        if (Array.isArray(cloudData.namedTimetables)) {
+          setNamedTimetables(cloudData.namedTimetables);
+          try { localStorage.setItem("madrasa_named_timetables", JSON.stringify(cloudData.namedTimetables)); } catch {}
+        }
+        if (cloudData.activeTimetableId) {
+          setActiveTimetableId(cloudData.activeTimetableId);
+          try { localStorage.setItem("madrasa_active_timetable_id", cloudData.activeTimetableId); } catch {}
+        }
+        if (cloudData.customSubjectsDirectory && typeof cloudData.customSubjectsDirectory === "object") {
+          saveMasterSubjectsDirectory(cloudData.customSubjectsDirectory, false);
         }
         if (cloudData.madrasaName && cloudData.madrasaName.trim()) {
           setMadrasaName(cloudData.madrasaName);
@@ -1787,18 +2042,15 @@ export default function App() {
           setMadrasaWhatsapp(cloudData.madrasaPhone);
           try { localStorage.setItem("madrasa_whatsapp", cloudData.madrasaPhone); } catch {}
         }
-        {
+        if ("classSignatureLabel" in cloudData || "headSignatureLabel" in cloudData || "signatureLabelsCustomized" in cloudData) {
           const effSigName = (cloudData.madrasaName && cloudData.madrasaName.trim()) || madrasaName;
           const hydratedSig = resolveHydratedSignatureState(cloudData, effSigName);
           setSignatureLabelsCustomized(hydratedSig.customized);
           setClassSignatureLabel(hydratedSig.classSignatureLabel);
           setHeadSignatureLabel(hydratedSig.headSignatureLabel);
           try {
-            if (hydratedSig.customized) {
-              localStorage.setItem("signature_labels_customized", "true");
-            } else {
-              localStorage.removeItem("signature_labels_customized");
-            }
+            if (hydratedSig.customized) localStorage.setItem("signature_labels_customized", "true");
+            else localStorage.removeItem("signature_labels_customized");
             localStorage.setItem("class_signature_label", hydratedSig.classSignatureLabel);
             localStorage.setItem("head_signature_label", hydratedSig.headSignatureLabel);
           } catch {}
@@ -1869,10 +2121,22 @@ export default function App() {
           isApplyingRemoteSnapshotRef.current = false;
         }, 1200);
       }
-    }, (error) => {
-      console.warn("Real-time Firestore listener operating in offline/cached mode:", error.message);
+    };
+
+    applyRemoteModuleSnapshotRef.current = applyRemoteModuleSnapshot;
+
+    const CORE_LISTEN_MODULES: readonly WorkspaceModuleName[] = ["roster", "settings"];
+    const unsubs = CORE_LISTEN_MODULES.map((modName) => {
+      const modRef = doc(db, "institutions", currentUser.uid, "data", modName);
+      return onSnapshot(modRef, (snap) => {
+        if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+        applyRemoteModuleSnapshot(snap.data());
+      }, (error) => {
+        console.warn(`Real-time Firestore listener (${modName}) offline/cached mode:`, error.message);
+      });
     });
-    return () => unsubSnap();
+
+    return () => unsubs.forEach((u) => u());
   }, [currentUser?.uid]);
 
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<string | null>(null);
@@ -2187,41 +2451,83 @@ export default function App() {
     setIsCloudSyncing(true);
     try {
       if (hasFirebaseSession) {
-        const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
+        const modules = splitWorkspaceIntoModules(workspacePayload);
         const instDocRef = doc(db, "institutions", currentUser.uid);
         let instChanged = true;
         try {
           instChanged = localStorage.getItem(instFpKey) !== instDigest;
         } catch {}
 
-        const writeOps: Promise<void>[] = [
-          setDoc(
-            dataDocRef,
+        const syncBatch = writeBatch(db);
+        let batchOpCount = 0;
+        const writtenMods: Array<{ modName: string; modFpKey: string; modOkKey: string; modDigest: string }> = [];
+
+        for (const [modName, modData] of Object.entries(modules)) {
+          const typedMod = modName as WorkspaceModuleName;
+          // Do not overwrite timetables/seating in Firestore before they have been hydrated for this user
+          if (
+            !isManual &&
+            (typedMod === "timetables" || typedMod === "seating") &&
+            loadedWorkspaceModulesRef.current.uid === currentUser.uid &&
+            !loadedWorkspaceModulesRef.current.loaded[typedMod]
+          ) {
+            continue;
+          }
+          const modFpKey = `examMaster_mod_fp_${currentUser.uid}_${modName}`;
+          const modOkKey = `examMaster_mod_ok_${currentUser.uid}_${modName}`;
+          const modDigest = computeFastDigest(JSON.stringify(modData));
+          let prevModFp = "";
+          let prevModOk = false;
+          try {
+            prevModFp = localStorage.getItem(modFpKey) || "";
+            prevModOk = localStorage.getItem(modOkKey) === "1";
+          } catch {}
+
+          if (!isManual && prevModFp === modDigest && prevModOk) {
+            continue;
+          }
+
+          const modKb = (measureUtf8ByteLength(modData) / 1024).toFixed(1);
+          console.log(`[Firestore Payload] institutions/${currentUser.uid}/data/${modName} size: ${modKb} KB`);
+          const modRef = doc(db, "institutions", currentUser.uid, "data", modName);
+          syncBatch.set(
+            modRef,
             stripUndefinedDeep({
-              ...workspacePayload,
+              ...modData,
               updatedAt: serverTimestamp(),
             }),
             { merge: true }
-          ),
-        ];
-        if (instChanged) {
-          writeOps.push(
-            setDoc(
-              instDocRef,
-              {
-                ...instPayload,
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            )
           );
+          batchOpCount += 1;
+          writtenMods.push({ modName, modFpKey, modOkKey, modDigest });
         }
-        await withAsyncTimeout(
-          Promise.all(writeOps),
-          15_000,
-          "Firestore cloud sync timed out",
-          "timeout"
-        );
+
+        if (instChanged) {
+          syncBatch.set(
+            instDocRef,
+            {
+              ...instPayload,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          batchOpCount += 1;
+        }
+
+        if (batchOpCount > 0) {
+          await withAsyncTimeout(
+            syncBatch.commit(),
+            15_000,
+            "Firestore cloud sync timed out",
+            "timeout"
+          );
+          writtenMods.forEach(({ modFpKey, modOkKey, modDigest }) => {
+            try {
+              localStorage.setItem(modFpKey, modDigest);
+              localStorage.setItem(modOkKey, "1");
+            } catch {}
+          });
+        }
         try { localStorage.setItem(instFpKey, instDigest); } catch (e) {}
         // Mirror to Workspace Sync Bridge so QR-linked devices stay live-synced
         void pushSyncedWorkspaceSnapshot(workspacePayload);
@@ -2303,13 +2609,12 @@ export default function App() {
       let cloudData: any = null;
 
       if (hasFirebaseSession) {
-        const dataDocRef = doc(db, "institutions", currentUser.uid, "data", "examMaster");
-        const dataSnap = await getDoc(dataDocRef);
-        const bridge = await fetchSyncedWorkspaceSnapshot().catch(() => ({ success: false, workspace: null, updatedAt: null }));
-        const fsData = dataSnap.exists() ? dataSnap.data() : null;
-        const fsUpdatedMs = fsData?.updatedAt?.toMillis
-          ? fsData.updatedAt.toMillis()
-          : (fsData?.updatedAt ? new Date(fsData.updatedAt).getTime() : 0);
+        const [workspaceFetch, bridge] = await Promise.all([
+          fetchModularWorkspaceFromFirestore(currentUser.uid),
+          fetchSyncedWorkspaceSnapshot().catch(() => ({ success: false, workspace: null, updatedAt: null })),
+        ]);
+        const fsData = workspaceFetch.exists ? workspaceFetch.data : null;
+        const fsUpdatedMs = workspaceFetch.updatedAtMs;
         const bridgeUpdatedMs = bridge.updatedAt ? new Date(bridge.updatedAt).getTime() : 0;
 
         cloudData = bridge.success && bridge.workspace && bridgeUpdatedMs > fsUpdatedMs + 2000
@@ -3390,7 +3695,7 @@ export default function App() {
       localStorage.setItem("madrasa_seating_locked", String(nextLocked));
     } catch (e) {}
     if (currentUser && !isFirestoreWritesPaused()) {
-      setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
+      setDoc(doc(db, "institutions", currentUser.uid, "data", "seating"), {
         isSeatingLocked: nextLocked,
         updatedAt: serverTimestamp()
       }, { merge: true }).catch(err => {
@@ -3689,9 +3994,9 @@ export default function App() {
       let cloudActiveId: string | undefined;
       let cloudUpdatedAt = 0;
 
-      // 1. Try Zero-Cost Server API first (0 Firestore reads)
+      // 1. Try Zero-Cost Server API first (0 Firestore reads) with cold-start retry
       try {
-        const res = await fetch("/api/official-timetables");
+        const res = await fetchWithWakeupRetry("/api/official-timetables");
         if (res.ok) {
           const data = await res.json();
           if (data && Array.isArray(data.timetables)) {
@@ -4219,9 +4524,38 @@ export default function App() {
     if (autoSyncArmedForUidRef.current !== currentUser.uid) {
       autoSyncArmedForUidRef.current = currentUser.uid;
       try {
+        const snapPayload = buildWorkspaceSnapshotRef.current();
         const fpKey = `examMaster_fp_${currentUser.uid}`;
         if (!localStorage.getItem(fpKey)) {
-          localStorage.setItem(fpKey, computeFastDigest(JSON.stringify(buildWorkspaceSnapshotRef.current())));
+          localStorage.setItem(fpKey, computeFastDigest(JSON.stringify(snapPayload)));
+        }
+        if (existingModularDocsRef.current.uid === currentUser.uid) {
+          const modMap = splitWorkspaceIntoModules(snapPayload);
+          WORKSPACE_MODULES.forEach((modName) => {
+            if (!existingModularDocsRef.current.docs[modName]) return;
+            const modFpKey = `examMaster_mod_fp_${currentUser.uid}_${modName}`;
+            const modOkKey = `examMaster_mod_ok_${currentUser.uid}_${modName}`;
+            if (!localStorage.getItem(modFpKey)) {
+              localStorage.setItem(modFpKey, computeFastDigest(JSON.stringify(modMap[modName])));
+              localStorage.setItem(modOkKey, "1");
+            }
+          });
+        }
+        if (instSnapExistsForUidRef.current === currentUser.uid) {
+          const instFpKey = `inst_profile_fp_${currentUser.uid}`;
+          if (!localStorage.getItem(instFpKey)) {
+            const instDigest = computeFastDigest(
+              JSON.stringify(
+                stripUndefinedDeep({
+                  name: madrasaName,
+                  regNo: madrasaRegNo,
+                  place: madrasaPlace,
+                  phone: madrasaWhatsapp,
+                })
+              )
+            );
+            localStorage.setItem(instFpKey, instDigest);
+          }
         }
       } catch {}
       return;
@@ -4313,6 +4647,7 @@ export default function App() {
     seatingPublished?: boolean;
     timetablePublished?: boolean;
     forceFirestore?: boolean;
+    serverOnly?: boolean;
     tarbiyahStore?: TarbiyahV2Store;
     isManual?: boolean;
   }): Promise<boolean> => {
@@ -4373,9 +4708,9 @@ export default function App() {
           sessionStorage.setItem(hydrateFlag, "1");
         } catch {}
         try {
-          const snapDoc = await getDoc(doc(db, "portal_snapshots", currentUser.uid));
-          if (snapDoc.exists()) {
-            const snapData = snapDoc.data() as Record<string, any>;
+          const snapRes = await fetchModularPortalSnapshotFromFirestore(db, currentUser.uid, ["tarbiyah"]);
+          const snapData = snapRes?.data;
+          if (snapData) {
             const rawList = Array.isArray(snapData?.tarbiyahCyclesList) ? snapData.tarbiyahCyclesList : [];
             const deletedSet = new Set(tarStore.deletedIds || []);
             const v2Cycles: TarbiyahCycle[] = rawList.filter(
@@ -4515,7 +4850,10 @@ export default function App() {
         feePayments: localFeePayments,
         feeRefunds: localFeeRefunds,
       },
-      { forceFirestore: Boolean(overrides?.forceFirestore) }
+      {
+        forceFirestore: Boolean(overrides?.forceFirestore),
+        serverOnly: Boolean(overrides?.serverOnly),
+      }
     );
     const ok = Boolean(snapRes?.success);
     setSadarPortalSyncPending(!ok);
@@ -4586,9 +4924,10 @@ export default function App() {
     if (!isTerminal && sadarSyncRetryCountRef.current < SADAR_SYNC_BACKOFF_MS.length) {
       const delayMs = SADAR_SYNC_BACKOFF_MS[sadarSyncRetryCountRef.current];
       sadarSyncRetryCountRef.current += 1;
+      const retryNeedsFirestore = !snapRes?.firestoreOk;
       sadarSyncRetryTimerRef.current = setTimeout(() => {
         sadarSyncRetryTimerRef.current = null;
-        void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: true });
+        void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: retryNeedsFirestore });
       }, delayMs);
     }
     return ok;
@@ -4680,19 +5019,29 @@ export default function App() {
         store: nextTarStore,
         cycleToCloud: activeTargetCycle,
         ownerUid: currentUser?.uid || null,
+        skipPortalSnapshot: true,
       });
       finalTarStore = tarPersistRes.saved;
     }
 
     await Promise.all([
-      syncToCloudRef.current(true, { silent: true }),
+      syncToCloudRef.current(false, { silent: true }),
       pushSadarUsthadPortalSnapshot({
         studentPinSource: newSource,
-        forceFirestore: true,
         tarbiyahStore: finalTarStore,
       }),
     ]);
   }, [madrasaRegNo, madrasaName, activeTimetableId, activeExamTerm, currentUser?.uid, pushSadarUsthadPortalSnapshot]);
+
+  const scheduleSadarPortalSnapshotPush = useCallback((delayMs = 1200) => {
+    if (sadarSnapDebounceTimerRef.current) {
+      clearTimeout(sadarSnapDebounceTimerRef.current);
+    }
+    sadarSnapDebounceTimerRef.current = setTimeout(() => {
+      sadarSnapDebounceTimerRef.current = null;
+      void pushSadarUsthadPortalSnapshotRef.current();
+    }, delayMs);
+  }, []);
 
   useEffect(() => {
     if (!currentUser?.uid || !isCloudInitialLoaded) {
@@ -4702,9 +5051,27 @@ export default function App() {
     if (isApplyingRemoteSnapshotRef.current) return;
     const isInitialArm = portalSnapArmedForUidRef.current !== currentUser.uid;
     portalSnapArmedForUidRef.current = currentUser.uid;
-    const t = setTimeout(() => {
-      pushSadarUsthadPortalSnapshot();
-    }, isInitialArm ? 1500 : 5000);
+    const t = setTimeout(async () => {
+      if (isInitialArm) {
+        // In fresh/Incognito browsers, verify once whether portal_snapshots already exists
+        // so viewing the dashboard never triggers blind full-snapshot Firestore rewrites.
+        let hasLocalMarker = false;
+        try {
+          hasLocalMarker = localStorage.getItem(`portal_snapshot_last_success_${currentUser.uid}`) === "1";
+        } catch {}
+        if (!hasLocalMarker && auth.currentUser?.uid === currentUser.uid && !currentUser.uid.startsWith("demo_") && !currentUser.uid.startsWith("superadmin_")) {
+          try {
+            const existingCore = await getDoc(doc(db, "portal_snapshots", currentUser.uid));
+            if (existingCore.exists() && existingCore.data()?.splitModules === true) {
+              try { localStorage.setItem(`portal_snapshot_last_success_${currentUser.uid}`, "1"); } catch {}
+              void pushSadarUsthadPortalSnapshotRef.current({ serverOnly: true });
+              return;
+            }
+          } catch {}
+        }
+      }
+      void pushSadarUsthadPortalSnapshotRef.current();
+    }, isInitialArm ? 1800 : 5500);
     return () => clearTimeout(t);
   }, [currentUser?.uid, isCloudInitialLoaded, pushSadarUsthadPortalSnapshot]);
 
@@ -4721,21 +5088,25 @@ export default function App() {
           void handleUnifiedStudentPinSourceChange(latestPin);
           return;
         }
-        void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+        scheduleSadarPortalSnapshotPush(1200);
       } else if (detail?.source === "tarbiyah" || detail?.source === "fee_manager") {
-        void pushSadarUsthadPortalSnapshot();
+        scheduleSadarPortalSnapshotPush(1200);
       }
     };
     const onTarbiyahHubChange = () => {
-      void pushSadarUsthadPortalSnapshot();
+      scheduleSadarPortalSnapshotPush(1200);
     };
     window.addEventListener("madrasa_hub_sync", onLocalMgrChange);
     window.addEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
     return () => {
       window.removeEventListener("madrasa_hub_sync", onLocalMgrChange);
       window.removeEventListener("tarbiyah-hub-updated", onTarbiyahHubChange);
+      if (sadarSnapDebounceTimerRef.current) {
+        clearTimeout(sadarSnapDebounceTimerRef.current);
+        sadarSnapDebounceTimerRef.current = null;
+      }
     };
-  }, [pushSadarUsthadPortalSnapshot, handleUnifiedStudentPinSourceChange, madrasaRegNo, madrasaName, activeTimetableId]);
+  }, [scheduleSadarPortalSnapshotPush, handleUnifiedStudentPinSourceChange, madrasaRegNo, madrasaName, activeTimetableId]);
 
   const pushSadarUsthadPortalSnapshotRef = useRef(pushSadarUsthadPortalSnapshot);
   useEffect(() => {
@@ -4817,21 +5188,18 @@ export default function App() {
           for (const cid of patchCycleIds) {
             if (cycleMap.has(cid) || deletedTarSet.has(cid)) continue;
             try {
-              const extraSnap = await getDoc(doc(db, "tarbiyah_cycles", cid));
-              if (extraSnap.exists()) {
-                const fsCycle = extraSnap.data() as TarbiyahCycle;
-                if (fsCycle?.schemaVersion === 2 && fsCycle.id) {
-                  cycleMap.set(fsCycle.id, fsCycle);
-                  tarChanged = true;
-                }
+              const fsCycle = await loadTarbiyahCycleFromFirestore(cid);
+              if (fsCycle?.schemaVersion === 2 && fsCycle.id) {
+                cycleMap.set(fsCycle.id, fsCycle);
+                tarChanged = true;
               }
             } catch {}
           }
           if (cycleMap.size === 0) {
             try {
-              const snapDoc = await getDoc(doc(db, "portal_snapshots", currentUser.uid));
-              if (snapDoc.exists()) {
-                const snapData = snapDoc.data() as Record<string, any>;
+              const snapRes = await fetchModularPortalSnapshotFromFirestore(db, currentUser.uid, ["tarbiyah"]);
+              const snapData = snapRes?.data;
+              if (snapData) {
                 const rawList = Array.isArray(snapData?.tarbiyahCyclesList) ? snapData.tarbiyahCyclesList : [];
                 rawList.forEach((c: any) => {
                   if (c && c.id && c.schemaVersion === 2 && !deletedTarSet.has(c.id)) {
@@ -5447,9 +5815,9 @@ export default function App() {
           await ackSadarPatches(currentUser.uid, ackableIds);
         }
         if (tarChanged || resChanged || incomingStudents.length > 0 || hasPinResets) {
-          void pushSadarUsthadPortalSnapshotRef.current({ forceFirestore: true });
+          void pushSadarUsthadPortalSnapshotRef.current();
           if (incomingStudents.length > 0 || hasPinResets) {
-            void syncToCloudRef.current(true, { silent: true });
+            void syncToCloudRef.current(false, { silent: true });
           }
         }
 
@@ -5482,10 +5850,8 @@ export default function App() {
         }
 
         const totalChanges = mergedStudentCount + mergedMarksCount + mergedTarbiyahCount + mergedFeeCount;
-        if (totalChanges > 0 || hasPinResets) {
-          setTimeout(() => {
-            pushSadarUsthadPortalSnapshotRef.current().catch(() => {});
-          }, 250);
+        if (totalChanges > 0 && !(tarChanged || resChanged || incomingStudents.length > 0 || hasPinResets)) {
+          scheduleSadarPortalSnapshotPush(300);
         }
         if (totalChanges > 0 && lockedUsthadAlerts.length === 0) {
           showToast(
@@ -5590,6 +5956,7 @@ export default function App() {
   const [activeAppView, setActiveAppView] = useState<"workspace" | "landing" | "public_info" | "central_hub" | "result_manager" | "result_portal" | "tarbiyah_suite" | "tarbiyah_portal" | "usthad_portal" | "parent_portal" | "meelad_suite" | "meelad_portal" | "meelad_judge" | "fee_manager">(() => {
     const search = window.location.search;
     const hash = window.location.hash;
+    const params = new URLSearchParams(search);
     if (parsePublicPageFromLocation().page) {
       return "public_info";
     }
@@ -5617,11 +5984,15 @@ export default function App() {
     if (search.includes("view=hub") || search.includes("app=hub") || search.includes("unlockUsthad=") || hash === "#hub") {
       return "central_hub";
     }
-    if (search.includes("view=result") || search.includes("portal=result")) {
-      return "result_portal";
-    }
-    if (search.includes("view=result-admin") || search.includes("app=result") || hash === "#result") {
+    if (
+      params.get("view") === "result-admin" ||
+      params.get("app") === "result" ||
+      hash === "#result"
+    ) {
       return "result_manager";
+    }
+    if (params.get("view") === "result" || params.get("portal") === "result") {
+      return "result_portal";
     }
     if (search.includes("view=fee") || search.includes("app=fee") || hash === "#fee") {
       return "fee_manager";
@@ -5642,28 +6013,85 @@ export default function App() {
     // Default entry is the Landing Page as requested!
     return "landing";
   });
+  activeAppViewRef.current = activeAppView;
+
+  // On-demand hydration + scoped real-time listeners for heavy workspace modules (timetables & seating)
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid || !db) return;
+    if (uid.startsWith("demo_") || uid.startsWith("superadmin_")) return;
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+
+    const neededModules: WorkspaceModuleName[] =
+      activeAppView === "workspace"
+        ? ["timetables", "seating"]
+        : activeAppView === "result_manager"
+        ? ["timetables"]
+        : [];
+    if (neededModules.length === 0) return;
+
+    const missing = neededModules.filter(
+      (m) => loadedWorkspaceModulesRef.current.uid !== uid || !loadedWorkspaceModulesRef.current.loaded[m]
+    );
+
+    let cancelled = false;
+    if (missing.length > 0) {
+      void fetchModularWorkspaceFromFirestore(uid, missing)
+        .then((res) => {
+          if (!cancelled && res.exists && res.data) {
+            applyRemoteModuleSnapshotRef.current(res.data);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (activeAppView !== "workspace") return;
+    const unsubs = (["timetables", "seating"] as const).map((modName) => {
+      const modRef = doc(db, "institutions", uid, "data", modName);
+      return onSnapshot(
+        modRef,
+        (snap) => {
+          if (!snap.exists() || snap.metadata.hasPendingWrites) return;
+          applyRemoteModuleSnapshotRef.current(snap.data());
+        },
+        (error) => {
+          console.warn(`Real-time Firestore listener (${modName}) offline/cached mode:`, error.message);
+        }
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [currentUser?.uid, activeAppView]);
 
   // Keep browser Back/Forward synced with public info & landing routes
   useEffect(() => {
     const handlePopState = () => {
       const curSearch = window.location.search;
-      if (curSearch.includes("view=parent-portal") || curSearch.includes("portal=parent")) {
+      const params = new URLSearchParams(curSearch);
+      if (params.get("view") === "parent-portal" || params.get("portal") === "parent") {
         setActiveAppView("parent_portal");
         return;
       }
-      if (curSearch.includes("view=usthad") || curSearch.includes("portal=usthad")) {
+      if (params.get("view") === "usthad" || params.get("portal") === "usthad") {
         setActiveAppView("usthad_portal");
         return;
       }
-      if (curSearch.includes("view=meelad-portal") || curSearch.includes("portal=meelad")) {
+      if (params.get("view") === "meelad-portal" || params.get("portal") === "meelad") {
         setActiveAppView("meelad_portal");
         return;
       }
-      if (curSearch.includes("view=result") || curSearch.includes("portal=result")) {
+      if (params.get("view") === "meelad-judge") {
+        setActiveAppView("meelad_judge");
+        return;
+      }
+      if (params.get("view") === "result" || params.get("portal") === "result") {
         setActiveAppView("result_portal");
         return;
       }
-      if (curSearch.includes("view=tarbiyah-portal") || curSearch.includes("portal=tarbiyah")) {
+      if (params.get("view") === "tarbiyah-portal" || params.get("portal") === "tarbiyah") {
         setActiveAppView("parent_portal");
         return;
       }
@@ -6954,7 +7382,7 @@ export default function App() {
             localStorage.setItem("madrasa_seating_locked", "true");
           } catch (e) {}
           if (currentUser && !isFirestoreWritesPaused()) {
-            setDoc(doc(db, "institutions", currentUser.uid, "data", "examMaster"), {
+            setDoc(doc(db, "institutions", currentUser.uid, "data", "seating"), {
               isSeatingLocked: true,
               updatedAt: serverTimestamp()
             }, { merge: true }).catch(err => {
@@ -9590,7 +10018,8 @@ export default function App() {
   }
 
   if (activeAppView === "result_portal") {
-    const isPublicLink = window.location.search.includes("view=result") || window.location.search.includes("portal=result");
+    const resParams = new URLSearchParams(window.location.search);
+    const isPublicLink = resParams.get("view") === "result" || resParams.get("portal") === "result";
     return (
       <Suspense fallback={<PortalLoadingSkeleton variant="workspace" />}>
         <StudentResultPortal
@@ -15162,89 +15591,9 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
               exit={{ opacity: 0, y: -10 }}
               className="space-y-6"
             >
-              
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-                <h3 className="font-display font-extrabold text-slate-800 text-xl">SaaS Developer Deliverables</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Ready-to-use schemas and fully functional script modules implementing the dynamic spacing seating algorithm in Python and Node.js.
-                </p>
-              </div>
-
-              {/* Postgres SQL Schema block */}
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="p-1.5 bg-blue-50 text-blue-700 rounded font-mono text-xs font-black">SQL</span>
-                    <h4 className="font-display font-bold text-slate-800 text-sm">PostgreSQL / SQL Database Schema</h4>
-                  </div>
-                  <button
-                    onClick={() => handleCopy(postgresSchema, "sql")}
-                    className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-2xs font-semibold flex items-center gap-1 transition"
-                  >
-                    {copiedText === "sql" ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    {copiedText === "sql" ? "Copied!" : "Copy SQL"}
-                  </button>
-                </div>
-                <pre className="p-4 bg-slate-900 text-slate-100 text-3xs font-mono rounded-lg overflow-x-auto max-h-96 leading-relaxed">
-                  {postgresSchema}
-                </pre>
-              </div>
-
-              {/* Standalone scripts (Python / Node) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                
-                {/* Python Script */}
-                <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 flex flex-col justify-between">
-                  <div>
-                    <div className="flex justify-between items-center border-b border-slate-100 pb-2 mb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="p-1.5 bg-yellow-50 text-yellow-800 rounded font-mono text-xs font-black">PY</span>
-                        <h4 className="font-display font-bold text-slate-800 text-sm">Python Seating Script</h4>
-                      </div>
-                      <button
-                        onClick={() => handleCopy(pythonScript, "py")}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-2xs font-semibold flex items-center gap-1 transition"
-                      >
-                        {copiedText === "py" ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        {copiedText === "py" ? "Copied!" : "Copy Python"}
-                      </button>
-                    </div>
-                    <p className="text-3xs text-slate-500 leading-relaxed mb-4">
-                      Complete Class-Interleaved Seating Algorithm logic in Python. Uses greedy dynamic spacing on benches to minimize multi-class proximity.
-                    </p>
-                  </div>
-                  <pre className="p-4 bg-slate-900 text-slate-100 text-[10px] font-mono rounded-lg overflow-x-auto max-h-[300px] leading-relaxed">
-                    {pythonScript}
-                  </pre>
-                </div>
-
-                {/* Node.js Script */}
-                <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 flex flex-col justify-between">
-                  <div>
-                    <div className="flex justify-between items-center border-b border-slate-100 pb-2 mb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="p-1.5 bg-green-50 text-green-800 rounded font-mono text-xs font-black">JS</span>
-                        <h4 className="font-display font-bold text-slate-800 text-sm">Node.js Seating Module</h4>
-                      </div>
-                      <button
-                        onClick={() => handleCopy(nodeScript, "js")}
-                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-2xs font-semibold flex items-center gap-1 transition"
-                      >
-                        {copiedText === "js" ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        {copiedText === "js" ? "Copied!" : "Copy JS"}
-                      </button>
-                    </div>
-                    <p className="text-3xs text-slate-500 leading-relaxed mb-4">
-                      Node.js compliant modular library mirroring the full allocation algorithm with shift-handling, dynamic spacing, and class separation.
-                    </p>
-                  </div>
-                  <pre className="p-4 bg-slate-900 text-slate-100 text-[10px] font-mono rounded-lg overflow-x-auto max-h-[300px] leading-relaxed">
-                    {nodeScript}
-                  </pre>
-                </div>
-
-              </div>
-
+              <Suspense fallback={<div className="p-8 text-center text-xs text-slate-500">Loading deliverables...</div>}>
+                <SaasDeliverablesPanel />
+              </Suspense>
             </motion.div>
           )}
 
@@ -17508,37 +17857,45 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
       )}
 
       {/* ASK TO LOGIN & SAVE DATA PROMPT MODAL */}
-      <SaveWorkPromptModal
-        isOpen={isSaveWorkPromptOpen}
-        onClose={() => setIsSaveWorkPromptOpen(false)}
-        onLoginClick={() => {
-          setAuthSaveDataPrompt(true);
-          setIsAuthModalOpen(true);
-        }}
-        studentsCount={students.length}
-        hallsCount={halls.length}
-        madrasaName={madrasaName}
-        lang={lang}
-      />
+      {isSaveWorkPromptOpen && (
+        <Suspense fallback={null}>
+          <SaveWorkPromptModal
+            isOpen={isSaveWorkPromptOpen}
+            onClose={() => setIsSaveWorkPromptOpen(false)}
+            onLoginClick={() => {
+              setAuthSaveDataPrompt(true);
+              setIsAuthModalOpen(true);
+            }}
+            studentsCount={students.length}
+            hallsCount={halls.length}
+            madrasaName={madrasaName}
+            lang={lang}
+          />
+        </Suspense>
+      )}
 
       {/* FACTORY RESET MODAL */}
-      <FactoryResetModal
-        isOpen={isFactoryResetModalOpen}
-        onClose={() => setIsFactoryResetModalOpen(false)}
-        onFactoryWipe={() => {
-          setStudents([]);
-          setHalls([]);
-          setMadrasaName("");
-          setMadrasaRegNo("");
-          setMadrasaPlace("");
-          showToast(lang === "ml" ? "✨ എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)." : "✨ All local data reset.", "info");
-          setIsFactoryResetModalOpen(false);
-        }}
-        totalStudents={students.length}
-        totalHalls={halls.length}
-        madrasaName={madrasaName}
-        lang={lang}
-      />
+      {isFactoryResetModalOpen && (
+        <Suspense fallback={null}>
+          <FactoryResetModal
+            isOpen={isFactoryResetModalOpen}
+            onClose={() => setIsFactoryResetModalOpen(false)}
+            onFactoryWipe={() => {
+              setStudents([]);
+              setHalls([]);
+              setMadrasaName("");
+              setMadrasaRegNo("");
+              setMadrasaPlace("");
+              showToast(lang === "ml" ? "✨ എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)." : "✨ All local data reset.", "info");
+              setIsFactoryResetModalOpen(false);
+            }}
+            totalStudents={students.length}
+            totalHalls={halls.length}
+            madrasaName={madrasaName}
+            lang={lang}
+          />
+        </Suspense>
+      )}
 
       {/* BENCH FIX CONFIRMATION MODAL (USER CONSENT REQUIRED) */}
       {benchFixModal && benchFixModal.isOpen && (
@@ -18088,16 +18445,20 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
       />
 
       {/* NON-PROFIT COMMUNITY MISSION MODAL */}
-      <CommunityMissionModal
-        isOpen={isMissionModalOpen}
-        onClose={() => setIsMissionModalOpen(false)}
-        lang={lang}
-        isFirstTimeConsent={isFirstTimeMissionConsent}
-        onAgreeAndContinue={() => {
-          localStorage.setItem("madrasa_mission_accepted", "true");
-          setIsMissionModalOpen(false);
-        }}
-      />
+      {isMissionModalOpen && (
+        <Suspense fallback={null}>
+          <CommunityMissionModal
+            isOpen={isMissionModalOpen}
+            onClose={() => setIsMissionModalOpen(false)}
+            lang={lang}
+            isFirstTimeConsent={isFirstTimeMissionConsent}
+            onAgreeAndContinue={() => {
+              localStorage.setItem("madrasa_mission_accepted", "true");
+              setIsMissionModalOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* INSTALL APP MODAL */}
       {isInstallModalOpen && (

@@ -77,7 +77,7 @@ service cloud.firestore {
           'allowUsthadParentUnlock', 'classParentOverrides',
           'unlockedParentStudentIds', 'includeExamMarksInBestStudent', 'teamSpiritEnabled',
           'parentSecurityEnabled', 'parentPinSource', 'uiStyle', 'questions',
-          'records', 'ownerUid', 'createdAt', 'updatedAt'
+          'records', 'recordsInSubdocs', 'ownerUid', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 200
         && (!('schemaVersion' in data) || data.schemaVersion is number)
@@ -120,15 +120,36 @@ service cloud.firestore {
         && (!('uiStyle' in data) || (data.uiStyle is string && data.uiStyle in ['classic', 'gamified']))
         && data.questions is list && data.questions.size() <= 100
         && data.records is map
+        && (!('recordsInSubdocs' in data) || data.recordsInSubdocs is bool)
         && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidTarbiyahClassSubdoc(data) {
+      return data.keys().hasAll(['classKey', 'ownerUid', 'records', 'updatedAt'])
+        && data.keys().hasOnly(['classKey', 'ownerUid', 'records', 'updatedAt'])
+        && data.classKey is string && data.classKey.size() >= 1 && data.classKey.size() <= 80
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
+        && data.records is map
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMadrasaResultClassSubdoc(data) {
+      return data.keys().hasAll(['classKey', 'ownerUid', 'entries', 'updatedAt'])
+        && data.keys().hasOnly(['classKey', 'ownerUid', 'entries', 'term', 'termEntries', 'updatedAt'])
+        && data.classKey is string && data.classKey.size() >= 1 && data.classKey.size() <= 80
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
+        && data.entries is list && data.entries.size() <= 1000
+        && (!('term' in data) || (data.term is string && data.term.size() <= 40))
+        && (!('termEntries' in data) || data.termEntries is map)
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
     function isValidPortalSnapshot(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'targetInstId', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'targetInstId', 'isAlias', 'madrasaProfile',
+          'id', 'ownerUid', 'targetInstId', 'isAlias', 'splitModules', 'moduleType', 'madrasaProfile',
           'students', 'usthads', 'classDivisionsMap', 'classTimetables',
           'examTitle', 'examTerm', 'examSettings', 'resultsClasses',
           'classSubmissions', 'resultsByTerm', 'tarbiyahCycle',
@@ -139,6 +160,8 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
         && data.targetInstId is string && data.targetInstId.size() >= 1 && data.targetInstId.size() <= 160
         && (!('isAlias' in data) || data.isAlias is bool)
+        && (!('splitModules' in data) || data.splitModules is bool)
+        && (!('moduleType' in data) || (data.moduleType is string && data.moduleType in ['core', 'results', 'tarbiyah', 'seating']))
         && (!('madrasaProfile' in data) || data.madrasaProfile is map)
         && (!('students' in data) || (data.students is list && data.students.size() <= 3000))
         && (!('usthads' in data) || (data.usthads is list && data.usthads.size() <= 300))
@@ -159,6 +182,67 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
+    function isValidInstitution(data) {
+      return data.keys().hasOnly([
+          'id', 'name', 'regNo', 'place', 'phone', 'email', 'ownerUid', 'role', 'createdAt', 'updatedAt'
+        ])
+        && (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 160))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 200))
+        && (!('regNo' in data) || (data.regNo is string && data.regNo.size() <= 80))
+        && (!('place' in data) || (data.place is string && data.place.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)))
+        && (!('role' in data) || (data.role is string && (isSuperAdmin() || data.role == 'institution')));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 160 && (isSuperAdmin() || data.uid == request.auth.uid)))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160));
+    }
+
+    function isValidMadrasaResult(data) {
+      return data.keys().hasAll(['madrasaId', 'classes', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'madrasaId', 'ownerUid', 'madrasaName', 'regNo', 'place', 'phone',
+          'examTitle', 'academicYear', 'term', 'timetableId', 'timetableName',
+          'settings', 'classes', 'classStudentCounts', 'termClassCounts',
+          'classSubmissions', 'isPubliclyPublished',
+          'publishedAt', 'updatedAt', 'resultsByTerm', 'recordsInSubdocs'
+        ])
+        && (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 200))
+        && data.madrasaId is string && data.madrasaId.size() >= 1 && data.madrasaId.size() <= 200
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)))
+        && (!('madrasaName' in data) || (data.madrasaName is string && data.madrasaName.size() <= 200))
+        && (!('regNo' in data) || (data.regNo is string && data.regNo.size() <= 80))
+        && (!('place' in data) || (data.place is string && data.place.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('examTitle' in data) || (data.examTitle is string && data.examTitle.size() <= 240))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40))
+        && (!('term' in data) || (data.term is string && data.term.size() <= 40))
+        && (!('timetableId' in data) || (data.timetableId is string && data.timetableId.size() <= 160))
+        && (!('timetableName' in data) || (data.timetableName is string && data.timetableName.size() <= 200))
+        && (!('settings' in data) || data.settings is map)
+        && data.classes is map
+        && (!('classStudentCounts' in data) || data.classStudentCounts is map)
+        && (!('termClassCounts' in data) || data.termClassCounts is map)
+        && (!('classSubmissions' in data) || data.classSubmissions is map)
+        && (!('isPubliclyPublished' in data) || data.isPubliclyPublished is bool)
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64))
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && (!('resultsByTerm' in data) || data.resultsByTerm is map)
+        && (!('recordsInSubdocs' in data) || data.recordsInSubdocs is bool);
+    }
+
+    function isValidInstitutionDataDocId(docId) {
+      return docId in [
+        'roster', 'timetables', 'seating', 'settings',
+        'examMaster', 'meeladFest', 'meeladFest_setup', 'meeladFest_students', 'meeladFest_scores'
+      ];
+    }
+
 
     match /admins/{adminId} {
       allow get: if isSignedIn() && (
@@ -176,30 +260,39 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow list: if isSuperAdmin();
-      allow create: if isSignedIn() && isValidId(institutionId) && (
-        request.auth.uid == institutionId ||
-        isSuperAdmin()
-      );
-      allow update, delete: if isSignedIn() && isValidId(institutionId) && (
+      allow create: if isSignedIn() && isValidId(institutionId)
+        && isValidInstitution(request.resource.data) && (
+          request.auth.uid == institutionId ||
+          isSuperAdmin()
+        );
+      allow update: if isSignedIn() && isValidId(institutionId)
+        && isValidInstitution(request.resource.data)
+        && (!('ownerUid' in resource.data) || !('ownerUid' in request.resource.data) || request.resource.data.ownerUid == resource.data.ownerUid)
+        && (
+          request.auth.uid == institutionId ||
+          isSuperAdmin()
+        );
+      allow delete: if isSignedIn() && isValidId(institutionId) && (
         request.auth.uid == institutionId ||
         isSuperAdmin()
       );
     }
 
     match /institutions/{institutionId}/data/{docId} {
-      allow get: if isValidId(institutionId) && isValidId(docId) && (
-        (isSignedIn() && (request.auth.uid == institutionId || isSuperAdmin())) ||
-        docId == "examMaster"
+      allow get: if isSignedIn() && isValidId(institutionId) && isValidId(docId) && (
+        request.auth.uid == institutionId ||
+        isSuperAdmin()
       );
       allow list: if isSignedIn() && (request.auth.uid == institutionId || isSuperAdmin());
-      allow write: if isSignedIn() && isValidId(institutionId) && isValidId(docId) && (
+      allow write: if isSignedIn() && isValidId(institutionId) && isValidInstitutionDataDocId(docId) && (
         request.auth.uid == institutionId ||
         isSuperAdmin()
       );
     }
 
     match /users/{userId} {
-      allow get, write: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow get, delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow create, update: if isSignedIn() && isValidId(userId) && isValidUserProfile(request.resource.data) && (request.auth.uid == userId || isSuperAdmin());
       allow list: if isSuperAdmin();
     }
 
@@ -210,11 +303,53 @@ service cloud.firestore {
     }
 
     match /madrasa_results/{docId} {
-      allow get: if isValidMadrasaKey(docId);
-      allow list: if isSuperAdmin();
-      allow create: if isValidMadrasaKey(docId) && canCreateOwnedDoc();
-      allow update: if isValidMadrasaKey(docId) && canModifyOwnedDoc();
+      allow get: if isValidMadrasaKey(docId) && (
+        isSuperAdmin() ||
+        (resource != null && 'ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+        (resource != null && resource.data.isPubliclyPublished == true)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+        resource.data.isPubliclyPublished == true
+      );
+      allow create: if isValidMadrasaKey(docId) && canCreateOwnedDoc() && isValidMadrasaResult(request.resource.data);
+      allow update: if isValidMadrasaKey(docId) && canModifyOwnedDoc() && isValidMadrasaResult(request.resource.data);
       allow delete: if isValidMadrasaKey(docId) && canDeleteOwnedDoc();
+
+      match /classes/{classId} {
+        allow get: if isValidMadrasaKey(docId) && isValidMadrasaKey(classId) && (
+          isSuperAdmin() ||
+          (exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
+           get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid) ||
+          (exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
+           get(/databases/$(database)/documents/madrasa_results/$(docId)).data.isPubliclyPublished == true)
+        );
+        allow list: if isSignedIn() && (
+          isSuperAdmin() ||
+          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+        );
+        allow create: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && isValidMadrasaResultClassSubdoc(request.resource.data)
+          && (isSuperAdmin() || (
+            canCreateOwnedDoc() &&
+            exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
+            get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid
+          ));
+        allow update: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && isValidMadrasaResultClassSubdoc(request.resource.data)
+          && (isSuperAdmin() || (
+            canModifyOwnedDoc() &&
+            exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
+            get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid
+          ));
+        allow delete: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && (isSuperAdmin() || (
+            canDeleteOwnedDoc() &&
+            exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
+            get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid
+          ));
+      }
     }
 
     match /tarbiyah_cycles/{docId} {
@@ -222,10 +357,47 @@ service cloud.firestore {
         isSuperAdmin() ||
         (resource != null && 'ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
       );
-      allow list: if isSuperAdmin();
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+      );
       allow create: if isValidMadrasaKey(docId) && canCreateOwnedDoc() && isValidTarbiyahCycle(request.resource.data);
-      allow update: if isValidMadrasaKey(docId) && canModifyOwnedDoc() && isValidTarbiyahCycle(request.resource.data);
+      allow update: if isValidMadrasaKey(docId) && canModifyOwnedDoc() && isValidTarbiyahCycle(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
       allow delete: if isValidMadrasaKey(docId) && canDeleteOwnedDoc();
+
+      match /classes/{classId} {
+        allow get: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId) && (
+          isSuperAdmin() ||
+          (exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
+           get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isSuperAdmin() ||
+          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+        );
+        allow create: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && isValidTarbiyahClassSubdoc(request.resource.data)
+          && (isSuperAdmin() || (
+            canCreateOwnedDoc() &&
+            exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
+            get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid
+          ));
+        allow update: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && isValidTarbiyahClassSubdoc(request.resource.data)
+          && (isSuperAdmin() || (
+            canModifyOwnedDoc() &&
+            exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
+            get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid
+          ));
+        allow delete: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
+          && (isSuperAdmin() || (
+            canDeleteOwnedDoc() &&
+            exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
+            get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid
+          ));
+      }
     }
 
     match /portal_snapshots/{snapshotId} {

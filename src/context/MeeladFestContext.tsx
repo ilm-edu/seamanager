@@ -8,8 +8,12 @@ import React, {
 } from "react";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { CheckCircle2, AlertTriangle, Trash2, Info } from "lucide-react";
-import { db } from "../firebase";
+import { auth, db } from "../firebase";
 import { Student as HubStudent } from "../types";
+import {
+  fetchModularPortalSnapshotFromFirestore,
+  measureUtf8ByteLength,
+} from "../utils/centralHubSync";
 import {
   computeFastDigest,
   isFirestoreQuotaError,
@@ -467,7 +471,7 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
     return { addedCount: result.addedCount, updatedCount: result.updatedCount };
   };
 
-  // Firestore Cloud Sync
+  // Firestore Cloud Sync (Modular: meeladFest_setup, meeladFest_students, meeladFest_scores)
   const syncFestToCloud = async (silent = false): Promise<boolean> => {
     const uid = institutionUid;
     if (!uid || uid.startsWith("demo_") || !isSadarAuthenticated) {
@@ -488,38 +492,74 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
       }
       return false;
     }
-    const coreState = {
-      eventInfo,
-      teams,
-      categories,
-      students,
-      programs,
-      judges,
-      stages,
-      pointSettings,
-      limits,
-      classAwards,
-      financeRecords,
-      exportLogs,
-    };
-    const digest = computeFastDigest(JSON.stringify(coreState));
-    const fpKey = `meelad_fest_fp_${uid}`;
-    try {
-      if (silent && localStorage.getItem(fpKey) === digest) {
-        return true;
+
+    const nowIso = new Date().toISOString();
+    const modules = {
+      setup: {
+        eventInfo,
+        teams,
+        categories,
+        stages,
+        judges,
+        pointSettings,
+        limits,
+      },
+      students: {
+        students,
+      },
+      scores: {
+        programs,
+        classAwards,
+        financeRecords,
+        exportLogs,
+      },
+    } as const;
+
+    const pendingWrites: Array<{ modName: string; docId: string; fpKey: string; okKey: string; digest: string; payload: Record<string, any> }> = [];
+
+    (Object.entries(modules) as Array<[keyof typeof modules, Record<string, any>]>).forEach(([modName, modData]) => {
+      const digest = computeFastDigest(JSON.stringify(modData));
+      const fpKey = `meelad_fest_fp_${uid}_${modName}`;
+      const okKey = `meelad_fest_ok_${uid}_${modName}`;
+      let prevFp = "";
+      let prevOk = false;
+      try {
+        prevFp = localStorage.getItem(fpKey) || "";
+        prevOk = localStorage.getItem(okKey) === "1";
+      } catch {}
+      if (silent && prevFp === digest && prevOk) {
+        return;
       }
-    } catch {}
+      const payload = { ...modData, updatedAt: nowIso };
+      const kb = (measureUtf8ByteLength(payload) / 1024).toFixed(1);
+      console.log(`[Firestore Payload] institutions/${uid}/data/meeladFest_${modName} size: ${kb} KB`);
+      pendingWrites.push({
+        modName,
+        docId: `meeladFest_${modName}`,
+        fpKey,
+        okKey,
+        digest,
+        payload,
+      });
+    });
+
+    if (pendingWrites.length === 0) {
+      return true;
+    }
 
     setIsFestCloudSyncing(true);
     try {
-      const payload: MeeladFestCloudData = {
-        ...coreState,
-        updatedAt: new Date().toISOString(),
-      };
-      await setDoc(doc(db, "institutions", uid, "data", "meeladFest"), payload, {
-        merge: true,
-      });
-      try { localStorage.setItem(fpKey, digest); } catch {}
+      await Promise.all(
+        pendingWrites.map((w) =>
+          setDoc(doc(db, "institutions", uid, "data", w.docId), w.payload, { merge: true })
+        )
+      );
+      try {
+        pendingWrites.forEach((w) => {
+          localStorage.setItem(w.fpKey, w.digest);
+          localStorage.setItem(w.okKey, "1");
+        });
+      } catch {}
       const timeStr = new Date().toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
@@ -543,6 +583,22 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
     }
   };
 
+  const applyCloudFestData = (data: Partial<MeeladFestCloudData>) => {
+    if (data.eventInfo) setEventInfo(data.eventInfo);
+    if (Array.isArray(data.teams) && data.teams.length > 0) setTeams(data.teams);
+    if (Array.isArray(data.categories) && data.categories.length > 0)
+      setCategories(data.categories);
+    if (Array.isArray(data.students)) setStudents(data.students);
+    if (Array.isArray(data.programs)) setPrograms(data.programs);
+    if (Array.isArray(data.judges)) setJudges(data.judges);
+    if (Array.isArray(data.stages)) setStages(data.stages);
+    if (data.pointSettings) setPointSettings(data.pointSettings);
+    if (data.limits) setLimits(data.limits);
+    if (Array.isArray(data.classAwards)) setClassAwards(data.classAwards);
+    if (Array.isArray(data.financeRecords)) setFinanceRecords(data.financeRecords);
+    if (Array.isArray(data.exportLogs)) setExportLogs(data.exportLogs);
+  };
+
   const pullFestFromCloud = async (
     targetInstUid?: string,
     silent = false
@@ -551,22 +607,48 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
     if (!uid || uid.startsWith("demo_")) return false;
     setIsFestCloudSyncing(true);
     try {
-      const snap = await getDoc(doc(db, "institutions", uid, "data", "meeladFest"));
-      if (snap.exists()) {
-        const data = snap.data() as Partial<MeeladFestCloudData>;
-        if (data.eventInfo) setEventInfo(data.eventInfo);
-        if (Array.isArray(data.teams) && data.teams.length > 0) setTeams(data.teams);
-        if (Array.isArray(data.categories) && data.categories.length > 0)
-          setCategories(data.categories);
-        if (Array.isArray(data.students)) setStudents(data.students);
-        if (Array.isArray(data.programs)) setPrograms(data.programs);
-        if (Array.isArray(data.judges)) setJudges(data.judges);
-        if (Array.isArray(data.stages)) setStages(data.stages);
-        if (data.pointSettings) setPointSettings(data.pointSettings);
-        if (data.limits) setLimits(data.limits);
-        if (Array.isArray(data.classAwards)) setClassAwards(data.classAwards);
-        if (Array.isArray(data.financeRecords)) setFinanceRecords(data.financeRecords);
-        if (Array.isArray(data.exportLogs)) setExportLogs(data.exportLogs);
+      const canReadPrivateInst = Boolean(auth?.currentUser && auth.currentUser.uid === uid);
+      if (canReadPrivateInst) {
+        const [setupSnap, studentsSnap, scoresSnap] = await Promise.all([
+          getDoc(doc(db, "institutions", uid, "data", "meeladFest_setup")),
+          getDoc(doc(db, "institutions", uid, "data", "meeladFest_students")),
+          getDoc(doc(db, "institutions", uid, "data", "meeladFest_scores")),
+        ]);
+
+        if (setupSnap.exists() || studentsSnap.exists() || scoresSnap.exists()) {
+          const merged: Partial<MeeladFestCloudData> = {
+            ...(setupSnap.exists() ? (setupSnap.data() as Partial<MeeladFestCloudData>) : {}),
+            ...(studentsSnap.exists() ? (studentsSnap.data() as Partial<MeeladFestCloudData>) : {}),
+            ...(scoresSnap.exists() ? (scoresSnap.data() as Partial<MeeladFestCloudData>) : {}),
+          };
+          applyCloudFestData(merged);
+          setLastFestSyncAt(
+            new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          );
+          if (!silent) {
+            showFestToast("ക്ലൗഡിൽ നിന്ന് മീലാദ് ഫെസ്റ്റ് വിവരങ്ങൾ പുതുക്കി!");
+          }
+          return true;
+        }
+
+        const legacySnap = await getDoc(doc(db, "institutions", uid, "data", "meeladFest"));
+        if (legacySnap.exists()) {
+          applyCloudFestData(legacySnap.data() as Partial<MeeladFestCloudData>);
+          setLastFestSyncAt(
+            new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          );
+          if (!silent) {
+            showFestToast("ക്ലൗഡിൽ നിന്ന് മീലാദ് ഫെസ്റ്റ് വിവരങ്ങൾ പുതുക്കി!");
+          }
+          return true;
+        }
+      }
+
+      // Public portal / Judge / Alias fallback via modular portal_snapshots (__seating)
+      const pubSnap = await fetchModularPortalSnapshotFromFirestore(db, uid, ["seating"]);
+      const meeladData = pubSnap?.data?.meeladData;
+      if (meeladData && typeof meeladData === "object") {
+        applyCloudFestData(meeladData as Partial<MeeladFestCloudData>);
         setLastFestSyncAt(
           new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         );
@@ -575,6 +657,7 @@ export const MeeladFestProvider: React.FC<MeeladFestProviderProps> = ({
         }
         return true;
       }
+
       return false;
     } catch (err) {
       console.warn("Meelad Fest cloud pull error:", err);

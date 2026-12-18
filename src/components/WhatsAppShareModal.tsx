@@ -20,7 +20,6 @@ import {
   Check,
   Grid
 } from "lucide-react";
-import html2canvas from "html2canvas";
 import { Language } from "../translations";
 import { Student, ExamHall, SeatingResult, OfficialBoardTimetable } from "../types";
 import { getClassColor } from "../App";
@@ -225,6 +224,7 @@ export default function WhatsAppShareModal({
       const targetElement = exportRef.current.querySelector(`#png-export-card-${exportType}`) as HTMLElement;
       if (!targetElement) throw new Error("Target card element not found");
 
+      const { default: html2canvas } = await import("html2canvas");
       const canvas = await html2canvas(targetElement, {
         scale: 2.5,
         useCORS: true,
@@ -265,6 +265,7 @@ export default function WhatsAppShareModal({
       const targetElement = exportRef.current.querySelector(`#png-export-card-${exportType}`) as HTMLElement;
       if (!targetElement) throw new Error("Target card element not found");
 
+      const { default: html2canvas } = await import("html2canvas");
       const canvas = await html2canvas(targetElement, {
         scale: 2.5,
         useCORS: true,

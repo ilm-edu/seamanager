@@ -20,7 +20,7 @@
     },
     "InstitutionData": {
       "title": "InstitutionData",
-      "description": "Full exam allocation and master state data for an institution",
+      "description": "Modular institution state documents under institutions/{uid}/data/{roster|timetables|seating|settings|meeladFest_setup|meeladFest_students|meeladFest_scores} and legacy examMaster/meeladFest fallback",
       "type": "object",
       "properties": {
         "students": { "type": "array" },
@@ -28,17 +28,35 @@
         "deletedStudentIds": { "type": "array" },
         "halls": { "type": "array" },
         "seatingPlan": { "type": "object" },
+        "shiftAllocations": { "type": "string" },
+        "isSeatingLocked": { "type": "boolean" },
         "madrasaName": { "type": "string" },
         "madrasaRegNo": { "type": "string" },
         "madrasaPlace": { "type": "string" },
         "madrasaPhone": { "type": "string" },
         "academicYear": { "type": "string" },
+        "activeExamTerm": { "type": "string" },
         "autoCalculateMeeladCategory": { "type": "boolean" },
         "classDivisionsMap": { "type": "object" },
-        "attendanceDays": { "type": "number" },
+        "classShiftMap": { "type": "object" },
+        "attendanceDays": { "type": "array" },
         "examDates": { "type": "array" },
+        "examTimetable": { "type": "object" },
         "examTimetables": { "type": "object" },
+        "namedTimetables": { "type": "array" },
+        "activeTimetableId": { "type": "string" },
         "hallTicketInstructions": { "type": "array" },
+        "eventInfo": { "type": "object" },
+        "teams": { "type": "array" },
+        "categories": { "type": "array" },
+        "stages": { "type": "array" },
+        "judges": { "type": "array" },
+        "pointSettings": { "type": "object" },
+        "limits": { "type": "object" },
+        "programs": { "type": "array" },
+        "classAwards": { "type": "array" },
+        "financeRecords": { "type": "array" },
+        "exportLogs": { "type": "array" },
         "updatedAt": { "type": "string" }
       },
       "required": ["updatedAt"]
@@ -71,14 +89,44 @@
       "description": "Term exam marks, Sadar custom overrides, and component marks (TE/CE/Practical/SubPaper) per institution",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "madrasaId": { "type": "string" },
-        "ownerUid": { "type": "string" },
-        "term": { "type": "string" },
+        "id": { "type": "string", "maxLength": 200 },
+        "madrasaId": { "type": "string", "maxLength": 200 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "madrasaName": { "type": "string", "maxLength": 200 },
+        "regNo": { "type": "string", "maxLength": 80 },
+        "place": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "examTitle": { "type": "string", "maxLength": 240 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "term": { "type": "string", "maxLength": 40 },
+        "timetableId": { "type": "string", "maxLength": 160 },
+        "timetableName": { "type": "string", "maxLength": 200 },
         "settings": { "type": "object" },
         "classes": { "type": "object" },
-        "updatedAt": { "type": "string" }
-      }
+        "classStudentCounts": { "type": "object" },
+        "termClassCounts": { "type": "object" },
+        "classSubmissions": { "type": "object" },
+        "resultsByTerm": { "type": "object" },
+        "isPubliclyPublished": { "type": "boolean" },
+        "recordsInSubdocs": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["madrasaId", "classes", "updatedAt"]
+    },
+    "MadrasaResultClassRecords": {
+      "title": "MadrasaResultClassRecords",
+      "description": "Per-class exam result entries stored as a subdocument under madrasa_results/{docId}/classes/{classId} to eliminate full-document rewrites",
+      "type": "object",
+      "properties": {
+        "classKey": { "type": "string", "maxLength": 80 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "entries": { "type": "array" },
+        "term": { "type": "string", "maxLength": 40 },
+        "termEntries": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["classKey", "ownerUid", "entries", "updatedAt"]
     },
     "TarbiyahCycle": {
       "title": "TarbiyahCycle",
@@ -126,11 +174,24 @@
         "uiStyle": { "type": "string", "enum": ["classic", "gamified"] },
         "questions": { "type": "array", "description": "Tarbiyah questions including cadence (daily, every_n_days, weekly, biweekly, monthly, term), optional intervalDays (2..6), optional pinned priority flag, and optional per-role dailyTimeBySide windows" },
         "records": { "type": "object" },
+        "recordsInSubdocs": { "type": "boolean" },
         "ownerUid": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "madrasaId", "academicYear", "title", "frequency", "questions", "records", "updatedAt"]
+    },
+    "TarbiyahClassRecords": {
+      "title": "TarbiyahClassRecords",
+      "description": "Per-class Tarbiyah student evaluation records stored under tarbiyah_cycles/{docId}/classes/{classId}",
+      "type": "object",
+      "properties": {
+        "classKey": { "type": "string", "maxLength": 80 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "records": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["classKey", "ownerUid", "records", "updatedAt"]
     },
     "PortalSnapshot": {
       "title": "PortalSnapshot",
@@ -141,6 +202,8 @@
         "ownerUid": { "type": "string", "maxLength": 160 },
         "targetInstId": { "type": "string", "maxLength": 160 },
         "isAlias": { "type": "boolean" },
+        "splitModules": { "type": "boolean" },
+        "moduleType": { "type": "string", "enum": ["core", "results", "tarbiyah", "seating"] },
         "madrasaProfile": { "type": "object" },
         "students": { "type": "array" },
         "usthads": { "type": "array" },
@@ -209,7 +272,7 @@
     },
     "/institutions/{institutionId}/data/{docId}": {
       "schema": "InstitutionData",
-      "description": "Institution exam data"
+      "description": "Modular institution data (roster, timetables, seating, settings) and legacy examMaster"
     },
     "/users/{userId}": {
       "schema": "UserProfile",
@@ -223,9 +286,17 @@
       "schema": "MadrasaResult",
       "description": "Published and draft exam results with term overrides and component marks"
     },
+    "/madrasa_results/{docId}/classes/{classId}": {
+      "schema": "MadrasaResultClassRecords",
+      "description": "Per-class exam result entries split into subdocuments for large institutions"
+    },
     "/tarbiyah_cycles/{docId}": {
       "schema": "TarbiyahCycle",
       "description": "Tarbiyah assessment cycles, questions, parent/teacher locks, and records per madrasa"
+    },
+    "/tarbiyah_cycles/{docId}/classes/{classId}": {
+      "schema": "TarbiyahClassRecords",
+      "description": "Per-class Tarbiyah student evaluation records split into subdocuments"
     },
     "/portal_snapshots/{snapshotId}": {
       "schema": "PortalSnapshot",

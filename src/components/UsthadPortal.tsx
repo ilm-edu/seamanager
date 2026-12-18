@@ -45,7 +45,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "../firebase";
+import { auth, db } from "../firebase";
 import {
   Student,
   CentralUsthad,
@@ -97,6 +97,7 @@ import {
   sanitizeStudentRecord,
   mergeMasterStudents,
   buildParentPortalUrl,
+  fetchModularPortalSnapshotFromFirestore,
 } from "../utils/centralHubSync";
 import {
   DEFAULT_EXAM_SETTINGS,
@@ -143,7 +144,12 @@ import { HifzSyllabusData } from "../types";
 import DateTimeDeadlineInput from "./DateTimeDeadlineInput";
 import LiveCountdownTimer from "./LiveCountdownTimer";
 import { SavingButtonContent } from "./SavingProgressLabel";
-import { fetchWithTimeout, withAsyncTimeout } from "../utils/adminAuthHeaders";
+import {
+  fetchWithTimeout,
+  withAsyncTimeout,
+  fetchWithWakeupRetry as sharedFetchWithWakeupRetry,
+  wakeUpServerInBackground,
+} from "../utils/adminAuthHeaders";
 import {
   isDeadlineExpired,
   formatDeadlineDisplayMl,
@@ -678,32 +684,7 @@ async function fetchWithWakeupRetry(
   options?: RequestInit,
   onStatusChange?: (statusText: string) => void
 ): Promise<Response> {
-  const maxRetries = 4;
-  const delays = [1000, 2000, 4000, 6000];
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      if (attempt > 0 && onStatusChange) {
-        onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
-      }
-      const res = await fetchWithTimeout(url, options || {}, 15_000);
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        if (attempt < maxRetries) {
-          if (onStatusChange) onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
-          await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
-          continue;
-        }
-      }
-      return res;
-    } catch (err) {
-      if (attempt < maxRetries) {
-        if (onStatusChange) onStatusChange("നെറ്റ്‌വർക്ക് കണക്ഷൻ പരിശോധിക്കുന്നു... കണക്റ്റിംഗ്...");
-        await new Promise((r) => setTimeout(r, delays[attempt] || 4000));
-        continue;
-      }
-      throw err;
-    }
-  }
-  return fetchWithTimeout(url, options || {}, 15_000);
+  return sharedFetchWithWakeupRetry(url, options, { onStatusChange });
 }
 
 export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLanding }: UsthadPortalProps) {
@@ -1159,6 +1140,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
   // --- LOAD PUBLIC META (+ FIRESTORE FALLBACK + INSTANT DEMO PREVIEW FOR NEW VISITORS) ---
   useEffect(() => {
+    void wakeUpServerInBackground();
     const activateDemoFallback = () => {
       const demo = buildDemoUsthadPortalMeta();
       setIsDemoMode(true);
@@ -1205,28 +1187,29 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         }
       } catch {}
 
-      // Fallback: Read public-readable institution doc / portal_snapshots from Firestore if server snapshot is cold
+      // Fallback: Read zero-PII modular portal_snapshots first from Firestore if server snapshot is cold
       try {
         if (db) {
-          let snap = await withAsyncTimeout(
-            getDoc(doc(db, "institutions", instId, "data", "examMaster")),
-            10_000,
-            "Firestore read timed out",
-            "timeout"
-          );
-          let cloudData: any = snap.exists() ? snap.data() : null;
           let portalSnapData: any = null;
           try {
-            const pSnap = await withAsyncTimeout(
-              getDoc(doc(db, "portal_snapshots", instId)),
-              10_000,
-              "Firestore read timed out",
-              "timeout"
+            const modSnap = await fetchModularPortalSnapshotFromFirestore(
+              db,
+              instId,
+              ["results", "tarbiyah", "seating"]
             );
-            if (pSnap.exists()) portalSnapData = pSnap.data();
+            if (modSnap?.data) portalSnapData = modSnap.data;
           } catch {}
-          if (!cloudData && portalSnapData) {
-            cloudData = portalSnapData;
+          let cloudData: any = portalSnapData;
+          if (!cloudData && auth?.currentUser?.uid === instId) {
+            try {
+              const snap = await withAsyncTimeout(
+                getDoc(doc(db, "institutions", instId, "data", "examMaster")),
+                10_000,
+                "Firestore read timed out",
+                "timeout"
+              );
+              cloudData = snap.exists() ? snap.data() : null;
+            } catch {}
           }
           if (cloudData && !cancelled) {
             const mergedCloud = portalSnapData
@@ -1361,12 +1344,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         ) {
           headers["If-None-Match"] = etagByUsthadRef.current[etagKey];
         }
-        const res = await fetchWithTimeout(
+        const res = await fetchWithWakeupRetry(
           `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
           {
             headers,
-          },
-          15_000
+          }
         );
         if (res.status === 304) {
           lastFreshFetchAtRef.current = Date.now();
@@ -1538,7 +1520,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 let replayedCount = 0;
                 for (const ob of toReplay) {
                   try {
-                    const replayRes = await fetchWithTimeout(
+                    const replayRes = await fetchWithWakeupRetry(
                       `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
                       {
                         method: "POST",
@@ -1550,8 +1532,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           classKey: ob.classKey,
                           payload: ob.payload,
                         }),
-                      },
-                      15_000
+                      }
                     );
                     let replayErrReason = "";
                     if (replayRes.ok) {
@@ -1584,12 +1565,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 setPendingOutboxItems(nextOutbox);
                 if (replayedCount > 0) {
                   try {
-                    const refreshRes = await fetchWithTimeout(
+                    const refreshRes = await fetchWithWakeupRetry(
                       `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
                       {
                         headers: { "x-usthad-id": ust.id, "x-usthad-pin": pin },
-                      },
-                      15_000
+                      }
                     );
                     if (refreshRes.ok) {
                       const rData = await refreshRes.json();
@@ -2831,7 +2811,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       syncOutboxState(loggedInUsthad.id);
     }
     try {
-      const res = await fetchWithTimeout(
+      const res = await fetchWithWakeupRetry(
         `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
         {
           method: "POST",
@@ -2843,8 +2823,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             classKey,
             payload,
           }),
-        },
-        15_000
+        }
       );
       let data: any = {};
       try {

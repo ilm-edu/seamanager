@@ -9,6 +9,9 @@ import {
 } from "firebase/auth";
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setLogLevel,
   doc,
   getDocFromServer,
@@ -113,7 +116,22 @@ try {
 
 export { auth };
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+let dbInstance: any;
+try {
+  dbInstance = initializeFirestore(
+    app,
+    {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
+} catch {
+  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = dbInstance;
 
 export enum OperationType {
   CREATE = "create",
@@ -172,7 +190,15 @@ export async function testConnection(): Promise<void> {
     return;
   }
   try {
+    if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("fs_conn_checked_v1") === "1") {
+      return;
+    }
+  } catch {}
+  try {
     await getDocFromServer(doc(db, "test", "connection"));
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem("fs_conn_checked_v1", "1");
+    } catch {}
   } catch (error) {
     if (error instanceof Error && error.message.includes("the client is offline")) {
       // Retry once after connection settles to avoid false positives during initial iframe / proxy handshake
@@ -180,6 +206,9 @@ export async function testConnection(): Promise<void> {
         await new Promise((res) => setTimeout(res, 1500));
         if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         await getDocFromServer(doc(db, "test", "connection"));
+        try {
+          if (typeof sessionStorage !== "undefined") sessionStorage.setItem("fs_conn_checked_v1", "1");
+        } catch {}
       } catch (retryError) {
         if (
           retryError instanceof Error &&

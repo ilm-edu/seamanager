@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   ShieldCheck, 
   Users, 
@@ -81,7 +81,7 @@ import {
 } from "../data/subjectDirectory";
 import TermBlueprintEditor from "./TermBlueprintEditor";
 import { DEFAULT_OFFICIAL_TIMETABLES } from "../data/defaultTimetables";
-import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where, limit } from "firebase/firestore";
+import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where, limit, orderBy, startAfter, documentId, QueryDocumentSnapshot, DocumentData } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import {
   isFirestoreQuotaError,
@@ -144,6 +144,9 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
 
   // Madrasa Directory & WhatsApp Broadcast State
   const [crmUsers, setCrmUsers] = useState<CRMUser[]>([]);
+  const lastInstDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreInstitutions, setHasMoreInstitutions] = useState(false);
+  const [loadingMoreInstitutions, setLoadingMoreInstitutions] = useState(false);
   const [crmSearchQuery, setCrmSearchQuery] = useState("");
   const [crmFilter, setCrmFilter] = useState<"all" | "today" | "week" | "large">("all");
   const [marketingTemplate, setMarketingTemplate] = useState<string>("software_launch");
@@ -363,12 +366,36 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       const cleanEmail = (user.email || "").trim().toLowerCase();
 
       if (db) {
+        try {
+          const resTargets = [user.id];
+          if (user.regNo) {
+            const safeRegSub = String(user.regNo).trim().replace(/[/\\]/g, "_");
+            if (safeRegSub && !resTargets.includes(safeRegSub)) resTargets.push(safeRegSub);
+          }
+          for (const resId of resTargets) {
+            const subSnap = await getDocs(collection(db, "madrasa_results", resId, "classes"));
+            if (!subSnap.empty) {
+              await Promise.allSettled(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+            }
+          }
+        } catch {}
+
         const directDeletes: Promise<any>[] = [
+          deleteDoc(doc(db, "institutions", user.id, "data", "roster")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "timetables")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "seating")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "settings")),
           deleteDoc(doc(db, "institutions", user.id, "data", "examMaster")),
           deleteDoc(doc(db, "institutions", user.id, "data", "meeladFest")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "meeladFest_setup")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "meeladFest_students")),
+          deleteDoc(doc(db, "institutions", user.id, "data", "meeladFest_scores")),
           deleteDoc(doc(db, "institutions", user.id)),
           deleteDoc(doc(db, "users", user.id)),
           deleteDoc(doc(db, "portal_snapshots", user.id)),
+          deleteDoc(doc(db, "portal_snapshots", `${user.id}__results`)),
+          deleteDoc(doc(db, "portal_snapshots", `${user.id}__tarbiyah`)),
+          deleteDoc(doc(db, "portal_snapshots", `${user.id}__seating`)),
           deleteDoc(doc(db, "madrasa_results", user.id))
         ];
         if (user.regNo) {
@@ -376,19 +403,32 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
           if (safeReg) {
             directDeletes.push(deleteDoc(doc(db, "madrasa_results", safeReg)));
             directDeletes.push(deleteDoc(doc(db, "portal_snapshots", safeReg)));
+            directDeletes.push(deleteDoc(doc(db, "portal_snapshots", `${safeReg}__results`)));
+            directDeletes.push(deleteDoc(doc(db, "portal_snapshots", `${safeReg}__tarbiyah`)));
+            directDeletes.push(deleteDoc(doc(db, "portal_snapshots", `${safeReg}__seating`)));
           }
         }
         await Promise.allSettled(directDeletes);
 
-        // Also purge linked tarbiyah_cycles
+        // Also purge linked tarbiyah_cycles and their class subdocuments
         try {
           const [cycByMadrasa, cycByOwner] = await Promise.all([
             getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.id), limit(50))),
             getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.id), limit(50)))
           ]);
+          const seenCycleIds = new Set<string>();
           const queriedDeletes: Promise<any>[] = [];
-          cycByMadrasa.forEach(d => queriedDeletes.push(deleteDoc(d.ref)));
-          cycByOwner.forEach(d => queriedDeletes.push(deleteDoc(d.ref)));
+          for (const d of [...cycByMadrasa.docs, ...cycByOwner.docs]) {
+            if (seenCycleIds.has(d.id)) continue;
+            seenCycleIds.add(d.id);
+            try {
+              const subSnap = await getDocs(collection(db, "tarbiyah_cycles", d.id, "classes"));
+              if (!subSnap.empty) {
+                await Promise.allSettled(subSnap.docs.map((sd) => deleteDoc(sd.ref)));
+              }
+            } catch {}
+            queriedDeletes.push(deleteDoc(d.ref));
+          }
           if (queriedDeletes.length > 0) {
             await Promise.allSettled(queriedDeletes);
           }
@@ -492,6 +532,76 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
     }
   };
 
+  const INST_PAGE_SIZE = 50;
+
+  const appendInstitutionDocsToCrmList = (
+    baseList: CRMUser[],
+    docs: QueryDocumentSnapshot<DocumentData>[]
+  ): CRMUser[] => {
+    const nextList = [...baseList];
+    docs.forEach((d) => {
+      const data = d.data();
+      if (data && (data.name || data.email)) {
+        const cleanPhone = (data.phone || "").replace(/[^0-9]/g, "");
+        const p10 = cleanPhone.slice(-10);
+        const cleanEmail = (data.email || "").trim().toLowerCase();
+        const exists = nextList.some(
+          (u) =>
+            u.id === d.id ||
+            (cleanEmail && u.email && u.email.trim().toLowerCase() === cleanEmail) ||
+            (p10 && u.phone && u.phone.replace(/[^0-9]/g, "").slice(-10) === p10) ||
+            (data.name && u.name && u.name.trim().toLowerCase() === data.name.trim().toLowerCase())
+        );
+        if (!exists) {
+          nextList.push({
+            id: d.id,
+            name: data.name || "Registered Madrasa",
+            phone: data.phone || "",
+            regNo: data.regNo || "REG-2026",
+            place: data.place || "Kerala",
+            email: data.email || "",
+            studentCount: 0,
+            hallCount: 0,
+            lastActiveAt: data.updatedAt?.toDate?.()?.toISOString?.() || new Date().toISOString(),
+            firstSeenAt: data.createdAt?.toDate?.()?.toISOString?.() || new Date().toISOString(),
+            lastAction: "Google / Cloud Login",
+            totalActionsCount: 1,
+            source: "Cloud Institution",
+            notes: "",
+          });
+        }
+      }
+    });
+    return nextList;
+  };
+
+  const handleLoadMoreInstitutions = async () => {
+    if (!db || !lastInstDocRef.current || loadingMoreInstitutions) return;
+    setLoadingMoreInstitutions(true);
+    try {
+      const nextSnap = await getDocs(
+        query(
+          collection(db, "institutions"),
+          orderBy(documentId()),
+          startAfter(lastInstDocRef.current),
+          limit(INST_PAGE_SIZE)
+        )
+      );
+      if (nextSnap.docs.length > 0) {
+        lastInstDocRef.current = nextSnap.docs[nextSnap.docs.length - 1];
+        setHasMoreInstitutions(nextSnap.docs.length === INST_PAGE_SIZE);
+        setCrmUsers((prev) => appendInstitutionDocsToCrmList(prev, nextSnap.docs));
+      } else {
+        setHasMoreInstitutions(false);
+      }
+    } catch (e) {
+      console.warn("Load more institutions notice:", e);
+      showAdminToast("കൂടുതൽ മദ്റസകൾ ലോഡ് ചെയ്യുന്നതിൽ തടസ്സമുണ്ടായി.", "error");
+    } finally {
+      setLoadingMoreInstitutions(false);
+    }
+  };
+
   const fetchAdminData = async () => {
     setLoading(true);
     try {
@@ -514,39 +624,16 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
       let unifiedCrm: CRMUser[] = resCrm.users || [];
       try {
         if (db) {
-          const instSnap = await getDocs(query(collection(db, "institutions"), limit(300)));
-          instSnap.forEach(d => {
-            const data = d.data();
-            if (data && (data.name || data.email)) {
-              const cleanPhone = (data.phone || "").replace(/[^0-9]/g, "");
-              const p10 = cleanPhone.slice(-10);
-              const cleanEmail = (data.email || "").trim().toLowerCase();
-              const exists = unifiedCrm.some(u => 
-                u.id === d.id || 
-                (cleanEmail && u.email && u.email.trim().toLowerCase() === cleanEmail) ||
-                (p10 && u.phone && u.phone.replace(/[^0-9]/g, "").slice(-10) === p10) ||
-                (data.name && u.name && u.name.trim().toLowerCase() === data.name.trim().toLowerCase())
-              );
-              if (!exists) {
-                unifiedCrm.push({
-                  id: d.id,
-                  name: data.name || "Registered Madrasa",
-                  phone: data.phone || "",
-                  regNo: data.regNo || "REG-2026",
-                  place: data.place || "Kerala",
-                  email: data.email || "",
-                  studentCount: 0,
-                  hallCount: 0,
-                  lastActiveAt: data.updatedAt?.toDate?.()?.toISOString?.() || new Date().toISOString(),
-                  firstSeenAt: data.createdAt?.toDate?.()?.toISOString?.() || new Date().toISOString(),
-                  lastAction: "Google / Cloud Login",
-                  totalActionsCount: 1,
-                  source: "Cloud Institution",
-                  notes: ""
-                });
-              }
-            }
-          });
+          lastInstDocRef.current = null;
+          setHasMoreInstitutions(false);
+          const instSnap = await getDocs(
+            query(collection(db, "institutions"), orderBy(documentId()), limit(INST_PAGE_SIZE))
+          );
+          if (instSnap.docs.length > 0) {
+            lastInstDocRef.current = instSnap.docs[instSnap.docs.length - 1];
+            setHasMoreInstitutions(instSnap.docs.length === INST_PAGE_SIZE);
+            unifiedCrm = appendInstitutionDocsToCrmList(unifiedCrm, instSnap.docs);
+          }
         }
       } catch (e) {
         console.warn("Firestore institutions sync notice:", e);
@@ -5092,6 +5179,24 @@ export default function SuperAdminPortal({ onSwitchToUserMode, onImportMadrasaTo
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {hasMoreInstitutions && (
+              <div className="flex justify-center pt-4">
+                <button
+                  type="button"
+                  onClick={handleLoadMoreInstitutions}
+                  disabled={loadingMoreInstitutions}
+                  className="px-5 py-2.5 bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 font-bold rounded-xl text-xs shadow-sm transition flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingMoreInstitutions ? "animate-spin" : ""}`} />
+                  <span>
+                    {loadingMoreInstitutions
+                      ? "ലോഡ് ചെയ്യുന്നു..."
+                      : "കൂടുതൽ മദ്റസകൾ ലോഡ് ചെയ്യുക (+50)"}
+                  </span>
+                </button>
               </div>
             )}
 

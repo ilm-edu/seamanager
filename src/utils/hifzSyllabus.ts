@@ -1,7 +1,7 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { HifzSurahItem, HifzSyllabusData } from "../types";
-import { getSuperAdminAuthHeaders } from "./adminAuthHeaders";
+import { getSuperAdminAuthHeaders, fetchWithWakeupRetry } from "./adminAuthHeaders";
 import {
   isFirestoreQuotaError,
   isFirestoreWritesPaused,
@@ -139,7 +139,7 @@ export async function fetchHifzSyllabus(forceRefresh: boolean = false): Promise<
 
   // 1. Fetch from Server API (Zero Firestore read cost)
   try {
-    const res = await fetch(`/api/hifz-syllabus?t=${Date.now()}`);
+    const res = await fetchWithWakeupRetry(`/api/hifz-syllabus?t=${Date.now()}`);
     if (res.ok) {
       const json = await res.json();
       if (json?.success && json?.syllabus && typeof json.syllabus.classes === "object") {

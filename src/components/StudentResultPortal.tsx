@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { 
   Search, 
   CheckCircle2, 
@@ -43,6 +43,7 @@ import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { getLocalMadrasaResults } from "./ResultManager";
 import { parseDeadlineTimestampMs, formatDeadlineDisplayMl } from "../utils/deadlineTime";
+import { fetchWithWakeupRetry, wakeUpServerInBackground } from "../utils/adminAuthHeaders";
 import PrivacyPolicyModal from "./PrivacyPolicyModal";
 import { 
   evaluateSubjectScore, 
@@ -182,6 +183,8 @@ export default function StudentResultPortal({
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
   const [bypassCountdown, setBypassCountdown] = useState<boolean>(false);
   const [isRefreshingSchedule, setIsRefreshingSchedule] = useState<boolean>(false);
+  const [resolvedResultDocId, setResolvedResultDocId] = useState<string>(madrasaId);
+  const loadedSubdocClassesRef = useRef<Set<string>>(new Set());
 
   // Security & Captcha State
   const [enteredPassword, setEnteredPassword] = useState<string>("");
@@ -235,12 +238,25 @@ export default function StudentResultPortal({
         return;
       }
 
+      const hasClassEntries = (res: MadrasaExamResult, cls: string): boolean => {
+        if ((res.classes?.[cls] || []).length > 0) return true;
+        if (res.recordsInSubdocs) {
+          const counts = (res as any).classStudentCounts as Record<string, number> | undefined;
+          if (counts && typeof counts === "object") {
+            return Number(counts[cls] || 0) > 0;
+          }
+          return Array.isArray(res.classes?.[cls]);
+        }
+        return false;
+      };
+
       setIsLoading(true);
       const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
       const apiPath = timetableId ? `/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(timetableId)}` : `/api/results/${encodeURIComponent(madrasaId)}`;
       const docPath = timetableId ? `madrasa_results_${madrasaId}_${timetableId}` : `madrasa_results_${madrasaId}`;
 
       try {
+        void wakeUpServerInBackground();
         // 1. Check sessionStorage first
         try {
           const cachedSession = sessionStorage.getItem(cacheKey);
@@ -262,7 +278,7 @@ export default function StudentResultPortal({
             ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`]
             : [apiPath];
           for (const candidateUrl of apiCandidates) {
-            const apiRes = await fetch(candidateUrl);
+            const apiRes = await fetchWithWakeupRetry(candidateUrl);
             if (apiRes.ok) {
               const json = await apiRes.json();
               if (json.success && json.data && json.data.classes) {
@@ -297,15 +313,21 @@ export default function StudentResultPortal({
         }
         if (snap.exists()) {
           const data = snap.data() as MadrasaExamResult;
+          loadedSubdocClassesRef.current.clear();
+          setResolvedResultDocId(snap.id);
           setResultData(data);
           try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
-          // Warm up server cache so subsequent parents use 0 Firestore reads
-          fetch(apiPath, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(data)
-          }).catch(() => {});
-          const sorted = sortClassNames(Object.keys(data.classes || {}).filter(c => (data.classes[c] || []).length > 0));
+          // Only warm server cache when full payload is present (never overwrite with unhydrated subdoc shell)
+          if (!data.recordsInSubdocs) {
+            fetch(apiPath, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(data)
+            }).catch(() => {});
+          }
+          const sorted = sortClassNames(
+            Object.keys(data.classes || {}).filter((c) => hasClassEntries(data, c))
+          );
           if (sorted.length > 0) {
             setSelectedClass(sorted[0]);
           }
@@ -340,7 +362,7 @@ export default function StudentResultPortal({
       const apiCandidates = timetableId ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`] : [apiPath];
       for (const candidateUrl of apiCandidates) {
         try {
-          const apiRes = await fetch(candidateUrl);
+          const apiRes = await fetchWithWakeupRetry(candidateUrl);
           if (apiRes.ok) {
             const json = await apiRes.json();
             if (json.success && json.data && json.data.classes) {
@@ -358,9 +380,11 @@ export default function StudentResultPortal({
         snap = await getDoc(doc(db, "madrasa_results", docPath));
       }
       if (snap.exists()) {
-        const data = snap.data() as MadrasaExamResult;
-        setResultData(data);
-        try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
+        const rawData = snap.data() as MadrasaExamResult;
+        loadedSubdocClassesRef.current.clear();
+        setResolvedResultDocId(snap.id);
+        setResultData(rawData);
+        try { sessionStorage.setItem(cacheKey, JSON.stringify(rawData)); } catch {}
       }
     } catch {} finally {
       setCurrentTime(Date.now());
@@ -371,14 +395,21 @@ export default function StudentResultPortal({
 
   // Classes available with published results, sorted numerically ascending (Class 1, Class 2, ... Class 12)
   const availableClassesWithResults = useMemo(() => {
+    const classCounts = (resultData as any).classStudentCounts as Record<string, number> | undefined;
     const filtered = Object.keys(resultData.classes || {}).filter(cls => {
-      const hasStudents = (resultData.classes[cls] || []).length > 0;
+      const hasLoadedStudents = (resultData.classes[cls] || []).length > 0;
+      const hasSubdocStudents =
+        Boolean(resultData.recordsInSubdocs) &&
+        (classCounts && typeof classCounts === "object"
+          ? Number(classCounts[cls] || 0) > 0
+          : Array.isArray(resultData.classes[cls]));
+      const hasStudents = hasLoadedStudents || hasSubdocStudents;
       if (isAdminPreview) return hasStudents;
       const isPublished = settings?.publishedClasses ? settings.publishedClasses[cls] !== false : true;
       return hasStudents && isPublished;
     });
     return sortClassNames(filtered);
-  }, [resultData.classes, isAdminPreview, settings?.publishedClasses]);
+  }, [resultData.classes, resultData.recordsInSubdocs, (resultData as any).classStudentCounts, isAdminPreview, settings?.publishedClasses]);
 
   // When classes change, auto-select first class if none selected or invalid
   useEffect(() => {
@@ -388,6 +419,67 @@ export default function StudentResultPortal({
       setSelectedClass(availableClassesWithResults[0]);
     }
   }, [availableClassesWithResults, selectedClass]);
+
+  // Lazy-load ONLY the selected class result subdocument on demand (1 Firestore read instead of all classes)
+  useEffect(() => {
+    if (!selectedClass || !resultData?.recordsInSubdocs) return;
+    if (loadedSubdocClassesRef.current.has(selectedClass)) return;
+    const currentEntries = resultData.classes?.[selectedClass];
+    if (Array.isArray(currentEntries) && currentEntries.length > 0) {
+      loadedSubdocClassesRef.current.add(selectedClass);
+      return;
+    }
+
+    let cancelled = false;
+    const targetDocId = resolvedResultDocId || madrasaId;
+    const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
+
+    const loadSubdoc = async () => {
+      try {
+        const subSnap = await getDoc(
+          doc(db, "madrasa_results", targetDocId, "classes", encodeURIComponent(selectedClass))
+        );
+        loadedSubdocClassesRef.current.add(selectedClass);
+        if (!cancelled && subSnap.exists()) {
+          const subData = subSnap.data() as { classKey?: string; entries?: any[]; termEntries?: Record<string, any[]> };
+          const targetKey = subData.classKey || selectedClass;
+          setResultData(prev => {
+            const nextClasses = {
+              ...(prev.classes || {}),
+              [targetKey]: Array.isArray(subData.entries) ? subData.entries : (prev.classes?.[targetKey] || []),
+            };
+            const nextByTerm: Record<string, any> = { ...(prev.resultsByTerm || {}) };
+            if (subData.termEntries && typeof subData.termEntries === "object") {
+              Object.entries(subData.termEntries).forEach(([tk, entries]) => {
+                if (nextByTerm[tk] && Array.isArray(entries)) {
+                  nextByTerm[tk] = {
+                    ...nextByTerm[tk],
+                    classes: {
+                      ...(nextByTerm[tk].classes || {}),
+                      [targetKey]: entries,
+                    },
+                  };
+                }
+              });
+            }
+            const nextState = {
+              ...prev,
+              classes: nextClasses,
+              resultsByTerm: nextByTerm,
+            };
+            try { sessionStorage.setItem(cacheKey, JSON.stringify(nextState)); } catch {}
+            return nextState;
+          });
+        }
+      } catch (err) {
+        console.warn("Lazy class subdocument load error:", err);
+      }
+    };
+    void loadSubdoc();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedClass, madrasaId, timetableId, resolvedResultDocId, resultData?.recordsInSubdocs]);
 
   // Helper to normalize division string
   const normalizeDiv = (d?: string): string => (d || "").trim().toUpperCase();

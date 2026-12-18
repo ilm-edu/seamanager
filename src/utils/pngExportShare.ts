@@ -1,5 +1,3 @@
-import html2canvas from "html2canvas";
-
 /**
  * Sanitizes modern CSS color functions (oklch / oklab) from a cloned DOM before html2canvas parsing.
  */
@@ -57,6 +55,7 @@ export async function renderElementToPngBlob(
   targetElement: HTMLElement
 ): Promise<{ blob: Blob; dataUrl: string }> {
   try {
+    const { default: html2canvas } = await import("html2canvas");
     const canvas = await html2canvas(targetElement, {
       scale: 2,
       useCORS: true,

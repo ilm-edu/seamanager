@@ -22,9 +22,9 @@ import {
   deriveStudentPin,
   formatDobReadable,
 } from "../types";
-import { doc, setDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "../firebase";
-import { getFirebaseAuthHeaders, withAsyncTimeout, fetchWithTimeout } from "./adminAuthHeaders";
+import { getFirebaseAuthHeaders, withAsyncTimeout, fetchWithTimeout, fetchWithWakeupRetry } from "./adminAuthHeaders";
 import { collectStoredTarbiyahCycles as collectTarbiyahV2Cycles } from "./tarbiyahStore";
 import {
   computeFastDigest,
@@ -1754,6 +1754,7 @@ export async function buildSanitizedPortalSnapshot(
     ? scrubTarbiyahCycleForSnapshot(normalizeCyclePin(snapshot.tarbiyahCycle))
     : undefined;
 
+  let nonArchivedRecordsKept = 0;
   const prioritizedRawCycles = Array.isArray(snapshot.tarbiyahCyclesList) && snapshot.tarbiyahCyclesList.length > 0
     ? [...snapshot.tarbiyahCyclesList]
         .sort((a: any, b: any) => {
@@ -1770,8 +1771,18 @@ export async function buildSanitizedPortalSnapshot(
           if (diff !== 0) return diff;
           return String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""));
         })
-        .slice(0, 15)
-        .map((c: any) => scrubTarbiyahCycleForSnapshot(normalizeCyclePin(c)))
+        .slice(0, 6)
+        .map((c: any) => {
+          const scrubbed = scrubTarbiyahCycleForSnapshot(normalizeCyclePin(c));
+          if (!scrubbed) return null;
+          const isArchivedCycle = Boolean(c?.isArchived || c?.status === "archived");
+          const isPrimary = Boolean(safePrimaryRaw && scrubbed.id === safePrimaryRaw.id);
+          if (!isArchivedCycle && (isPrimary || nonArchivedRecordsKept < 2)) {
+            nonArchivedRecordsKept += 1;
+            return scrubbed;
+          }
+          return { ...scrubbed, records: {} };
+        })
         .filter(Boolean)
     : safePrimaryRaw
     ? [safePrimaryRaw]
@@ -1834,33 +1845,35 @@ export async function buildSanitizedPortalSnapshot(
     updatedAt: new Date().toISOString(),
   });
 
-  // Stay safely under Firestore 1 MiB document size ceiling (prioritized active cycles first)
-  // Target safe limit of 950,000 UTF-8 bytes to ensure document + metadata fits in 1 MiB.
-  const FIRESTORE_DOC_MAX_BYTES = 950_000;
+  // Keep combined payload valid without prematurely dropping meeladData/dailySeatingSummary
+  // unless an individual split module exceeds 950 KB (checked per-module in splitPortalSnapshotModules).
+  return docObj;
+}
+
+export type PortalSnapshotModule = "results" | "tarbiyah" | "seating";
+
+function trimDocToFirestoreLimit(docObj: Record<string, any>, activeTerm?: string): Record<string, any> {
+  const MAX_BYTES = 950_000;
   let byteSize = measureUtf8ByteLength(docObj);
 
-  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.dailySeatingSummary) {
+  if (byteSize > MAX_BYTES && docObj.dailySeatingSummary) {
     delete docObj.dailySeatingSummary;
     byteSize = measureUtf8ByteLength(docObj);
   }
-  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.meeladData) {
+  if (byteSize > MAX_BYTES && docObj.meeladData) {
     delete docObj.meeladData;
     byteSize = measureUtf8ByteLength(docObj);
   }
-  if (byteSize > FIRESTORE_DOC_MAX_BYTES && docObj.resultsByTerm) {
-    const activeTerm = docObj.examTerm || "quarterly";
-    const termKeys = Object.keys(docObj.resultsByTerm);
-    for (const tk of termKeys) {
-      if (tk !== activeTerm && byteSize > FIRESTORE_DOC_MAX_BYTES) {
+  if (byteSize > MAX_BYTES && docObj.resultsByTerm) {
+    const curTerm = activeTerm || docObj.examTerm || "quarterly";
+    for (const tk of Object.keys(docObj.resultsByTerm)) {
+      if (tk !== curTerm && byteSize > MAX_BYTES) {
         delete docObj.resultsByTerm[tk];
         byteSize = measureUtf8ByteLength(docObj);
       }
     }
   }
-
-  // If still oversized, trim older / archived tarbiyah cycles.
-  // CRITICAL: NEVER DROP THE ACTIVE TARBIYAH CYCLE OR ITS QUESTIONS!
-  if (byteSize > FIRESTORE_DOC_MAX_BYTES && Array.isArray(docObj.tarbiyahCyclesList)) {
+  if (byteSize > MAX_BYTES && Array.isArray(docObj.tarbiyahCyclesList)) {
     const activeCycleId = docObj.tarbiyahCycle?.id;
     const sorted = [...docObj.tarbiyahCyclesList].sort((a: any, b: any) => {
       if (a?.id === activeCycleId) return -1;
@@ -1871,19 +1884,181 @@ export async function buildSanitizedPortalSnapshot(
       if (!aArch && bArch) return -1;
       return 0;
     });
-
-    while (sorted.length > 1 && byteSize > FIRESTORE_DOC_MAX_BYTES) {
+    while (sorted.length > 1 && byteSize > MAX_BYTES) {
       sorted.pop();
       docObj.tarbiyahCyclesList = sorted;
       byteSize = measureUtf8ByteLength(docObj);
     }
   }
-
   if (byteSize > 1_000_000) {
     throw new Error("ക്ലൗഡ് ഡാറ്റാബേസ് പരിധി കവിഞ്ഞു (1 MiB പരിധി). ദയവായി പഴയ പരീക്ഷാ/തർബിയ്യത്ത് റെക്കോർഡുകൾ ആർക്കൈവ് ചെയ്യുക [Firebase: document-too-large]");
   }
-
   return docObj;
+}
+
+export function splitPortalSnapshotModules(
+  instId: string,
+  ownerUid: string,
+  cleanPayload: Record<string, any>
+): Record<"core" | PortalSnapshotModule, { docId: string; data: Record<string, any> }> {
+  const nowIso = cleanPayload.updatedAt || new Date().toISOString();
+
+  const coreDoc = trimDocToFirestoreLimit(
+    stripUndefinedDeep({
+      id: instId,
+      ownerUid,
+      targetInstId: instId,
+      isAlias: false,
+      splitModules: true,
+      moduleType: "core",
+      madrasaProfile: cleanPayload.madrasaProfile,
+      students: cleanPayload.students,
+      usthads: cleanPayload.usthads,
+      classDivisionsMap: cleanPayload.classDivisionsMap,
+      feeRules: cleanPayload.feeRules,
+      updatedAt: nowIso,
+    })
+  );
+
+  const resultsDoc = trimDocToFirestoreLimit(
+    stripUndefinedDeep({
+      id: `${instId}__results`,
+      ownerUid,
+      targetInstId: instId,
+      moduleType: "results",
+      examTitle: cleanPayload.examTitle,
+      examTerm: cleanPayload.examTerm,
+      examSettings: cleanPayload.examSettings,
+      resultsClasses: cleanPayload.resultsClasses,
+      classSubmissions: cleanPayload.classSubmissions,
+      resultsByTerm: cleanPayload.resultsByTerm,
+      updatedAt: nowIso,
+    }),
+    cleanPayload.examTerm
+  );
+
+  const primaryCycleId = cleanPayload.tarbiyahCycle?.id;
+  const listAlreadyHasPrimaryRecords = Boolean(
+    primaryCycleId &&
+      Array.isArray(cleanPayload.tarbiyahCyclesList) &&
+      cleanPayload.tarbiyahCyclesList.some(
+        (c: any) => c?.id === primaryCycleId && c?.records && Object.keys(c.records).length > 0
+      )
+  );
+  const slimTarbiyahPrimary =
+    cleanPayload.tarbiyahCycle && listAlreadyHasPrimaryRecords
+      ? { ...cleanPayload.tarbiyahCycle, records: {} }
+      : cleanPayload.tarbiyahCycle;
+
+  const tarbiyahDoc = trimDocToFirestoreLimit(
+    stripUndefinedDeep({
+      id: `${instId}__tarbiyah`,
+      ownerUid,
+      targetInstId: instId,
+      moduleType: "tarbiyah",
+      tarbiyahCycle: slimTarbiyahPrimary,
+      tarbiyahCyclesList: cleanPayload.tarbiyahCyclesList,
+      updatedAt: nowIso,
+    })
+  );
+
+  const seatingDoc = trimDocToFirestoreLimit(
+    stripUndefinedDeep({
+      id: `${instId}__seating`,
+      ownerUid,
+      targetInstId: instId,
+      moduleType: "seating",
+      classTimetables: cleanPayload.classTimetables,
+      seatingSummary: cleanPayload.seatingSummary,
+      dailySeatingSummary: cleanPayload.dailySeatingSummary,
+      meeladData: cleanPayload.meeladData,
+      updatedAt: nowIso,
+    })
+  );
+
+  return {
+    core: { docId: instId, data: coreDoc },
+    results: { docId: `${instId}__results`, data: resultsDoc },
+    tarbiyah: { docId: `${instId}__tarbiyah`, data: tarbiyahDoc },
+    seating: { docId: `${instId}__seating`, data: seatingDoc },
+  };
+}
+
+export async function fetchModularPortalSnapshotFromFirestore(
+  firestoreDb: any,
+  docOrAliasId: string,
+  modules: PortalSnapshotModule[] = ["results", "tarbiyah", "seating"]
+): Promise<{ resolvedInstId: string; data: Record<string, any> } | null> {
+  if (!firestoreDb || !docOrAliasId) return null;
+  const cleanKey = String(docOrAliasId).trim();
+  if (!cleanKey) return null;
+
+  const readOne = async (id: string) => {
+    const snap = await withAsyncTimeout(
+      getDoc(doc(firestoreDb, "portal_snapshots", id)),
+      10_000,
+      "Firestore read timed out",
+      "timeout"
+    );
+    return snap.exists() ? (snap.data() as Record<string, any>) : null;
+  };
+
+  let coreData = await readOne(cleanKey);
+  if (!coreData && !cleanKey.startsWith("alias__")) {
+    const aliasKey = sanitizeAliasDocKey(cleanKey);
+    if (aliasKey) {
+      coreData = await readOne(`alias__${aliasKey}`);
+    }
+  }
+  if (!coreData) return null;
+
+  let resolvedInstId = String(coreData.targetInstId || coreData.id || cleanKey).trim();
+  if (coreData.isAlias && coreData.targetInstId) {
+    resolvedInstId = String(coreData.targetInstId).trim();
+    const targetData = await readOne(resolvedInstId);
+    if (!targetData) return null;
+    coreData = targetData;
+  }
+
+  if (coreData.splitModules === true && modules.length > 0) {
+    const modSnaps = await Promise.allSettled(
+      modules.map((m) => readOne(`${resolvedInstId}__${m}`))
+    );
+    const merged: Record<string, any> = { ...coreData };
+    modSnaps.forEach((res) => {
+      if (res.status === "fulfilled" && res.value) {
+        const {
+          id: _modId,
+          moduleType: _modType,
+          ownerUid: _mOwner,
+          targetInstId: _mTarget,
+          updatedAt: modUpdatedAt,
+          ...rest
+        } = res.value;
+        Object.assign(merged, rest);
+        if (modUpdatedAt && (!merged.updatedAt || String(modUpdatedAt) > String(merged.updatedAt))) {
+          merged.updatedAt = modUpdatedAt;
+        }
+      }
+    });
+    if (
+      merged.tarbiyahCycle?.id &&
+      (!merged.tarbiyahCycle.records || Object.keys(merged.tarbiyahCycle.records).length === 0) &&
+      Array.isArray(merged.tarbiyahCyclesList)
+    ) {
+      const matchedPrimary = merged.tarbiyahCyclesList.find(
+        (c: any) => c?.id === merged.tarbiyahCycle.id && c?.records && Object.keys(c.records).length > 0
+      );
+      if (matchedPrimary) {
+        merged.tarbiyahCycle = { ...merged.tarbiyahCycle, records: matchedPrimary.records };
+      }
+    }
+    merged.id = resolvedInstId;
+    merged.targetInstId = resolvedInstId;
+    return { resolvedInstId, data: merged };
+  }
+
+  return { resolvedInstId, data: coreData };
 }
 
 export function measureUtf8ByteLength(obj: any): number {
@@ -1958,37 +2133,61 @@ export async function publishSanitizedPortalSnapshotToFirestore(
   }
   try {
     const cleanPayload = await buildSanitizedPortalSnapshot(instId, ownerUid, snapshot);
-    const { updatedAt: _omitTs, ...fpSource } = cleanPayload;
-    const fpHash = computeFastDigest(JSON.stringify(fpSource));
-    const fpKey = `portal_snapshot_fp_${instId}`;
+    const modules = splitPortalSnapshotModules(instId, ownerUid, cleanPayload);
+    const modEntries = Object.entries(modules) as Array<["core" | PortalSnapshotModule, { docId: string; data: Record<string, any> }]>;
+
     const lastSuccessKey = `portal_snapshot_last_success_${instId}`;
     const lastCycleKey = `portal_snapshot_active_cycle_${instId}`;
+    const currentActiveCycleId = cleanPayload.tarbiyahCycle?.id || "";
 
-    let prevFp = "";
     let lastSuccess = false;
     let lastActiveCycle = "";
     try {
-      prevFp = localStorage.getItem(fpKey) || "";
       lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
       lastActiveCycle = localStorage.getItem(lastCycleKey) || "";
     } catch {}
 
-    const currentActiveCycleId = cleanPayload.tarbiyahCycle?.id || "";
-    const canSkipWrite =
-      !forceWrite &&
-      prevFp === fpHash &&
-      lastSuccess &&
-      (!currentActiveCycleId || lastActiveCycle === currentActiveCycleId);
+    const modBatch = writeBatch(db);
+    let modWriteCount = 0;
+    const writtenMarkers: Array<{ fpKey: string; okKey: string; fpHash: string }> = [];
 
-    if (!canSkipWrite) {
+    for (const [modName, modEntry] of modEntries) {
+      const { updatedAt: _omitModTs, ...modFpSource } = modEntry.data;
+      const modHash = computeFastDigest(JSON.stringify(modFpSource));
+      const modFpKey = `portal_snap_fp_${instId}_${modName}`;
+      const modOkKey = `portal_snap_ok_${instId}_${modName}`;
+
+      let prevModFp = "";
+      let prevModOk = false;
+      try {
+        prevModFp = localStorage.getItem(modFpKey) || "";
+        prevModOk = localStorage.getItem(modOkKey) === "1";
+      } catch {}
+
+      const cycleChanged = modName === "tarbiyah" && Boolean(currentActiveCycleId && lastActiveCycle !== currentActiveCycleId);
+      const canSkipMod = !forceWrite && !cycleChanged && prevModFp === modHash && prevModOk;
+
+      const modKb = (measureUtf8ByteLength(modEntry.data) / 1024).toFixed(1);
+      if (canSkipMod) continue;
+
+      console.log(`[Firestore Payload] portal_snapshots/${modEntry.docId} size: ${modKb} KB`);
+      modBatch.set(doc(db, "portal_snapshots", modEntry.docId), modEntry.data);
+      modWriteCount += 1;
+      writtenMarkers.push({ fpKey: modFpKey, okKey: modOkKey, fpHash: modHash });
+    }
+
+    if (modWriteCount > 0) {
       await withAsyncTimeout(
-        setDoc(doc(db, "portal_snapshots", instId), cleanPayload),
-        12_000,
-        "Portal snapshot write timed out",
+        modBatch.commit(),
+        14_000,
+        "Portal snapshot batch write timed out",
         "timeout"
       );
       try {
-        localStorage.setItem(fpKey, fpHash);
+        writtenMarkers.forEach(({ fpKey, okKey, fpHash }) => {
+          localStorage.setItem(fpKey, fpHash);
+          localStorage.setItem(okKey, "1");
+        });
         localStorage.setItem(lastSuccessKey, "1");
         if (currentActiveCycleId) {
           localStorage.setItem(lastCycleKey, currentActiveCycleId);
@@ -2009,6 +2208,8 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       .filter((k) => k.length >= 2 && k !== instId.toLowerCase());
 
     const uniqueAliases = Array.from(new Set(aliasCandidates));
+    const aliasBatch = writeBatch(db);
+    const pendingAliasMarkers: Array<{ fpKey: string; val: string }> = [];
     for (const normKey of uniqueAliases) {
       if (isFirestoreWritesPaused()) break;
       const aliasDocId = `alias__${normKey}`;
@@ -2023,25 +2224,55 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         isAlias: true,
         updatedAt: cleanPayload.updatedAt,
       };
+      aliasBatch.set(doc(db, "portal_snapshots", aliasDocId), aliasPayload);
+      pendingAliasMarkers.push({ fpKey: aliasFpKey, val: instId });
+    }
+    if (pendingAliasMarkers.length > 0 && !isFirestoreWritesPaused()) {
       try {
         await withAsyncTimeout(
-          setDoc(doc(db, "portal_snapshots", aliasDocId), aliasPayload),
+          aliasBatch.commit(),
           8_000,
           "Portal alias write timed out",
           "timeout"
         );
-        try {
-          localStorage.setItem(aliasFpKey, instId);
-        } catch {}
+        pendingAliasMarkers.forEach(({ fpKey, val }) => {
+          try { localStorage.setItem(fpKey, val); } catch {}
+        });
       } catch (aliasErr: any) {
-        console.warn(`[Portal Snapshot] Alias write skipped or failed for ${aliasDocId}:`, aliasErr);
-        aliasWarning = "റജിസ്ട്രേഷൻ നമ്പർ / പേരിലുള്ള ക്വിക്ക് ലിങ്ക് സേവ് ചെയ്യാനായില്ല [alias-write-failed]. പ്രധാന ഡാറ്റ സേവായിട്ടുണ്ട്.";
+        // Fallback to single writes so one conflicting alias does not block the other valid alias
+        for (const normKey of uniqueAliases) {
+          if (isFirestoreWritesPaused()) break;
+          const aliasDocId = `alias__${normKey}`;
+          const aliasFpKey = `portal_alias_fp_${aliasDocId}`;
+          try {
+            if (!forceWrite && localStorage.getItem(aliasFpKey) === instId && lastSuccess) continue;
+            await withAsyncTimeout(
+              setDoc(doc(db, "portal_snapshots", aliasDocId), {
+                id: aliasDocId,
+                ownerUid,
+                targetInstId: instId,
+                isAlias: true,
+                updatedAt: cleanPayload.updatedAt,
+              }),
+              8_000,
+              "Portal alias write timed out",
+              "timeout"
+            );
+            try { localStorage.setItem(aliasFpKey, instId); } catch {}
+          } catch (singleAliasErr: any) {
+            console.warn(`[Portal Snapshot] Alias write skipped or failed for ${aliasDocId}:`, singleAliasErr || aliasErr);
+            aliasWarning = "റജിസ്ട്രേഷൻ നമ്പർ / പേരിലുള്ള ക്വിക്ക് ലിങ്ക് സേവ് ചെയ്യാനായില്ല [alias-write-failed]. പ്രധാന ഡാറ്റ സേവായിട്ടുണ്ട്.";
+          }
+        }
       }
     }
     return { ok: true, aliasWarning };
   } catch (err: any) {
     try {
-      localStorage.removeItem(`portal_snapshot_fp_${instId}`);
+      (["core", "results", "tarbiyah", "seating"] as const).forEach((m) => {
+        localStorage.removeItem(`portal_snap_fp_${instId}_${m}`);
+        localStorage.removeItem(`portal_snap_ok_${instId}_${m}`);
+      });
       localStorage.removeItem(`portal_snapshot_last_success_${instId}`);
     } catch {}
 
@@ -2080,7 +2311,7 @@ export async function pushSadarSnapshotToServer(
     feePayments?: FeePaymentRecord[];
     feeRefunds?: FeeRefundRecord[];
   },
-  options?: { forceFirestore?: boolean }
+  options?: { forceFirestore?: boolean; serverOnly?: boolean }
 ): Promise<{
   success: boolean;
   firestoreOk?: boolean;
@@ -2094,7 +2325,7 @@ export async function pushSadarSnapshotToServer(
 
   const signedInUid = auth?.currentUser?.uid;
   const shouldSyncFirestore = Boolean(
-    signedInUid && !instId.startsWith("demo_") && !instId.startsWith("superadmin_")
+    !options?.serverOnly && signedInUid && !instId.startsWith("demo_") && !instId.startsWith("superadmin_")
   );
 
   const firestorePromise = shouldSyncFirestore
@@ -2104,14 +2335,14 @@ export async function pushSadarSnapshotToServer(
   const serverPromise = (async () => {
     try {
       const headers = await getFirebaseAuthHeaders(true);
-      const res = await fetchWithTimeout(
+      const res = await fetchWithWakeupRetry(
         `/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`,
         {
           method: "POST",
           headers,
           body: JSON.stringify(snapshot),
         },
-        15_000
+        { timeoutMs: 15_000, maxRetries: 3 }
       );
       if (!res.ok) return { ok: false, data: null as any };
       const data = await res.json();
@@ -2138,10 +2369,10 @@ export async function pullSadarPendingPatches(instId: string): Promise<UsthadSyn
   if (!instId) return [];
   try {
     const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetchWithTimeout(
+    const res = await fetchWithWakeupRetry(
       `/api/usthad-portal/${encodeURIComponent(instId)}/sadar-patches`,
       { headers },
-      12_000
+      { timeoutMs: 15_000 }
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -2155,14 +2386,14 @@ export async function ackSadarPatches(instId: string, patchIds: string[]): Promi
   if (!instId || patchIds.length === 0) return;
   try {
     const headers = await getFirebaseAuthHeaders(true);
-    await fetchWithTimeout(
+    await fetchWithWakeupRetry(
       `/api/usthad-portal/${encodeURIComponent(instId)}/ack-patches`,
       {
         method: "POST",
         headers,
         body: JSON.stringify({ patchIds }),
       },
-      12_000
+      { timeoutMs: 15_000, maxRetries: 3 }
     );
   } catch {}
 }

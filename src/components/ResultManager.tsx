@@ -69,7 +69,7 @@ import {
   getDefaultSignatureLabels
 } from "../types";
 import { getSubjectsForClass, SubjectItem, normalizeClassKey } from "../data/subjectDirectory";
-import { doc, setDoc } from "firebase/firestore";
+import { doc, setDoc, writeBatch } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import {
   computeFastDigest,
@@ -80,6 +80,7 @@ import {
 import ConfirmModal, { ConfirmDialogOptions } from "./ConfirmModal";
 import LiveCountdownTimer from "./LiveCountdownTimer";
 import { SavingButtonContent } from "./SavingProgressLabel";
+import { fetchWithWakeupRetry } from "../utils/adminAuthHeaders";
 import {
   toLocalDateTimeInputValue,
   fromLocalDateTimeInputValue,
@@ -93,6 +94,7 @@ import {
   getUsthadAssignedCohorts,
   getUsthadDivisionsForClass,
   isCohortInUsthadScope,
+  measureUtf8ByteLength,
 } from "../utils/centralHubSync";
 import { 
   DEFAULT_EXAM_SETTINGS, 
@@ -2165,7 +2167,7 @@ ${usthadPortalUrl}
     let serverCacheOk = false;
     try {
       const serverPosts: Promise<Response>[] = [
-        fetch(`/api/results/${encodeURIComponent(madrasaId)}`, {
+        fetchWithWakeupRetry(`/api/results/${encodeURIComponent(madrasaId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -2173,7 +2175,7 @@ ${usthadPortalUrl}
       ];
       if (activeTimetableId) {
         serverPosts.push(
-          fetch(`/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(activeTimetableId)}`, {
+          fetchWithWakeupRetry(`/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(activeTimetableId)}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
@@ -2193,23 +2195,34 @@ ${usthadPortalUrl}
       }
     } catch {}
 
-    // 2. Deduplicate Firestore writes: skip setDoc if nothing changed since last publish
+    // 2. Deduplicate Firestore writes independently of Express server cache state
     const contentFingerprint = JSON.stringify({
       classes: payload.classes,
+      resultsByTerm: payload.resultsByTerm,
       settings: payload.settings,
       examTitle: payload.examTitle,
       term: payload.term,
-      madrasaName: payload.madrasaName
+      madrasaName: payload.madrasaName,
+      isPubliclyPublished: payload.isPubliclyPublished,
     });
     const contentDigest = computeFastDigest(contentFingerprint);
     const hashKey = `last_published_result_fp_${madrasaId}`;
+    const fsHashKey = `last_published_result_fs_fp_${madrasaId}`;
+    const fsOkKey = `last_published_result_fs_ok_${madrasaId}`;
 
     try {
-      if (localStorage.getItem(hashKey) === contentDigest && serverCacheOk) {
+      const fsAlreadyMatches =
+        (localStorage.getItem(fsHashKey) === contentDigest && localStorage.getItem(fsOkKey) === "1") ||
+        (localStorage.getItem(hashKey) === contentDigest && serverCacheOk);
+      if (fsAlreadyMatches) {
         lastSavedResultFpRef.current = contentFingerprint;
         setHasPendingChanges(false);
         setResultPendingSyncFlag(false);
-        setFeedback("✅ റിസൾട്ടുകൾ തത്സമയം അപ്‌ഡേറ്റ് ആയിട്ടുണ്ട്!");
+        setFeedback(
+          serverCacheOk
+            ? "✅ റിസൾട്ടുകൾ തത്സമയം അപ്‌ഡേറ്റ് ആയിട്ടുണ്ട്!"
+            : "✅ റിസൾട്ടുകൾ ക്ലൗഡിൽ ഇതിനകം സുരക്ഷിതമായി സേവ് ആണ്!"
+        );
         setTimeout(() => setFeedback(null), 4000);
         setIsSaving(false);
         return;
@@ -2234,11 +2247,147 @@ ${usthadPortalUrl}
 
     try {
       const docRef = doc(db, "madrasa_results", madrasaId);
-      const firestorePayload = auth?.currentUser?.uid
-        ? { ...payload, ownerUid: auth.currentUser.uid }
+      const currentUid = auth?.currentUser?.uid || null;
+      const firestorePayload: any = currentUid
+        ? { ...payload, ownerUid: currentUid }
         : payload;
-      await setDoc(docRef, firestorePayload, { merge: true });
-      try { localStorage.setItem(hashKey, contentDigest); } catch {}
+
+      const payloadBytes = measureUtf8ByteLength(firestorePayload);
+      const payloadKb = (payloadBytes / 1024).toFixed(1);
+      console.log(`[Firestore Payload] madrasa_results/${madrasaId} size: ${payloadKb} KB`);
+
+      const isLarge = payloadBytes > 25_000 && Boolean(currentUid);
+
+      if (isLarge && currentUid) {
+        const allClassKeys = new Set<string>(Object.keys(payload.classes || {}));
+        Object.values(payload.resultsByTerm || {}).forEach((tVal: any) => {
+          Object.keys(tVal?.classes || {}).forEach((ck) => allClassKeys.add(ck));
+        });
+
+        const slimClasses: Record<string, any[]> = {};
+        const classStudentCounts: Record<string, number> = {};
+        Object.entries(payload.classes || {}).forEach(([ck, list]) => {
+          slimClasses[ck] = [];
+          const count = Array.isArray(list) ? list.length : 0;
+          if (count > 0) classStudentCounts[ck] = count;
+        });
+
+        const slimResultsByTerm: Record<string, any> = {};
+        const termClassCounts: Record<string, Record<string, number>> = {};
+        Object.entries(payload.resultsByTerm || {}).forEach(([tk, tVal]: [string, any]) => {
+          if (!tVal || typeof tVal !== "object") return;
+          const slimTermClasses: Record<string, any[]> = {};
+          const tcMap: Record<string, number> = {};
+          Object.entries(tVal.classes || {}).forEach(([ck, list]) => {
+            slimTermClasses[ck] = [];
+            const count = Array.isArray(list) ? list.length : 0;
+            if (count > 0) tcMap[ck] = count;
+          });
+          termClassCounts[tk] = tcMap;
+          slimResultsByTerm[tk] = {
+            ...tVal,
+            classes: slimTermClasses,
+          };
+        });
+
+        const mainPayload = {
+          ...firestorePayload,
+          classes: slimClasses,
+          resultsByTerm: slimResultsByTerm,
+          classStudentCounts,
+          termClassCounts,
+          recordsInSubdocs: true,
+        };
+
+        const { updatedAt: _omitTs, publishedAt: _omitPub, ...metaFpBody } = mainPayload;
+        const metaDigest = computeFastDigest(JSON.stringify(metaFpBody));
+        const metaFpKey = `madrasa_res_meta_fp_${madrasaId}`;
+        const metaOkKey = `madrasa_res_meta_ok_${madrasaId}`;
+        let prevMetaFp = "";
+        let metaOk = false;
+        try {
+          prevMetaFp = localStorage.getItem(metaFpKey) || "";
+          metaOk = localStorage.getItem(metaOkKey) === "1";
+        } catch {}
+
+        if (prevMetaFp !== metaDigest || !metaOk) {
+          await setDoc(docRef, mainPayload, { merge: false });
+          try {
+            localStorage.setItem(metaFpKey, metaDigest);
+            localStorage.setItem(metaOkKey, "1");
+          } catch {}
+        }
+
+        const pendingSubdocs: Array<{
+          ref: ReturnType<typeof doc>;
+          data: Record<string, any>;
+          clsFpKey: string;
+          clsOkKey: string;
+          clsDigest: string;
+        }> = [];
+
+        for (const clsKey of Array.from(allClassKeys)) {
+          const safeClsId = encodeURIComponent(clsKey);
+          const termEntries: Record<string, any[]> = {};
+          Object.entries(payload.resultsByTerm || {}).forEach(([tk, tVal]: [string, any]) => {
+            if (Array.isArray(tVal?.classes?.[clsKey])) {
+              termEntries[tk] = tVal.classes[clsKey];
+            }
+          });
+          const subDocBody = {
+            classKey: clsKey,
+            ownerUid: currentUid,
+            entries: payload.classes?.[clsKey] || [],
+            term: payload.term,
+            termEntries,
+          };
+          const clsDigest = computeFastDigest(JSON.stringify(subDocBody));
+          const clsFpKey = `madrasa_res_cls_fp_${madrasaId}_${safeClsId}`;
+          const clsOkKey = `madrasa_res_cls_ok_${madrasaId}_${safeClsId}`;
+          let prevClsFp = "";
+          let clsOk = false;
+          try {
+            prevClsFp = localStorage.getItem(clsFpKey) || "";
+            clsOk = localStorage.getItem(clsOkKey) === "1";
+          } catch {}
+
+          if (prevClsFp === clsDigest && clsOk) {
+            continue;
+          }
+
+          pendingSubdocs.push({
+            ref: doc(db, "madrasa_results", madrasaId, "classes", safeClsId),
+            data: {
+              ...subDocBody,
+              updatedAt: nowIso,
+            },
+            clsFpKey,
+            clsOkKey,
+            clsDigest,
+          });
+        }
+
+        if (pendingSubdocs.length > 0) {
+          const subBatch = writeBatch(db);
+          pendingSubdocs.forEach((item) => {
+            subBatch.set(item.ref, item.data, { merge: false });
+          });
+          await subBatch.commit();
+          pendingSubdocs.forEach((item) => {
+            try {
+              localStorage.setItem(item.clsFpKey, item.clsDigest);
+              localStorage.setItem(item.clsOkKey, "1");
+            } catch {}
+          });
+        }
+      } else {
+        await setDoc(docRef, firestorePayload, { merge: true });
+      }
+      try {
+        localStorage.setItem(hashKey, contentDigest);
+        localStorage.setItem(fsHashKey, contentDigest);
+        localStorage.setItem(fsOkKey, "1");
+      } catch {}
       lastSavedResultFpRef.current = contentFingerprint;
       setHasPendingChanges(false);
       setResultPendingSyncFlag(false);

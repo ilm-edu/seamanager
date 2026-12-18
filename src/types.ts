@@ -1083,6 +1083,9 @@ export interface MadrasaExamResult {
   publishedAt?: string;
   updatedAt?: string;
   resultsByTerm?: Partial<Record<ExamTermType, TermResultSnapshot>>;
+  classStudentCounts?: Record<string, number>;
+  termClassCounts?: Record<string, Record<string, number>>;
+  recordsInSubdocs?: boolean;
 }
 
 export interface TermResultSnapshot {
@@ -1515,6 +1518,7 @@ export interface TarbiyahCycle {
   };
   questions: TarbiyahQuestion[];
   records: Record<string, Record<string, StudentTarbiyahRecord>>; // classLevel -> studentId -> record
+  recordsInSubdocs?: boolean;
   createdAt?: string;
   updatedAt: string;
 }

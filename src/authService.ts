@@ -28,6 +28,7 @@ import {
   saveStoredLocalDeviceId,
   clearStoredDeviceSessionCredentials,
   dispatchDeviceRevokedSignal,
+  fetchWithWakeupRetry,
   fetchWithTimeout,
 } from "./utils/adminAuthHeaders";
 
@@ -715,7 +716,7 @@ export async function saveCloudBackupByPhone(
 ): Promise<{ success: boolean; message: string; updatedAt?: string }> {
   try {
     const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetch("/api/cloud-backup", {
+    const res = await fetchWithWakeupRetry("/api/cloud-backup", {
       method: "POST",
       headers,
       body: JSON.stringify({ phone, madrasaName, regNo, place, payload })
@@ -734,7 +735,7 @@ export async function restoreCloudBackupByPhone(
 ): Promise<{ success: boolean; backup?: any; error?: string }> {
   try {
     const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetch(`/api/cloud-backup/${encodeURIComponent(phone)}`, { headers });
+    const res = await fetchWithWakeupRetry(`/api/cloud-backup/${encodeURIComponent(phone)}`, { headers });
     const data = await res.json();
     if (res.ok && data.success) {
       return { success: true, backup: data.backup };
@@ -758,7 +759,7 @@ export async function registerCurrentDeviceSession(
       return { success: false };
     }
     const existingDeviceId = session?.deviceId || getStoredLocalDeviceId();
-    const res = await fetch("/api/auth/devices/register-current", {
+    const res = await fetchWithWakeupRetry("/api/auth/devices/register-current", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -873,7 +874,7 @@ export async function checkDeviceSessionHeartbeat(): Promise<{
     const devToken = getStoredDeviceSessionToken();
     if (!devToken) return { valid: true };
     const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetch("/api/auth/devices/heartbeat", { headers });
+    const res = await fetchWithWakeupRetry("/api/auth/devices/heartbeat", { headers });
     const data = await res.json().catch(() => null);
     if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
       dispatchDeviceRevokedSignal();
@@ -888,7 +889,7 @@ export async function checkDeviceSessionHeartbeat(): Promise<{
 export async function previewQrLoginChallenge(codeOrUrl: string): Promise<QrPreviewResponse> {
   try {
     const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetch("/api/auth/qr-preview", {
+    const res = await fetchWithWakeupRetry("/api/auth/qr-preview", {
       method: "POST",
       headers,
       body: JSON.stringify({ codeOrUrl }),
@@ -916,7 +917,7 @@ export async function authorizeQrLoginChallenge(params: {
 }): Promise<{ success: boolean; status?: string; device?: LinkedDeviceInfo; error?: string }> {
   try {
     const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetch("/api/auth/qr-authorize", {
+    const res = await fetchWithWakeupRetry("/api/auth/qr-authorize", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -960,7 +961,7 @@ export async function fetchSyncedWorkspaceSnapshot(): Promise<{
     if (!headers["Authorization"] && !headers["x-device-session"]) {
       return { success: false };
     }
-    const res = await fetch("/api/device-sync/workspace", { headers });
+    const res = await fetchWithWakeupRetry("/api/device-sync/workspace", { headers });
     const data = await res.json().catch(() => null);
     if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
       dispatchDeviceRevokedSignal();
@@ -991,14 +992,14 @@ export async function pushSyncedWorkspaceSnapshot(payload: Record<string, any>):
     if (!headers["Authorization"] && !headers["x-device-session"]) {
       return { success: false };
     }
-    const res = await fetchWithTimeout(
+    const res = await fetchWithWakeupRetry(
       "/api/device-sync/workspace",
       {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
       },
-      15_000
+      { timeoutMs: 15_000, maxRetries: 3 }
     );
     const data = await res.json().catch(() => null);
     if (res.status === 401 && data?.code === "DEVICE_REVOKED") {

@@ -5,7 +5,7 @@
 import { db, auth } from "../firebase";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { SubjectMarkSplitConfig, SubjectCategoryItem, SubjectTermBlueprint, TermBlueprintKey } from "../types";
-import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
+import { getSuperAdminAuthHeaders, fetchWithWakeupRetry } from "../utils/adminAuthHeaders";
 import {
   computeFastDigest,
   isFirestoreQuotaError,
@@ -378,9 +378,9 @@ export async function fetchRemoteSubjectDirectory(): Promise<Record<string, Subj
     let remoteDir: Record<string, SubjectItem[]> | null = null;
     let remoteCategories: SubjectCategoryItem[] | null = null;
 
-    // 1. Fetch from Server API first
+    // 1. Fetch from Server API first (with Cloud Run cold-start retry)
     try {
-      const res = await fetch("/api/subject-directory");
+      const res = await fetchWithWakeupRetry("/api/subject-directory");
       if (res.ok) {
         const data = await res.json();
         if (data.success && data.directory && typeof data.directory === "object" && Object.keys(data.directory).length > 0) {

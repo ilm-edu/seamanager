@@ -1,7 +1,7 @@
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 import { SuperAdminUser } from "./types";
-import { getSuperAdminAuthHeaders } from "./utils/adminAuthHeaders";
+import { getSuperAdminAuthHeaders, fetchWithWakeupRetry } from "./utils/adminAuthHeaders";
 import {
   isFirestoreQuotaError,
   isFirestoreWritesPaused,
@@ -133,7 +133,7 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
   // 1. Try Zero-Cost Server API First (0 Firestore reads), sending Bearer token if signed in
   try {
     const headers = await getSuperAdminAuthHeaders(false).catch(() => ({} as Record<string, string>));
-    const res = await fetch("/api/system-config", { headers });
+    const res = await fetchWithWakeupRetry("/api/system-config", { headers });
     if (res.ok) {
       const result = await res.json();
       if (result.success && result.config) {

@@ -7,7 +7,7 @@ import {
   recalculateStudentTarbiyahRecord,
 } from "../types";
 import { db, auth, handleFirestoreError, OperationType } from "../firebase";
-import { doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where, setDoc, deleteDoc, writeBatch } from "firebase/firestore";
 import { getFirebaseAuthHeaders, dispatchDeviceRevokedSignal, withAsyncTimeout, fetchWithTimeout } from "./adminAuthHeaders";
 import {
   computeFastDigest,
@@ -382,10 +382,25 @@ export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
   return `${innerMsg || "ക്ലൗഡിലേക്ക് ഡാറ്റ സേവ് ചെയ്യുന്നതിൽ സാങ്കേതിക തടസ്സം നേരിട്ടു."}${codeStr}`.trim();
 }
 
+const inflightTarbiyahCycleWrites = new Set<string>();
+
+function measureUtf8ByteLength(obj: any): number {
+  if (obj === undefined || obj === null) return 0;
+  try {
+    const str = typeof obj === "string" ? obj : JSON.stringify(obj);
+    if (typeof TextEncoder !== "undefined") {
+      return new TextEncoder().encode(str).byteLength;
+    }
+    return Buffer.from(str, "utf8").byteLength;
+  } catch {
+    return 0;
+  }
+}
+
 export async function syncTarbiyahCycleToFirestore(
   cycle: TarbiyahCycle,
   ownerUid?: string | null
-): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+): Promise<{ ok: boolean; error?: string; errorCode?: string; syncPending?: boolean }> {
   if (!db || !ownerUid || !cycle?.id) {
     return {
       ok: false,
@@ -402,6 +417,12 @@ export async function syncTarbiyahCycleToFirestore(
       errorCode: "quota-exceeded",
     };
   }
+
+  if (inflightTarbiyahCycleWrites.has(cycle.id)) {
+    return { ok: true, syncPending: true };
+  }
+
+  inflightTarbiyahCycleWrites.add(cycle.id);
   const path = `tarbiyah_cycles/${cycle.id}`;
   try {
     const payload = stripUndefinedDeep({
@@ -410,7 +431,27 @@ export async function syncTarbiyahCycleToFirestore(
       ownerUid,
       updatedAt: cycle.updatedAt || new Date().toISOString(),
     });
-    const { updatedAt: _omit, ...fpBody } = payload;
+
+    const payloadBytes = measureUtf8ByteLength(payload);
+    const payloadKb = (payloadBytes / 1024).toFixed(1);
+    console.log(`[Firestore Payload] tarbiyah_cycles/${cycle.id} size: ${payloadKb} KB`);
+
+    const isLarge = payloadBytes > 25_000;
+    let mainPayload = payload;
+    if (isLarge && payload.records && typeof payload.records === "object") {
+      const recordsMap = payload.records as Record<string, any>;
+      const slimRecords: Record<string, any> = {};
+      for (const [clsKey, clsVal] of Object.entries(recordsMap)) {
+        slimRecords[clsKey] = { recordCount: Object.keys(clsVal || {}).length, storedInSubdoc: true };
+      }
+      mainPayload = {
+        ...payload,
+        records: slimRecords,
+        recordsInSubdocs: true,
+      };
+    }
+
+    const { updatedAt: _omit, ...fpBody } = mainPayload;
     const digest = computeFastDigest(JSON.stringify(fpBody));
     const fpKey = `tarbiyah_cycle_fp_${cycle.id}`;
     const lastSuccessKey = `tarbiyah_cycle_success_${cycle.id}`;
@@ -421,20 +462,115 @@ export async function syncTarbiyahCycleToFirestore(
       lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
     } catch {}
 
-    if (prevFp === digest && lastSuccess) return { ok: true };
+    if (!isLarge && prevFp === digest && lastSuccess) {
+      inflightTarbiyahCycleWrites.delete(cycle.id);
+      return { ok: true };
+    }
 
-    await withAsyncTimeout(
-      setDoc(doc(db, "tarbiyah_cycles", cycle.id), payload, { merge: false }),
-      12_000,
-      "Firestore tarbiyah write timed out",
-      "timeout"
-    );
-    try {
-      localStorage.setItem(fpKey, digest);
-      localStorage.setItem(lastSuccessKey, "1");
-    } catch {}
-    return { ok: true };
+    if (prevFp !== digest || !lastSuccess) {
+      await withAsyncTimeout(
+        setDoc(doc(db, "tarbiyah_cycles", cycle.id), mainPayload, { merge: false }),
+        12_000,
+        "Firestore tarbiyah write timed out",
+        "timeout"
+      );
+      try {
+        localStorage.setItem(fpKey, digest);
+        localStorage.setItem(lastSuccessKey, "1");
+      } catch {}
+    }
+
+    let anySubdocPending = false;
+    if (isLarge && payload.records && typeof payload.records === "object") {
+      const recordsMap = payload.records as Record<string, any>;
+      const pendingSubdocs: Array<{
+        clsKey: string;
+        subDocRef: ReturnType<typeof doc>;
+        data: Record<string, any>;
+        clsFpKey: string;
+        clsOkKey: string;
+        clsDigest: string;
+      }> = [];
+
+      for (const [clsKey, clsVal] of Object.entries(recordsMap)) {
+        const safeClsId = encodeURIComponent(clsKey);
+        const clsFpKey = `tarbiyah_cls_fp_${cycle.id}_${safeClsId}`;
+        const clsOkKey = `tarbiyah_cls_ok_${cycle.id}_${safeClsId}`;
+        const subDocBody = {
+          classKey: clsKey,
+          ownerUid,
+          records: clsVal || {},
+        };
+        const clsDigest = computeFastDigest(JSON.stringify(subDocBody));
+        let prevClsFp = "";
+        let clsOk = false;
+        try {
+          prevClsFp = localStorage.getItem(clsFpKey) || "";
+          clsOk = localStorage.getItem(clsOkKey) === "1";
+        } catch {}
+
+        if (prevClsFp === clsDigest && clsOk) {
+          continue;
+        }
+
+        pendingSubdocs.push({
+          clsKey,
+          subDocRef: doc(db, "tarbiyah_cycles", cycle.id, "classes", safeClsId),
+          data: {
+            ...subDocBody,
+            updatedAt: payload.updatedAt,
+          },
+          clsFpKey,
+          clsOkKey,
+          clsDigest,
+        });
+      }
+
+      if (pendingSubdocs.length > 0) {
+        try {
+          const subBatch = writeBatch(db);
+          pendingSubdocs.forEach((item) => {
+            subBatch.set(item.subDocRef, item.data, { merge: false });
+          });
+          await withAsyncTimeout(
+            subBatch.commit(),
+            14_000,
+            "Firestore tarbiyah class batch write timed out",
+            "timeout"
+          );
+          pendingSubdocs.forEach((item) => {
+            try {
+              localStorage.setItem(item.clsFpKey, item.clsDigest);
+              localStorage.setItem(item.clsOkKey, "1");
+            } catch {}
+          });
+        } catch (subErr: any) {
+          pendingSubdocs.forEach((item) => {
+            try { localStorage.removeItem(item.clsOkKey); } catch {}
+          });
+          const subErrStr = String(subErr?.message || subErr || "");
+          if (subErrStr.includes("timeout") || subErr === "timeout" || subErrStr.includes("deadline-exceeded")) {
+            anySubdocPending = true;
+            console.warn("[Firestore Sync] Class subdoc batch write queued in offline cache:", subErrStr);
+          } else {
+            throw subErr;
+          }
+        }
+      }
+    }
+
+    inflightTarbiyahCycleWrites.delete(cycle.id);
+    return anySubdocPending ? { ok: true, syncPending: true } : { ok: true };
   } catch (err: any) {
+    inflightTarbiyahCycleWrites.delete(cycle.id);
+    const errStr = String(err?.message || err || "");
+    const isTimeout = errStr.includes("timeout") || err === "timeout" || errStr.includes("deadline-exceeded");
+
+    if (isTimeout) {
+      console.warn(`[Firestore Sync] Tarbiyah write timed out (queued in offline cache): tarbiyah_cycles/${cycle.id}`);
+      return { ok: true, syncPending: true };
+    }
+
     try {
       localStorage.removeItem(`tarbiyah_cycle_fp_${cycle.id}`);
       localStorage.removeItem(`tarbiyah_cycle_success_${cycle.id}`);
@@ -457,6 +593,41 @@ export async function syncTarbiyahCycleToFirestore(
   }
 }
 
+export async function loadTarbiyahCycleFromFirestore(
+  cycleId: string
+): Promise<TarbiyahCycle | null> {
+  if (!db || !cycleId) return null;
+  try {
+    const snap = await getDoc(doc(db, "tarbiyah_cycles", cycleId));
+    if (!snap.exists()) return null;
+    const fsCycle = snap.data() as TarbiyahCycle;
+    if (fsCycle?.recordsInSubdocs && fsCycle.records && typeof fsCycle.records === "object") {
+      const classKeys = Object.keys(fsCycle.records);
+      const hydratedRecords: Record<string, Record<string, StudentTarbiyahRecord>> = {};
+      await Promise.allSettled(
+        classKeys.map(async (clsKey) => {
+          const safeClsId = encodeURIComponent(clsKey);
+          const subSnap = await getDoc(doc(db, "tarbiyah_cycles", cycleId, "classes", safeClsId));
+          if (subSnap.exists()) {
+            const subData = subSnap.data() as { classKey?: string; records?: Record<string, StudentTarbiyahRecord> };
+            if (subData?.records && typeof subData.records === "object") {
+              hydratedRecords[subData.classKey || clsKey] = subData.records;
+            }
+          }
+        })
+      );
+      return {
+        ...fsCycle,
+        records: Object.keys(hydratedRecords).length > 0 ? hydratedRecords : fsCycle.records,
+      };
+    }
+    return fsCycle;
+  } catch (err) {
+    console.warn(`Failed to load tarbiyah cycle ${cycleId} from Firestore:`, err);
+    return null;
+  }
+}
+
 export async function deleteTarbiyahCycleFromFirestore(
   cycleId: string,
   ownerUid?: string | null
@@ -467,13 +638,34 @@ export async function deleteTarbiyahCycleFromFirestore(
   }
   const path = `tarbiyah_cycles/${cycleId}`;
   try {
+    // Delete any class subdocuments BEFORE deleting parent so owner rules pass cleanly
+    try {
+      const subSnap = await getDocs(
+        query(collection(db, "tarbiyah_cycles", cycleId, "classes"), where("ownerUid", "==", ownerUid))
+      );
+      if (!subSnap.empty) {
+        await Promise.allSettled(subSnap.docs.map((d) => deleteDoc(d.ref)));
+      }
+    } catch {}
+
     await withAsyncTimeout(
       deleteDoc(doc(db, "tarbiyah_cycles", cycleId)),
       12_000,
       "Firestore tarbiyah delete timed out",
       "timeout"
     );
-    try { localStorage.removeItem(`tarbiyah_cycle_fp_${cycleId}`); } catch {}
+    try {
+      localStorage.removeItem(`tarbiyah_cycle_fp_${cycleId}`);
+      localStorage.removeItem(`tarbiyah_cycle_success_${cycleId}`);
+      const prefixFp = `tarbiyah_cls_fp_${cycleId}_`;
+      const prefixOk = `tarbiyah_cls_ok_${cycleId}_`;
+      const rmKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith(prefixFp) || k.startsWith(prefixOk))) rmKeys.push(k);
+      }
+      rmKeys.forEach((k) => localStorage.removeItem(k));
+    } catch {}
     return { ok: true };
   } catch (err: any) {
     if (err?.code === "not-found") return { ok: true };
@@ -617,14 +809,24 @@ function prioritizeTarbiyahCyclesForPortal(cycles: TarbiyahCycle[], activeCycleI
     if (c.portalVisibility?.mode !== "hidden") score += 10;
     return score;
   };
+  let nonArchivedRecordsKept = 0;
   return [...cycles]
     .sort((a, b) => {
       const diff = rankCycle(b) - rankCycle(a);
       if (diff !== 0) return diff;
       return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
     })
-    .slice(0, 15)
-    .map(sanitizeTarbiyahCycleForPortal);
+    .slice(0, 6)
+    .map((c) => {
+      const scrubbed = sanitizeTarbiyahCycleForPortal(c);
+      const isArchivedCycle = Boolean(c?.isArchived || c?.status === "archived");
+      const isPrimary = Boolean(activeCycleId && scrubbed.id === activeCycleId);
+      if (!isArchivedCycle && (isPrimary || nonArchivedRecordsKept < 2)) {
+        nonArchivedRecordsKept += 1;
+        return scrubbed;
+      }
+      return { ...scrubbed, records: {} };
+    });
 }
 
 export async function persistTarbiyahV2Store(params: {
@@ -633,6 +835,7 @@ export async function persistTarbiyahV2Store(params: {
   cycleToCloud?: TarbiyahCycle | null;
   deletedCycleId?: string | null;
   ownerUid?: string | null;
+  skipPortalSnapshot?: boolean;
 }): Promise<PersistTarbiyahResult> {
   const saved = saveTarbiyahV2StoreLocally(params.madrasaId, params.store);
   const hasFirebaseAuth = Boolean(auth?.currentUser?.uid);
@@ -654,7 +857,7 @@ export async function persistTarbiyahV2Store(params: {
         cloudError = syncRes.error;
       }
     }
-    if (!isFirestoreWritesPaused()) {
+    if (!params.skipPortalSnapshot && !isFirestoreWritesPaused()) {
       try {
         const activeCycle =
           saved.cycles.find((c) => c.id === saved.activeCycleId) ||
@@ -663,8 +866,14 @@ export async function persistTarbiyahV2Store(params: {
           null;
         const safePrimary = activeCycle ? sanitizeTarbiyahCycleForPortal(activeCycle) : null;
         const safeList = prioritizeTarbiyahCyclesForPortal(saved.cycles, saved.activeCycleId);
+        const listHasPrimaryRecords = Boolean(
+          safePrimary?.id &&
+            safeList.some((c: any) => c?.id === safePrimary.id && c?.records && Object.keys(c.records).length > 0)
+        );
+        const slimPrimaryForSnapshot =
+          safePrimary && listHasPrimaryRecords ? { ...safePrimary, records: {} } : safePrimary;
         const tarSnapDigest = computeFastDigest(
-          JSON.stringify({ tarbiyahCycle: safePrimary, tarbiyahCyclesList: safeList })
+          JSON.stringify({ tarbiyahCycle: slimPrimaryForSnapshot, tarbiyahCyclesList: safeList })
         );
         const tarSnapFpKey = `portal_tarbiyah_fp_${uid}`;
         const tarLastSuccessKey = `portal_tarbiyah_success_${uid}`;
@@ -687,15 +896,17 @@ export async function persistTarbiyahV2Store(params: {
           (!activeId || tarLastActive === activeId);
 
         if (!canSkipTarSnap) {
-          const snapRef = doc(db, "portal_snapshots", uid);
+          const tarSnapDocId = `${uid}__tarbiyah`;
+          const snapRef = doc(db, "portal_snapshots", tarSnapDocId);
           await withAsyncTimeout(
             setDoc(
               snapRef,
               stripUndefinedDeep({
-                id: uid,
+                id: tarSnapDocId,
                 ownerUid: uid,
                 targetInstId: uid,
-                tarbiyahCycle: safePrimary,
+                moduleType: "tarbiyah",
+                tarbiyahCycle: slimPrimaryForSnapshot,
                 tarbiyahCyclesList: safeList,
                 updatedAt: new Date().toISOString(),
               }),
@@ -785,8 +996,10 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
   } catch {}
 
   try {
-    const snapRef = doc(db, "portal_snapshots", uid);
-    const snap = await withAsyncTimeout(getDoc(snapRef), 8_000, "Legacy cleanup read timed out", "timeout");
+    let snap = await withAsyncTimeout(getDoc(doc(db, "portal_snapshots", `${uid}__tarbiyah`)), 8_000, "Legacy cleanup read timed out", "timeout");
+    if (!snap.exists()) {
+      snap = await withAsyncTimeout(getDoc(doc(db, "portal_snapshots", uid)), 8_000, "Legacy cleanup read timed out", "timeout");
+    }
     const idsToCheck = new Set<string>();
 
     let snapshotHasLegacyTarbiyah = false;
@@ -824,14 +1037,15 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
       }
     }
 
-    if (snapshotHasLegacyTarbiyah) {
+    if (snapshotHasLegacyTarbiyah && snap.exists()) {
       await withAsyncTimeout(
         setDoc(
-          snapRef,
+          snap.ref,
           {
-            id: uid,
+            id: snap.id,
             ownerUid: uid,
             targetInstId: uid,
+            ...(snap.id.endsWith("__tarbiyah") ? { moduleType: "tarbiyah" } : {}),
             tarbiyahCycle: null,
             tarbiyahCyclesList: [],
             updatedAt: new Date().toISOString(),

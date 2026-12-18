@@ -149,7 +149,7 @@ function fromFirestoreRestFields(fields: Record<string, any> | undefined): Recor
   return out;
 }
 
-async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
+async function fetchSinglePortalSnapshotDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
   if (!docId || docId.length > 200 || docId.includes("/") || docId.includes("\\")) return null;
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseAppletConfig();
   if (!projectId || !apiKey) {
@@ -163,7 +163,9 @@ async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Recor
   try {
     const resp = await fetch(url, { signal: controller.signal });
     if (!resp.ok) {
-      console.warn(`[Firestore Cold Recovery] Failed to fetch portal snapshot for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      if (resp.status !== 404) {
+        console.warn(`[Firestore Cold Recovery] Failed to fetch portal snapshot for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      }
       return null;
     }
     const json: any = await resp.json();
@@ -180,8 +182,49 @@ async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Recor
   }
 }
 
-async function fetchExamMasterDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
+async function fetchPortalSnapshotDocFromFirestore(docId: string): Promise<Record<string, any> | null> {
+  const baseDoc = await fetchSinglePortalSnapshotDocFromFirestore(docId);
+  if (!baseDoc) return null;
+  if (baseDoc.isAlias || baseDoc.splitModules !== true) {
+    return baseDoc;
+  }
+  const resolvedId = String(baseDoc.targetInstId || baseDoc.id || docId).trim();
+  const modDocs = await Promise.all([
+    fetchSinglePortalSnapshotDocFromFirestore(`${resolvedId}__results`),
+    fetchSinglePortalSnapshotDocFromFirestore(`${resolvedId}__tarbiyah`),
+    fetchSinglePortalSnapshotDocFromFirestore(`${resolvedId}__seating`),
+  ]);
+  const merged: Record<string, any> = { ...baseDoc };
+  for (const modDoc of modDocs) {
+    if (!modDoc) continue;
+    const {
+      id: _mId,
+      moduleType: _mType,
+      ownerUid: _mOwner,
+      targetInstId: _mTarget,
+      updatedAt: modUpdatedAt,
+      ...rest
+    } = modDoc;
+    Object.assign(merged, rest);
+    if (modUpdatedAt && (!merged.updatedAt || String(modUpdatedAt) > String(merged.updatedAt))) {
+      merged.updatedAt = modUpdatedAt;
+    }
+  }
+  merged.id = resolvedId;
+  merged.targetInstId = resolvedId;
+  return merged;
+}
+
+async function fetchExamMasterDocFromFirestore(
+  docId: string,
+  firebaseIdToken?: string
+): Promise<Record<string, any> | null> {
   if (!docId || docId.length > 200 || docId.includes("/") || docId.includes("\\")) return null;
+  // institutions/{id}/data/examMaster strictly requires signed-in owner/SuperAdmin Firebase auth.
+  // Never issue an unauthenticated REST read that would always fail with HTTP 403 Forbidden.
+  const cleanToken = String(firebaseIdToken || "").trim();
+  if (!cleanToken) return null;
+
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseAppletConfig();
   if (!projectId || !apiKey) {
     console.warn(`[Firestore Cold Recovery] Missing projectId or apiKey in firebase-applet-config.json`);
@@ -192,14 +235,20 @@ async function fetchExamMasterDocFromFirestore(docId: string): Promise<Record<st
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+      },
+    });
     if (!resp.ok) {
-      console.warn(`[Firestore Cold Recovery] Failed to fetch examMaster for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      if (resp.status !== 404) {
+        console.warn(`[Firestore Cold Recovery] Failed to fetch examMaster for "${docId}": HTTP ${resp.status} ${resp.statusText}`);
+      }
       return null;
     }
     const json: any = await resp.json();
     if (!json || !json.fields) {
-      console.warn(`[Firestore Cold Recovery] examMaster for "${docId}" has no fields`);
       return null;
     }
     return fromFirestoreRestFields(json.fields);
@@ -287,12 +336,9 @@ async function hydrateUsthadStoreFromFirestoreSnapshot(
       let resolvedCanonicalId = snap?.targetInstId
         ? String(snap.targetInstId || snap.id || matchedKey || target).trim()
         : (matchedKey || target);
-      let examMasterDoc: Record<string, any> | null = null;
-      if (!snap || !Array.isArray(snap.students) || snap.students.length === 0) {
-        examMasterDoc = await fetchExamMasterDocFromFirestore(resolvedCanonicalId);
-      }
+      const examMasterDoc: Record<string, any> | null = null;
 
-      if (!snap && !examMasterDoc) {
+      if (!snap) {
         if (matchedRec && matchedKey) {
           return { storeKey: matchedKey, rec: matchedRec };
         }
@@ -590,54 +636,188 @@ interface LinkedDeviceRecord {
   approvedByDeviceId?: string;
 }
 
+// Per-Madrasa Sharded JSON Cache Helpers (Dirty-Key Diffing + Legacy Migration)
+const SERVER_SHARD_ROOT = path.join(process.cwd(), "server_data");
+
+function encodeShardKey(key: string): string {
+  return Buffer.from(key, "utf8").toString("base64url");
+}
+
+function decodeShardKey(filename: string): string {
+  const raw = filename.endsWith(".json") ? filename.slice(0, -5) : filename;
+  return Buffer.from(raw, "base64url").toString("utf8");
+}
+
+function ensureShardBucketDir(bucketName: string): string {
+  const dir = path.join(SERVER_SHARD_ROOT, bucketName);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function markShardBucketMigrated(dir: string) {
+  const marker = path.join(dir, ".migrated");
+  if (!fs.existsSync(marker)) {
+    try {
+      fs.writeFileSync(marker, new Date().toISOString(), "utf-8");
+    } catch {}
+  }
+}
+
+function loadShardedBucketSync(
+  bucketName: string,
+  legacyFile: string,
+  serializedMap: Record<string, string>
+): Record<string, any> {
+  const result: Record<string, any> = {};
+  const dir = ensureShardBucketDir(bucketName);
+  const marker = path.join(dir, ".migrated");
+  try {
+    const entries = fs.readdirSync(dir);
+    for (const file of entries) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const key = decodeShardKey(file);
+        const raw = fs.readFileSync(path.join(dir, file), "utf-8");
+        const parsed = JSON.parse(raw);
+        result[key] = parsed;
+        serializedMap[key] = JSON.stringify(parsed);
+      } catch {}
+    }
+  } catch {}
+
+  if (!fs.existsSync(marker)) {
+    try {
+      if (legacyFile && fs.existsSync(legacyFile)) {
+        const legacyData = JSON.parse(fs.readFileSync(legacyFile, "utf-8")) || {};
+        if (legacyData && typeof legacyData === "object" && !Array.isArray(legacyData)) {
+          for (const [key, val] of Object.entries(legacyData)) {
+            if (!(key in result)) {
+              result[key] = val;
+              const serialized = JSON.stringify(val);
+              serializedMap[key] = serialized;
+              try {
+                fs.writeFileSync(path.join(dir, `${encodeShardKey(key)}.json`), serialized, "utf-8");
+              } catch {}
+            }
+          }
+        }
+      }
+      markShardBucketMigrated(dir);
+    } catch {}
+  }
+  return result;
+}
+
+function saveShardedBucketSync(
+  bucketName: string,
+  map: Record<string, any>,
+  serializedMap: Record<string, string>
+) {
+  const dir = ensureShardBucketDir(bucketName);
+  markShardBucketMigrated(dir);
+
+  const nextKeys = new Set(Object.keys(map));
+  for (const prevKey of Object.keys(serializedMap)) {
+    if (!nextKeys.has(prevKey)) {
+      try {
+        const f = path.join(dir, `${encodeShardKey(prevKey)}.json`);
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      } catch {}
+      delete serializedMap[prevKey];
+    }
+  }
+
+  for (const [key, val] of Object.entries(map)) {
+    const serialized = JSON.stringify(val);
+    if (serializedMap[key] !== serialized) {
+      try {
+        fs.writeFileSync(path.join(dir, `${encodeShardKey(key)}.json`), serialized, "utf-8");
+        serializedMap[key] = serialized;
+      } catch (e) {
+        console.error(`Failed to write shard ${bucketName}/${key}:`, e);
+      }
+    }
+  }
+}
+
+async function saveShardedBucketDirtyAsync(
+  bucketName: string,
+  map: Record<string, any>,
+  serializedMap: Record<string, string>
+) {
+  const dir = ensureShardBucketDir(bucketName);
+  markShardBucketMigrated(dir);
+
+  const nextKeys = new Set(Object.keys(map));
+  const ops: Promise<void>[] = [];
+
+  for (const prevKey of Object.keys(serializedMap)) {
+    if (!nextKeys.has(prevKey)) {
+      const f = path.join(dir, `${encodeShardKey(prevKey)}.json`);
+      ops.push(
+        fs.promises
+          .unlink(f)
+          .catch(() => {})
+          .then(() => {
+            delete serializedMap[prevKey];
+          })
+      );
+    }
+  }
+
+  for (const [key, val] of Object.entries(map)) {
+    const serialized = JSON.stringify(val);
+    if (serializedMap[key] !== serialized) {
+      const f = path.join(dir, `${encodeShardKey(key)}.json`);
+      ops.push(
+        fs.promises.writeFile(f, serialized, "utf-8").then(() => {
+          serializedMap[key] = serialized;
+        })
+      );
+    }
+  }
+
+  if (ops.length > 0) {
+    await Promise.all(ops);
+  }
+}
+
 let linkedDevicesCache: Record<string, LinkedDeviceRecord> | null = null;
+const linkedDevicesSerializedCache: Record<string, string> = {};
 let lastDevicesFlushAt = 0;
 
 function loadLinkedDevices(): Record<string, LinkedDeviceRecord> {
   if (linkedDevicesCache) return linkedDevicesCache;
-  try {
-    if (fs.existsSync(LINKED_DEVICES_FILE)) {
-      linkedDevicesCache = JSON.parse(fs.readFileSync(LINKED_DEVICES_FILE, "utf-8")) || {};
-      return linkedDevicesCache!;
-    }
-  } catch (e) {
-    console.error("Failed to read linked_devices.json:", e);
-  }
-  linkedDevicesCache = {};
+  linkedDevicesCache = loadShardedBucketSync("linked_devices", LINKED_DEVICES_FILE, linkedDevicesSerializedCache);
   return linkedDevicesCache;
 }
 
 function saveLinkedDevices(devices: Record<string, LinkedDeviceRecord>) {
   linkedDevicesCache = devices;
   try {
-    fs.writeFileSync(LINKED_DEVICES_FILE, JSON.stringify(devices, null, 2), "utf-8");
+    saveShardedBucketSync("linked_devices", devices, linkedDevicesSerializedCache);
     lastDevicesFlushAt = Date.now();
   } catch (e) {
-    console.error("Failed to write linked_devices.json:", e);
+    console.error("Failed to write linked device shards:", e);
   }
 }
 
 let workspaceSyncCache: Record<string, any> | null = null;
+const workspaceSyncSerializedCache: Record<string, string> = {};
 function loadWorkspaceSyncStore(): Record<string, any> {
   if (workspaceSyncCache) return workspaceSyncCache;
-  try {
-    if (fs.existsSync(WORKSPACE_SYNC_FILE)) {
-      workspaceSyncCache = JSON.parse(fs.readFileSync(WORKSPACE_SYNC_FILE, "utf-8")) || {};
-      return workspaceSyncCache!;
-    }
-  } catch (e) {
-    console.error("Failed to read workspace_sync.json:", e);
-  }
-  workspaceSyncCache = {};
+  workspaceSyncCache = loadShardedBucketSync("workspace_sync", WORKSPACE_SYNC_FILE, workspaceSyncSerializedCache);
   return workspaceSyncCache;
 }
 
 function saveWorkspaceSyncStore(store: Record<string, any>) {
   workspaceSyncCache = store;
   try {
-    fs.writeFileSync(WORKSPACE_SYNC_FILE, JSON.stringify(store, null, 2), "utf-8");
+    saveShardedBucketSync("workspace_sync", store, workspaceSyncSerializedCache);
   } catch (e) {
-    console.error("Failed to write workspace_sync.json:", e);
+    console.error("Failed to write workspace sync shards:", e);
   }
 }
 
@@ -759,6 +939,12 @@ function saveOfficialTimetables(timetables: any[]) {
     console.error("Error saving timetables:", err);
   }
 }
+
+// Lightweight zero-cost health endpoint to wake sleeping Cloud Run instances reliably
+app.get("/api/health", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ ok: true, status: "awake", ts: Date.now() });
+});
 
 // API Route: Get all official board timetables
 app.get("/api/official-timetables", (req, res) => {
@@ -977,25 +1163,32 @@ app.post("/api/official-timetables/restore", requireSuperAdmin, (req, res) => {
   }
 });
 
+let submissionsMemoryCache: any[] | null = null;
+
 function loadSubmissions(): any[] {
+  if (submissionsMemoryCache) return submissionsMemoryCache;
   try {
     if (fs.existsSync(SUBMISSIONS_FILE)) {
       const data = fs.readFileSync(SUBMISSIONS_FILE, "utf8");
       const parsed = JSON.parse(data);
-      return Array.isArray(parsed) ? parsed : [];
+      submissionsMemoryCache = Array.isArray(parsed) ? parsed : [];
+      return submissionsMemoryCache;
     } else {
       fs.writeFileSync(SUBMISSIONS_FILE, JSON.stringify([], null, 2), "utf8");
-      return [];
+      submissionsMemoryCache = [];
+      return submissionsMemoryCache;
     }
   } catch (err) {
     console.error("Error loading submissions:", err);
-    return [];
+    submissionsMemoryCache = [];
+    return submissionsMemoryCache;
   }
 }
 
 function saveSubmissions(subs: any[]) {
+  submissionsMemoryCache = subs;
   try {
-    fs.writeFileSync(SUBMISSIONS_FILE, JSON.stringify(subs, null, 2), "utf8");
+    fs.writeFileSync(SUBMISSIONS_FILE, JSON.stringify(subs), "utf8");
   } catch (err) {
     console.error("Error saving submissions:", err);
   }
@@ -1225,17 +1418,20 @@ app.delete("/api/admin/delete-user/:id", requireSuperAdmin, (req, res) => {
     });
     saveSubmissions(subs);
 
-    // 3. Clean matching cloud_backups.json entries
+    // 3. Clean matching cloud backup shards
     try {
-      if (fs.existsSync(CLOUD_BACKUPS_FILE) && phone10Set.size > 0) {
-        const backups: any[] = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
-        const filteredBackups = backups.filter((b) => {
-          const bp10 = String(b?.phone || "").replace(/\D/g, "").slice(-10);
-          return !(bp10.length === 10 && phone10Set.has(bp10)) && b?.ownerUid !== id;
-        });
-        if (filteredBackups.length !== backups.length) {
-          fs.writeFileSync(CLOUD_BACKUPS_FILE, JSON.stringify(filteredBackups, null, 2), "utf-8");
+      const backupsMap = loadCloudBackupsMap();
+      let bChanged = false;
+      Object.keys(backupsMap).forEach((bKey) => {
+        const b = backupsMap[bKey];
+        const bp10 = String(b?.phone || "").replace(/\D/g, "").slice(-10);
+        if ((bp10.length === 10 && phone10Set.has(bp10)) || b?.ownerUid === id) {
+          delete backupsMap[bKey];
+          bChanged = true;
         }
+      });
+      if (bChanged) {
+        saveCloudBackupsMap(backupsMap);
       }
     } catch {}
 
@@ -1536,23 +1732,21 @@ app.get("/api/crm-users", requireSuperAdmin, (req, res) => {
 
     // Ingest cloud backups to enrich students data if available
     try {
-      if (fs.existsSync(CLOUD_BACKUPS_FILE)) {
-        const backups: any[] = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
-        backups.forEach(b => {
-          if (!b.phone) return;
-          const key = b.phone.replace(/[^0-9]/g, "").slice(-10);
-          const existing = unifiedMap.get(key);
-          if (existing) {
-            if (b.payload?.students?.length) {
-              existing.students = b.payload.students;
-              existing.studentCount = Math.max(existing.studentCount, b.payload.students.length);
-            }
-            if (b.payload?.halls?.length) {
-              existing.hallCount = Math.max(existing.hallCount, b.payload.halls.length);
-            }
+      const backupsMap = loadCloudBackupsMap();
+      Object.values(backupsMap).forEach((b: any) => {
+        if (!b?.phone) return;
+        const key = String(b.phone).replace(/[^0-9]/g, "").slice(-10);
+        const existing = unifiedMap.get(key);
+        if (existing) {
+          if (b.payload?.students?.length) {
+            existing.students = b.payload.students;
+            existing.studentCount = Math.max(existing.studentCount, b.payload.students.length);
           }
-        });
-      }
+          if (b.payload?.halls?.length) {
+            existing.hallCount = Math.max(existing.hallCount, b.payload.halls.length);
+          }
+        }
+      });
     } catch (e) {}
 
     const userList = Array.from(unifiedMap.values());
@@ -1588,8 +1782,48 @@ app.patch("/api/crm-users/:id", requireSuperAdmin, (req, res) => {
   }
 });
 
-// CLOUD BACKUP & RESTORE BY PHONE (Prevent user data loss)
+// CLOUD BACKUP & RESTORE BY PHONE (Sharded per normalized phone number)
 const CLOUD_BACKUPS_FILE = path.join(process.cwd(), "cloud_backups.json");
+let cloudBackupsCache: Record<string, any> | null = null;
+const cloudBackupsSerializedCache: Record<string, string> = {};
+
+function loadCloudBackupsMap(): Record<string, any> {
+  if (cloudBackupsCache) return cloudBackupsCache;
+  const dir = ensureShardBucketDir("cloud_backups");
+  const marker = path.join(dir, ".migrated");
+  const needLegacyMigration = !fs.existsSync(marker);
+  const loaded = loadShardedBucketSync("cloud_backups", "", cloudBackupsSerializedCache);
+
+  if (needLegacyMigration && fs.existsSync(CLOUD_BACKUPS_FILE)) {
+    try {
+      const legacyArr = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
+      if (Array.isArray(legacyArr)) {
+        legacyArr.forEach((b: any) => {
+          const phone10 = String(b?.phone || "").replace(/[^0-9]/g, "").slice(-10);
+          if (phone10 && !(phone10 in loaded)) {
+            loaded[phone10] = b;
+            const serialized = JSON.stringify(b);
+            cloudBackupsSerializedCache[phone10] = serialized;
+            try {
+              fs.writeFileSync(path.join(dir, `${encodeShardKey(phone10)}.json`), serialized, "utf-8");
+            } catch {}
+          }
+        });
+      }
+    } catch {}
+  }
+  cloudBackupsCache = loaded;
+  return cloudBackupsCache;
+}
+
+function saveCloudBackupsMap(map: Record<string, any>) {
+  cloudBackupsCache = map;
+  try {
+    saveShardedBucketSync("cloud_backups", map, cloudBackupsSerializedCache);
+  } catch (e) {
+    console.error("Failed to write cloud backup shards:", e);
+  }
+}
 
 app.post("/api/cloud-backup", async (req, res) => {
   try {
@@ -1611,20 +1845,11 @@ app.post("/api/cloud-backup", async (req, res) => {
       return;
     }
 
-    let backups: any[] = [];
-    if (fs.existsSync(CLOUD_BACKUPS_FILE)) {
-      try {
-        backups = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
-      } catch (e) {}
-    }
+    const phone10Key = cleanPhone.slice(-10);
+    const backupsMap = loadCloudBackupsMap();
+    const existing = backupsMap[phone10Key];
 
-    const nowIso = new Date().toISOString();
-    const existingIdx = backups.findIndex(
-      (b) => b.phone && String(b.phone).replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10)
-    );
-
-    if (existingIdx !== -1) {
-      const existing = backups[existingIdx];
+    if (existing) {
       const isSuper = session.emailVerified && isAuthorizedSuperAdmin(session.email);
       if (existing.ownerUid && existing.ownerUid !== session.uid && !isSuper) {
         res.status(403).json({ error: "Forbidden: You do not own this cloud backup." });
@@ -1632,7 +1857,8 @@ app.post("/api/cloud-backup", async (req, res) => {
       }
     }
 
-    const record = {
+    const nowIso = new Date().toISOString();
+    backupsMap[phone10Key] = {
       phone,
       ownerUid: session.uid,
       madrasaName: madrasaName || "Madrasa",
@@ -1642,13 +1868,7 @@ app.post("/api/cloud-backup", async (req, res) => {
       updatedAt: nowIso
     };
 
-    if (existingIdx !== -1) {
-      backups[existingIdx] = record;
-    } else {
-      backups.unshift(record);
-    }
-
-    fs.writeFileSync(CLOUD_BACKUPS_FILE, JSON.stringify(backups, null, 2), "utf-8");
+    saveCloudBackupsMap(backupsMap);
     res.json({ success: true, message: "Backup saved to Cloud successfully.", updatedAt: nowIso });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -1669,16 +1889,9 @@ app.get("/api/cloud-backup/:phone", async (req, res) => {
       return;
     }
 
-    let backups: any[] = [];
-    if (fs.existsSync(CLOUD_BACKUPS_FILE)) {
-      try {
-        backups = JSON.parse(fs.readFileSync(CLOUD_BACKUPS_FILE, "utf-8"));
-      } catch (e) {}
-    }
-
-    const found = backups.find(
-      (b) => b.phone && String(b.phone).replace(/[^0-9]/g, "").slice(-10) === cleanPhone.slice(-10)
-    );
+    const phone10Key = cleanPhone.slice(-10);
+    const backupsMap = loadCloudBackupsMap();
+    const found = backupsMap[phone10Key];
     if (!found) {
       res.status(404).json({ error: "No cloud backup found for this WhatsApp phone number." });
       return;
@@ -1828,48 +2041,38 @@ app.post("/api/hifz-syllabus", requireSuperAdmin, (req, res) => {
   }
 });
 
-// Published Exam Results & Tarbiyah Cycles Server Cache (Zero-Cost Free-Tier Optimizer)
+// Published Exam Results & Tarbiyah Cycles Server Cache (Per-Madrasa Sharded)
 const PUBLISHED_RESULTS_FILE = path.join(process.cwd(), "published_results.json");
 const TARBIYAH_CYCLES_FILE = path.join(process.cwd(), "tarbiyah_cycles.json");
 
 let resultsMemoryCache: Record<string, any> | null = null;
+const resultsSerializedCache: Record<string, string> = {};
 let tarbiyahMemoryCache: Record<string, any> | null = null;
+const tarbiyahSerializedCache: Record<string, string> = {};
 
 function loadPublishedResultsMap(): Record<string, any> {
   if (resultsMemoryCache) return resultsMemoryCache;
-  try {
-    if (fs.existsSync(PUBLISHED_RESULTS_FILE)) {
-      resultsMemoryCache = JSON.parse(fs.readFileSync(PUBLISHED_RESULTS_FILE, "utf-8"));
-      return resultsMemoryCache || {};
-    }
-  } catch (e) {}
-  resultsMemoryCache = {};
+  resultsMemoryCache = loadShardedBucketSync("published_results", PUBLISHED_RESULTS_FILE, resultsSerializedCache);
   return resultsMemoryCache;
 }
 
 function savePublishedResultsMap(map: Record<string, any>) {
   resultsMemoryCache = map;
   try {
-    fs.writeFileSync(PUBLISHED_RESULTS_FILE, JSON.stringify(map, null, 2), "utf-8");
+    saveShardedBucketSync("published_results", map, resultsSerializedCache);
   } catch (e) {}
 }
 
 function loadTarbiyahCyclesMap(): Record<string, any> {
   if (tarbiyahMemoryCache) return tarbiyahMemoryCache;
-  try {
-    if (fs.existsSync(TARBIYAH_CYCLES_FILE)) {
-      tarbiyahMemoryCache = JSON.parse(fs.readFileSync(TARBIYAH_CYCLES_FILE, "utf-8"));
-      return tarbiyahMemoryCache || {};
-    }
-  } catch (e) {}
-  tarbiyahMemoryCache = {};
+  tarbiyahMemoryCache = loadShardedBucketSync("tarbiyah_cycles", TARBIYAH_CYCLES_FILE, tarbiyahSerializedCache);
   return tarbiyahMemoryCache;
 }
 
 function saveTarbiyahCyclesMap(map: Record<string, any>) {
   tarbiyahMemoryCache = map;
   try {
-    fs.writeFileSync(TARBIYAH_CYCLES_FILE, JSON.stringify(map, null, 2), "utf-8");
+    saveShardedBucketSync("tarbiyah_cycles", map, tarbiyahSerializedCache);
   } catch (e) {}
 }
 
@@ -3200,20 +3403,24 @@ app.get("/api/device-sync/workspace", async (req, res) => {
     const syncStore = loadWorkspaceSyncStore();
     let workspace = syncStore[verified.uid] || null;
 
-    if (!workspace) {
-      // Cold fallback: attempt reading Firestore examMaster doc via REST if readable
-      try {
-        const fsDoc = await fetchExamMasterDocFromFirestore(verified.uid);
-        if (fsDoc) {
-          workspace = {
-            ...fsDoc,
-            ownerUid: verified.uid,
-            revision: 1,
-            updatedAt: fsDoc.updatedAt || new Date().toISOString(),
-            source: "firestore_fallback",
-          };
-        }
-      } catch {}
+    if (!workspace && verified.authType === "firebase") {
+      // Cold fallback: attempt reading Firestore examMaster doc via REST authenticated with owner's Firebase token
+      const authHeader = String(req.headers["authorization"] || "");
+      const firebaseBearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (firebaseBearerToken && !firebaseBearerToken.startsWith("ds_")) {
+        try {
+          const fsDoc = await fetchExamMasterDocFromFirestore(verified.uid, firebaseBearerToken);
+          if (fsDoc) {
+            workspace = {
+              ...fsDoc,
+              ownerUid: verified.uid,
+              revision: 1,
+              updatedAt: fsDoc.updatedAt || new Date().toISOString(),
+              source: "firestore_fallback",
+            };
+          }
+        } catch {}
+      }
     }
 
     res.json({
@@ -3276,41 +3483,33 @@ app.post("/api/device-sync/workspace", async (req, res) => {
 });
 
 // ==========================================
-// DEDICATED USTHAD PIN PORTAL & TWO-WAY CLOUD SYNC BRIDGE
+// DEDICATED USTHAD PIN PORTAL & TWO-WAY CLOUD SYNC BRIDGE (SHARDED PER MADRASA)
 // ==========================================
 const USTHAD_PORTAL_SYNC_FILE = path.join(process.cwd(), "usthad_portal_sync.json");
 const USTHAD_PATCHES_JOURNAL_FILE = path.join(process.cwd(), "usthad_patches_journal.json");
 let usthadPortalCache: Record<string, any> | null = null;
+const usthadPortalSerializedCache: Record<string, string> = {};
+let usthadJournalCache: Record<string, any[]> | null = null;
+const usthadJournalSerializedCache: Record<string, string> = {};
 
 function loadUsthadJournal(): Record<string, any[]> {
-  try {
-    if (fs.existsSync(USTHAD_PATCHES_JOURNAL_FILE)) {
-      return JSON.parse(fs.readFileSync(USTHAD_PATCHES_JOURNAL_FILE, "utf-8")) || {};
-    }
-  } catch (e) {
-    console.error("Failed to read usthad_patches_journal.json:", e);
-  }
-  return {};
+  if (usthadJournalCache) return usthadJournalCache;
+  usthadJournalCache = loadShardedBucketSync("usthad_journal", USTHAD_PATCHES_JOURNAL_FILE, usthadJournalSerializedCache);
+  return usthadJournalCache;
 }
 
 function saveUsthadJournalSync(journal: Record<string, any[]>) {
+  usthadJournalCache = journal;
   try {
-    fs.writeFileSync(USTHAD_PATCHES_JOURNAL_FILE, JSON.stringify(journal, null, 2), "utf-8");
+    saveShardedBucketSync("usthad_journal", journal, usthadJournalSerializedCache);
   } catch (e) {
-    console.error("Failed to write usthad_patches_journal.json:", e);
+    console.error("Failed to write usthad journal shards:", e);
   }
 }
 
 function loadUsthadPortalStore(): Record<string, any> {
   if (usthadPortalCache) return usthadPortalCache;
-  try {
-    if (fs.existsSync(USTHAD_PORTAL_SYNC_FILE)) {
-      usthadPortalCache = JSON.parse(fs.readFileSync(USTHAD_PORTAL_SYNC_FILE, "utf-8")) || {};
-    }
-  } catch (e) {
-    console.error("Failed to read usthad_portal_sync.json:", e);
-  }
-  usthadPortalCache = usthadPortalCache || {};
+  usthadPortalCache = loadShardedBucketSync("usthad_portal", USTHAD_PORTAL_SYNC_FILE, usthadPortalSerializedCache);
 
   // Reconcile and recover unapplied patches from durable journal across restarts
   try {
@@ -3348,10 +3547,10 @@ function flushUsthadPortalStoreSync() {
   }
   if (!usthadPortalCache) return;
   try {
-    fs.writeFileSync(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(usthadPortalCache), "utf-8");
+    saveShardedBucketSync("usthad_portal", usthadPortalCache, usthadPortalSerializedCache);
     usthadPortalDirty = false;
   } catch (e) {
-    console.error("Failed to flush usthad_portal_sync.json:", e);
+    console.error("Failed to flush usthad portal shards:", e);
   }
 }
 
@@ -3367,16 +3566,28 @@ async function persistUsthadPatchDurable(instId: string, store: Record<string, a
       if (!journal[instId].some((p: any) => p.id === patch.id)) {
         journal[instId].push(patch);
       }
-      await fs.promises.writeFile(USTHAD_PATCHES_JOURNAL_FILE, JSON.stringify(journal, null, 2), "utf-8");
+      const jDir = ensureShardBucketDir("usthad_journal");
+      markShardBucketMigrated(jDir);
+      const jSerialized = JSON.stringify(journal[instId]);
+      await fs.promises.writeFile(path.join(jDir, `${encodeShardKey(instId)}.json`), jSerialized, "utf-8");
+      usthadJournalSerializedCache[instId] = jSerialized;
     } catch (jErr) {
-      console.error("Failed to persist patch to journal:", jErr);
+      console.error("Failed to persist patch to journal shard:", jErr);
       throw jErr;
     }
   }
   try {
-    await fs.promises.writeFile(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(store), "utf-8");
+    const pDir = ensureShardBucketDir("usthad_portal");
+    markShardBucketMigrated(pDir);
+    if (store[instId] !== undefined) {
+      const pSerialized = JSON.stringify(store[instId]);
+      await fs.promises.writeFile(path.join(pDir, `${encodeShardKey(instId)}.json`), pSerialized, "utf-8");
+      usthadPortalSerializedCache[instId] = pSerialized;
+    } else {
+      await saveShardedBucketDirtyAsync("usthad_portal", store, usthadPortalSerializedCache);
+    }
   } catch (sErr) {
-    console.error("Failed to persist store to usthad_portal_sync.json:", sErr);
+    console.error("Failed to persist store to usthad portal shard:", sErr);
     throw sErr;
   }
 }
@@ -3391,9 +3602,9 @@ function saveUsthadPortalStore(store: Record<string, any>) {
     usthadPortalWriteInflight = true;
     usthadPortalDirty = false;
     try {
-      await fs.promises.writeFile(USTHAD_PORTAL_SYNC_FILE, JSON.stringify(usthadPortalCache), "utf-8");
+      await saveShardedBucketDirtyAsync("usthad_portal", usthadPortalCache, usthadPortalSerializedCache);
     } catch (e) {
-      console.error("Failed to write usthad_portal_sync.json:", e);
+      console.error("Failed to write usthad portal shards:", e);
     } finally {
       usthadPortalWriteInflight = false;
       if (usthadPortalDirty) {
