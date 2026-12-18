@@ -160,7 +160,7 @@ interface ResultManagerProps {
   onSaveUsthads?: (usthads: CentralUsthad[]) => void;
   onUsthadSessionChange?: (session: CentralUsthad | null) => void;
   onUpdateClassDivisions?: (nextMap: Record<string, ClassDivisionEntry[]>) => void;
-  onOpenCentralHub?: (target?: { tab?: "hub" | "madrasa"; section?: "profile" | "divisions" | "security" | "teams" | "meelad" }) => void;
+  onOpenCentralHub?: (target?: { tab?: "hub" | "madrasa"; section?: "profile" | "divisions" | "security" | "teams" | "meelad" | "data" }) => void;
   studentPinSource?: StudentPinSourceType;
   activeExamTerm?: ExamTermType;
   onUpdateActiveExamTerm?: (term: ExamTermType) => void;
@@ -2721,15 +2721,35 @@ ${portalUrl}
       isDark ? "bg-slate-950 text-slate-100 selection:bg-purple-500" : "bg-slate-50 text-slate-900 selection:bg-emerald-500"
     }`}>
       
-      {/* MOBILE APPLICATION APP-BAR (CLEAN HEADER WITH PENDING-ONLY SAVE) */}
+      {/* MOBILE APPLICATION APP-BAR (CLEAN HEADER WITH BACK & PENDING-ONLY SAVE) */}
       <header className={`md:hidden sticky top-0 z-30 h-14 px-3 -mx-3 -mt-3 mb-2 border-b flex items-center justify-between gap-2 backdrop-blur-md transition-colors ${
         isDark ? "bg-slate-950/95 border-slate-800 text-white" : "bg-white/95 border-slate-200 text-slate-900"
       }`}>
-        <div className="min-w-0">
-          <h1 className="font-extrabold font-display text-sm truncate leading-tight">Result Suite</h1>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {activeScopeLabel} · {examTitle ? examTitle.slice(0, 16) : "Exam"}
-          </p>
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenCentralHub) onOpenCentralHub({ tab: "hub" });
+              else if (onBackToLanding) onBackToLanding();
+              else onBackToWorkspace();
+            }}
+            className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition ${
+              isDark
+                ? "border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
+                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+            title="സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"
+            aria-label="സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>ഹബ്</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-extrabold font-display text-sm truncate leading-tight">Result Suite</h1>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {activeScopeLabel} · {examTitle ? examTitle.slice(0, 16) : "Exam"}
+            </p>
+          </div>
         </div>
 
         {(hasPendingChanges || isSaving) && (
@@ -2752,17 +2772,36 @@ ${portalUrl}
         )}
       </header>
 
-      {/* TOP APPLICATION BAR: CLEAN DESKTOP HEADER WITH PENDING-ONLY SAVE */}
+      {/* TOP APPLICATION BAR: CLEAN DESKTOP HEADER WITH BACK & PENDING-ONLY SAVE */}
       <div className={`hidden md:flex items-center justify-between gap-4 p-5 rounded-3xl transition-colors ${
         isDark ? "bg-slate-900/90 border border-slate-800 text-white shadow-sm" : "bg-white border border-slate-200/90 text-slate-900 shadow-2xs"
       }`}>
-        <div className="min-w-0">
-          <h1 className={`text-base sm:text-lg font-black font-display truncate ${isDark ? "text-white" : "text-slate-900"}`}>
-            മദ്റസ പരീക്ഷാ റിസൾട്ട് ആപ്പ്
-          </h1>
-          <p className={`text-xs pt-0.5 truncate ${isDark ? "text-slate-400" : "text-slate-600 font-medium"}`}>
-            {madrasaName} {madrasaRegNo && `(${madrasaRegNo})`} · {examTitle} ({academicYear})
-          </p>
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenCentralHub) onOpenCentralHub({ tab: "hub" });
+              else if (onBackToLanding) onBackToLanding();
+              else onBackToWorkspace();
+            }}
+            className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+              isDark
+                ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+            title="സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>സെൻട്രൽ ഹബ്</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className={`text-base sm:text-lg font-black font-display truncate ${isDark ? "text-white" : "text-slate-900"}`}>
+              മദ്റസ പരീക്ഷാ റിസൾട്ട് ആപ്പ്
+            </h1>
+            <p className={`text-xs pt-0.5 truncate ${isDark ? "text-slate-400" : "text-slate-600 font-medium"}`}>
+              {madrasaName} {madrasaRegNo && `(${madrasaRegNo})`} · {examTitle} ({academicYear})
+            </p>
+          </div>
         </div>
 
         {(hasPendingChanges || isSaving) && (

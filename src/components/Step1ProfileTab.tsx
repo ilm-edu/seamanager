@@ -82,6 +82,7 @@ export interface Step1ProfileTabProps {
   onExportFullBackup: () => void;
   onImportBackupFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRequestFactoryReset: () => void;
+  onOpenCentralDataModal?: (mode: "backup" | "restore" | "reset") => void;
   onProceedToStudents: () => void;
   onOpenCentralHub?: () => void;
   onShowToast?: (
@@ -129,6 +130,7 @@ export default function Step1ProfileTab({
   onExportFullBackup,
   onImportBackupFile,
   onRequestFactoryReset,
+  onOpenCentralDataModal,
   onProceedToStudents,
   onOpenCentralHub,
   classSignatureLabel,
@@ -820,13 +822,13 @@ export default function Step1ProfileTab({
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-slate-900">
                 {lang === "ml"
-                  ? "ബാക്കപ്പ്, റീസ്റ്റോർ & ഡാറ്റാ റീസെറ്റ്"
-                  : "Backup, Restore & Data Management"}
+                  ? "ബാക്കപ്പ്, റീസ്റ്റോർ & ഡാറ്റാ റീസെറ്റ് (Central Hub)"
+                  : "Backup, Restore & Data Reset (Central Hub)"}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {lang === "ml"
-                  ? "JSON ബാക്കപ്പ് എടുക്കാനും തിരികെ ലോഡ് ചെയ്യാനും ഫാക്ടറി റീസെറ്റ് ചെയ്യാനും തുറക്കുക."
-                  : "Export JSON backup, restore a file, or reset local data."}
+                  ? "സെൻട്രൽ ഹബിൽ നിന്നുള്ള ഏകീകൃത ഓപ്ഷൻ: ആവശ്യമുള്ള ആപ്പുകൾ ടിക്ക് ചെയ്ത് ബാക്കപ്പ്, റീസ്റ്റോർ അല്ലെങ്കിൽ റീസെറ്റ് ചെയ്യാം."
+                  : "Unified Central Hub tool: pick specific apps to export JSON backup, restore, or reset."}
               </p>
             </div>
           </div>
@@ -868,24 +870,28 @@ export default function Step1ProfileTab({
                   <Download className="w-4 h-4 text-sky-700 shrink-0" />
                   <span>
                     {lang === "ml"
-                      ? "സമ്പൂർണ്ണ ബാക്കപ്പ്"
-                      : "Download Backup"}
+                      ? "സെലക്ടീവ് ബാക്കപ്പ്"
+                      : "Selective Backup"}
                   </span>
                 </div>
                 <p className="text-xs text-sky-900/75 mt-1">
                   {lang === "ml"
-                    ? "എല്ലാ വിവരങ്ങളും JSON ഫയലായി ഡൗൺലോഡ് ചെയ്യുക."
-                    : "Export complete workspace setup as JSON."}
+                    ? "ആവശ്യമുള്ള ആപ്പുകൾ ടിക്ക് ചെയ്ത് JSON ബാക്കപ്പ് എടുക്കുക."
+                    : "Choose apps to export into a Central JSON backup."}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={onExportFullBackup}
+                onClick={() =>
+                  onOpenCentralDataModal
+                    ? onOpenCentralDataModal("backup")
+                    : onExportFullBackup()
+                }
                 className="w-full min-h-[44px] rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <Download className="w-4 h-4 shrink-0" />
                 <span>
-                  {lang === "ml" ? "ബാക്കപ്പ് എടുക്കുക" : "Download JSON"}
+                  {lang === "ml" ? "ബാക്കപ്പ് തുറക്കുക" : "Open Backup"}
                 </span>
               </button>
             </div>
@@ -902,22 +908,35 @@ export default function Step1ProfileTab({
                 </div>
                 <p className="text-xs text-purple-900/75 mt-1">
                   {lang === "ml"
-                    ? "മുമ്പ് സേവ് ചെയ്ത JSON ഫയൽ അപ്‌ലോഡ് ചെയ്യുക."
-                    : "Upload previously saved JSON backup."}
+                    ? "JSON ഫയലിൽ നിന്ന് വേണ്ട ആപ്പുകൾ മാത്രം ലോഡ് ചെയ്യുക."
+                    : "Inspect and selectively restore apps from JSON."}
                 </p>
               </div>
-              <label className="w-full min-h-[44px] rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition">
-                <Upload className="w-4 h-4 shrink-0" />
-                <span>
-                  {lang === "ml" ? "JSON അപ്‌ലോഡ്" : "Upload JSON"}
-                </span>
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={onImportBackupFile}
-                  className="hidden"
-                />
-              </label>
+              {onOpenCentralDataModal ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenCentralDataModal("restore")}
+                  className="w-full min-h-[44px] rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === "ml" ? "റീസ്റ്റോർ തുറക്കുക" : "Open Restore"}
+                  </span>
+                </button>
+              ) : (
+                <label className="w-full min-h-[44px] rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition">
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === "ml" ? "JSON അപ്‌ലോഡ്" : "Upload JSON"}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={onImportBackupFile}
+                    className="hidden"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200/80 flex flex-col justify-between gap-3">
@@ -930,18 +949,22 @@ export default function Step1ProfileTab({
                 </div>
                 <p className="text-xs text-rose-900/75 mt-1">
                   {lang === "ml"
-                    ? "ലോക്കൽ ഡാറ്റ മായ്ച്ച് സിസ്റ്റം പുതുതായി തുടങ്ങുക."
-                    : "Clear local students, halls & settings."}
+                    ? "തിരഞ്ഞെടുത്ത ആപ്പുകളിലെ ഡാറ്റ അപകട മുന്നറിയിപ്പോടെ മായ്ക്കുക."
+                    : "Selectively reset specific apps with danger confirmation."}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={onRequestFactoryReset}
+                onClick={() =>
+                  onOpenCentralDataModal
+                    ? onOpenCentralDataModal("reset")
+                    : onRequestFactoryReset()
+                }
                 className="w-full min-h-[44px] rounded-xl bg-white hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <Trash2 className="w-4 h-4 shrink-0" />
                 <span>
-                  {lang === "ml" ? "മുഴുവൻ റീസെറ്റ്" : "Reset All Data"}
+                  {lang === "ml" ? "ഫാക്ടറി റീസെറ്റ്" : "Open Reset"}
                 </span>
               </button>
             </div>

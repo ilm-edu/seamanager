@@ -88,7 +88,7 @@ interface TarbiyahManagerProps {
   onUpdateClassDivisions?: (nextMap: Record<string, ClassDivisionEntry[]>) => void;
   onOpenCentralHub?: (target?: {
     tab?: "hub" | "madrasa";
-    section?: "profile" | "divisions" | "security" | "teams" | "meelad";
+    section?: "profile" | "divisions" | "security" | "teams" | "meelad" | "data";
   }) => void;
   studentPinSource?: StudentPinSourceType;
   onSyncStudentPinSource?: (nextPinSource: StudentPinSourceType) => void | Promise<void>;
@@ -107,6 +107,7 @@ export default function TarbiyahManager({
   classDivisionsMap = {},
   autoCalculateMeeladCategory = true,
   onBackToWorkspace,
+  onOpenCentralHub,
   onImportStudents,
   onUpsertStudents,
   onUpdateClassDivisions,
@@ -740,11 +741,20 @@ export default function TarbiyahManager({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => (viewMode === "workspace" ? setViewMode("hub") : onBackToWorkspace())}
+              onClick={() => {
+                if (viewMode === "workspace") {
+                  setViewMode("hub");
+                } else if (onOpenCentralHub) {
+                  onOpenCentralHub({ tab: "hub" });
+                } else {
+                  onBackToWorkspace();
+                }
+              }}
               className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              title={viewMode === "workspace" ? "ടേമുകളിലേക്ക് മടങ്ങുക" : "സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"}
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>{viewMode === "workspace" ? "ടേമുകൾ" : "തിരികെ"}</span>
+              <span>{viewMode === "workspace" ? "ടേമുകൾ" : "സെൻട്രൽ ഹബ്"}</span>
             </button>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-black truncate">{madrasaName} · തർബിയ്യത്ത്</h1>

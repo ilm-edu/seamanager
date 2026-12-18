@@ -1208,7 +1208,22 @@ export default function FeeHadiyaManager({
     >
       {/* Header */}
       <div className="print:hidden flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          {onBackToHub && (
+            <button
+              type="button"
+              onClick={onBackToHub}
+              className={`min-h-[40px] px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+                isDark
+                  ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+              title="സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">സെൻട്രൽ ഹബ്</span>
+            </button>
+          )}
           <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
             <Wallet className="w-5 h-5" />
           </div>

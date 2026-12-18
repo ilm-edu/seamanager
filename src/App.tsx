@@ -378,7 +378,8 @@ import type { SaaSInstitutionProfile } from "./components/AuthModal";
 const AuthModal = lazy(() => import("./components/AuthModal"));
 const HallPlannerModal = lazy(() => import("./components/HallPlannerModal"));
 const SaveWorkPromptModal = lazy(() => import("./components/SaveWorkPromptModal"));
-const FactoryResetModal = lazy(() => import("./components/FactoryResetModal"));
+import type { CentralDataModalMode } from "./components/CentralDataManagementModal";
+const CentralDataManagementModal = lazy(() => import("./components/CentralDataManagementModal"));
 import ConfirmModal, { ConfirmDialogOptions } from "./components/ConfirmModal";
 const CommunityMissionModal = lazy(() => import("./components/CommunityMissionModal"));
 const InstallAppModal = lazy(() => import("./components/InstallAppModal"));
@@ -1182,7 +1183,7 @@ export default function App() {
       }
     } catch (e) {}
   }, []);
-  const [isFactoryResetModalOpen, setIsFactoryResetModalOpen] = useState(false);
+  const [centralDataModalMode, setCentralDataModalMode] = useState<CentralDataModalMode | null>(null);
   const [isBackupSectionExpanded, setIsBackupSectionExpanded] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
 
@@ -6066,33 +6067,65 @@ export default function App() {
     };
   }, [currentUser?.uid, activeAppView]);
 
-  // Keep browser Back/Forward synced with public info & landing routes
+  // Keep browser Back/Forward synced with all peer apps, Central Hub & landing routes
   useEffect(() => {
     const handlePopState = () => {
       const curSearch = window.location.search;
       const params = new URLSearchParams(curSearch);
-      if (params.get("view") === "parent-portal" || params.get("portal") === "parent") {
+      const view = params.get("view");
+      const portal = params.get("portal");
+      if (view === "parent-portal" || portal === "parent") {
         setActiveAppView("parent_portal");
         return;
       }
-      if (params.get("view") === "usthad" || params.get("portal") === "usthad") {
+      if (view === "usthad" || portal === "usthad") {
         setActiveAppView("usthad_portal");
         return;
       }
-      if (params.get("view") === "meelad-portal" || params.get("portal") === "meelad") {
+      if (view === "meelad-portal" || portal === "meelad") {
         setActiveAppView("meelad_portal");
         return;
       }
-      if (params.get("view") === "meelad-judge") {
+      if (view === "meelad-judge") {
         setActiveAppView("meelad_judge");
         return;
       }
-      if (params.get("view") === "result" || params.get("portal") === "result") {
+      if (view === "result" || portal === "result") {
         setActiveAppView("result_portal");
         return;
       }
-      if (params.get("view") === "tarbiyah-portal" || params.get("portal") === "tarbiyah") {
+      if (view === "tarbiyah-portal" || portal === "tarbiyah") {
         setActiveAppView("parent_portal");
+        return;
+      }
+      if (view === "hub" || params.get("app") === "hub" || window.location.hash === "#hub") {
+        sessionStorage.setItem("madrasa_active_view", "central_hub");
+        setActiveAppView("central_hub");
+        return;
+      }
+      if (view === "workspace" || window.location.hash === "#workspace") {
+        sessionStorage.setItem("madrasa_active_view", "workspace");
+        setActiveAppView("workspace");
+        return;
+      }
+      if (view === "tarbiyah" || params.get("app") === "tarbiyah" || window.location.hash === "#tarbiyah") {
+        sessionStorage.setItem("madrasa_active_view", "tarbiyah_suite");
+        setActiveAppView("tarbiyah_suite");
+        return;
+      }
+      if (view === "result-admin" || params.get("app") === "result" || window.location.hash === "#result") {
+        sessionStorage.setItem("madrasa_active_view", "result_manager");
+        setActiveAppView("result_manager");
+        return;
+      }
+      if (view === "meelad" || window.location.hash === "#meelad") {
+        sessionStorage.setItem("madrasa_active_view", "meelad_suite");
+        setActiveAppView("meelad_suite");
+        return;
+      }
+      if (view === "fee" || params.get("app") === "fee" || window.location.hash === "#fee") {
+        sessionStorage.setItem("madrasa_active_view", "fee_manager");
+        setActiveAppView("fee_manager");
         return;
       }
       const parsed = parsePublicPageFromLocation();
@@ -6101,6 +6134,7 @@ export default function App() {
         setActiveGuideSlug(parsed.article);
         setActiveAppView("public_info");
       } else if (window.location.pathname === "/" && !window.location.search) {
+        sessionStorage.removeItem("madrasa_active_view");
         setActiveAppView("landing");
       }
     };
@@ -9878,8 +9912,230 @@ export default function App() {
           onSyncToCloud={currentUser ? () => syncToCloud(true) : undefined}
           onPullFromCloud={currentUser ? () => pullFromCloud() : undefined}
           onSadarLogout={currentUser ? handleSadarLogout : undefined}
+          onOpenDataManagement={(mode) => setCentralDataModalMode(mode)}
         />
         </Suspense>
+        {centralDataModalMode && (
+          <Suspense fallback={null}>
+            <CentralDataManagementModal
+              isOpen={Boolean(centralDataModalMode)}
+              initialMode={centralDataModalMode}
+              onClose={() => setCentralDataModalMode(null)}
+              lang={lang}
+              snapshotInput={{
+                madrasaName,
+                madrasaPlace,
+                madrasaRegNo,
+                madrasaWhatsapp,
+                academicYear,
+                activeExamTerm,
+                autoCalculateMeeladCategory,
+                studentPinSource: effectiveResultsData.settings?.studentPinSource || "dob",
+                siblingSecurityMode,
+                selectedSyllabusId,
+                selectedSyllabusName: effectiveSelectedSyllabusName,
+                classSignatureLabel,
+                headSignatureLabel,
+                signatureLabelsCustomized,
+                students,
+                deletedStudentIds,
+                usthads,
+                classDivisionsMap,
+                halls,
+                shiftsCount,
+                shiftsMode,
+                classShiftMap,
+                activeShift,
+                classTimetableMap,
+                namedTimetables,
+                activeTimetableId,
+                selectedBoardIdToLoad,
+                showExamTimetableOnLabel,
+                rollPatternMode,
+                shiftAllocations,
+                batchResults,
+                hallDayMapping,
+                seatingMode,
+                seatingStrategy,
+                isSeatingLocked,
+                seatingPublished,
+                timetablePublished,
+                labelCols,
+                labelRows,
+                hallTicketInstructions,
+              }}
+              restoreHandlers={{
+                applyHubState: (hubPayload) => {
+                  if (hubPayload.madrasaName !== undefined) {
+                    setMadrasaName(hubPayload.madrasaName);
+                    try { localStorage.setItem("madrasa_name", hubPayload.madrasaName); } catch {}
+                  }
+                  if (hubPayload.madrasaPlace !== undefined) {
+                    setMadrasaPlace(hubPayload.madrasaPlace);
+                    try { localStorage.setItem("madrasa_place", hubPayload.madrasaPlace); } catch {}
+                  }
+                  if (hubPayload.madrasaRegNo !== undefined) {
+                    setMadrasaRegNo(hubPayload.madrasaRegNo);
+                    try { localStorage.setItem("madrasa_reg_no", hubPayload.madrasaRegNo); } catch {}
+                  }
+                  if (hubPayload.madrasaWhatsapp !== undefined) {
+                    setMadrasaWhatsapp(hubPayload.madrasaWhatsapp);
+                    try { localStorage.setItem("madrasa_whatsapp", hubPayload.madrasaWhatsapp); } catch {}
+                  }
+                  if (hubPayload.academicYear !== undefined) {
+                    setAcademicYear(hubPayload.academicYear);
+                    try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, hubPayload.academicYear); } catch {}
+                  }
+                  if (hubPayload.activeExamTerm !== undefined) {
+                    setActiveExamTerm(hubPayload.activeExamTerm);
+                    try { localStorage.setItem("madrasa_active_exam_term", hubPayload.activeExamTerm); } catch {}
+                  }
+                  if (hubPayload.autoCalculateMeeladCategory !== undefined) {
+                    setAutoCalculateMeeladCategoryState(hubPayload.autoCalculateMeeladCategory);
+                    setAutoMeeladCategorySetting(hubPayload.autoCalculateMeeladCategory);
+                  }
+                  if (hubPayload.siblingSecurityMode !== undefined) {
+                    setSiblingSecurityMode(hubPayload.siblingSecurityMode);
+                    try { localStorage.setItem("madrasa_sibling_security_mode", hubPayload.siblingSecurityMode); } catch {}
+                  }
+                  if (hubPayload.selectedSyllabusId !== undefined) {
+                    setSelectedSyllabusId(hubPayload.selectedSyllabusId);
+                    try { localStorage.setItem("madrasa_selected_syllabus_id", hubPayload.selectedSyllabusId); } catch {}
+                  }
+                  if (hubPayload.selectedSyllabusName !== undefined) {
+                    setSelectedSyllabusName(hubPayload.selectedSyllabusName);
+                    try { localStorage.setItem("madrasa_selected_syllabus_name", hubPayload.selectedSyllabusName); } catch {}
+                  }
+                  const resolvedSig = resolveHydratedSignatureState(
+                    {
+                      classSignatureLabel: hubPayload.classSignatureLabel,
+                      headSignatureLabel: hubPayload.headSignatureLabel,
+                      signatureLabelsCustomized: hubPayload.signatureLabelsCustomized,
+                    },
+                    hubPayload.madrasaName ?? madrasaName
+                  );
+                  setSignatureLabelsCustomized(resolvedSig.customized);
+                  setClassSignatureLabel(resolvedSig.classSignatureLabel);
+                  setHeadSignatureLabel(resolvedSig.headSignatureLabel);
+                  try {
+                    if (resolvedSig.customized) localStorage.setItem("signature_labels_customized", "true");
+                    else localStorage.removeItem("signature_labels_customized");
+                    localStorage.setItem("class_signature_label", resolvedSig.classSignatureLabel);
+                    localStorage.setItem("head_signature_label", resolvedSig.headSignatureLabel);
+                  } catch {}
+                  if (Array.isArray(hubPayload.students)) {
+                    setStudents(hubPayload.students);
+                    try { localStorage.setItem("madrasa_students", JSON.stringify(hubPayload.students)); } catch {}
+                  }
+                  if (Array.isArray(hubPayload.deletedStudentIds)) {
+                    setDeletedStudentIds(hubPayload.deletedStudentIds);
+                    try { localStorage.setItem("madrasa_deleted_students", JSON.stringify(hubPayload.deletedStudentIds)); } catch {}
+                  }
+                  if (Array.isArray(hubPayload.usthads)) {
+                    setUsthads(hubPayload.usthads);
+                    try { localStorage.setItem("madrasa_central_usthads", JSON.stringify(hubPayload.usthads)); } catch {}
+                  }
+                  if (hubPayload.classDivisionsMap) {
+                    setClassDivisionsMap(hubPayload.classDivisionsMap);
+                    try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(hubPayload.classDivisionsMap)); } catch {}
+                  }
+                },
+                applySeatingState: (sp) => {
+                  if (Array.isArray(sp.halls)) {
+                    setHalls(sp.halls);
+                    try { localStorage.setItem("madrasa_halls", JSON.stringify(sp.halls)); } catch {}
+                  }
+                  if (sp.shiftsCount !== undefined) setShiftsCount(sp.shiftsCount);
+                  if (sp.classShiftMap !== undefined) setClassShiftMap(sp.classShiftMap);
+                  if (sp.activeShift !== undefined) setActiveShift(sp.activeShift);
+                  if (sp.rollPatternMode) setRollPatternMode(sp.rollPatternMode as any);
+                  if (Array.isArray(sp.namedTimetables) && sp.namedTimetables.length > 0) {
+                    setNamedTimetables(sp.namedTimetables);
+                  } else if (sp.classTimetableMap) {
+                    setClassTimetableMap(sp.classTimetableMap);
+                    try { localStorage.setItem("madrasa_exam_timetable", JSON.stringify(sp.classTimetableMap)); } catch {}
+                  }
+                  if (sp.activeTimetableId !== undefined) setActiveTimetableId(sp.activeTimetableId);
+                  if (sp.selectedBoardIdToLoad !== undefined) setSelectedBoardIdToLoad(sp.selectedBoardIdToLoad);
+                  if (sp.showExamTimetableOnLabel !== undefined) setShowExamTimetableOnLabel(sp.showExamTimetableOnLabel);
+                  if (sp.shiftAllocations !== undefined) setShiftAllocations(sp.shiftAllocations);
+                  if (sp.batchResults !== undefined) setBatchResults(sp.batchResults);
+                  if (sp.hallDayMapping !== undefined) setHallDayMapping(sp.hallDayMapping);
+                  if (sp.seatingMode) setSeatingMode(sp.seatingMode as any);
+                  if (sp.seatingStrategy) setSeatingStrategy(sp.seatingStrategy as any);
+                  if (sp.isSeatingLocked !== undefined) setIsSeatingLocked(sp.isSeatingLocked);
+                  if (sp.seatingPublished !== undefined) setSeatingPublished(sp.seatingPublished);
+                  if (sp.timetablePublished !== undefined) setTimetablePublished(sp.timetablePublished);
+                  if (sp.labelCols) setLabelCols(sp.labelCols);
+                  if (sp.labelRows) setLabelRows(sp.labelRows);
+                  if (Array.isArray(sp.hallTicketInstructions)) setHallTicketInstructions(sp.hallTicketInstructions);
+                },
+                triggerSeatingRecompute: () => triggerAllocation(),
+                onPostMutationSync: async () => {
+                  const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+                  setResultsData(getLocalMadrasaResults(rmKey, activeTimetableId, activeExamTerm));
+                  if (currentUser && !currentUser.uid.startsWith("demo_")) {
+                    void syncToCloud(true, { silent: true });
+                    void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+                  }
+                },
+              }}
+              resetHandlers={{
+                resetHubState: (blankDivisionsMap) => {
+                  setStudents([]);
+                  setDeletedStudentIds([]);
+                  setUsthads([]);
+                  setActiveUsthadSession(null);
+                  setClassDivisionsMap(blankDivisionsMap);
+                  setMadrasaName("");
+                  setMadrasaRegNo("");
+                  setMadrasaPlace("");
+                  setMadrasaWhatsapp("");
+                  setAcademicYear("2025-2026");
+                  setActiveExamTerm("quarterly");
+                  setSelectedSyllabusId("");
+                  setSelectedSyllabusName("");
+                  setAutoCalculateMeeladCategoryState(true);
+                  setSignatureLabelsCustomized(false);
+                  const defaults = getDefaultSignatureLabels("");
+                  setClassSignatureLabel(defaults.classSignatureLabel);
+                  setHeadSignatureLabel(defaults.headSignatureLabel);
+                },
+                resetSeatingState: () => {
+                  setHalls([]);
+                  setSeatingResult(null);
+                  setShiftAllocations({});
+                  setBatchResults({});
+                  setHallDayMapping({});
+                  setClassShiftMap({});
+                  setShiftsCount(1);
+                  setActiveShift("Shift 1");
+                  setNamedTimetables([{ id: "default", name: "Original Timetable", timetable: {} }]);
+                  setActiveTimetableId("default");
+                  setIsSeatingLocked(false);
+                  setSeatingPublished(false);
+                  setTimetablePublished(false);
+                  setHallTicketInstructions(DEFAULT_HALL_TICKET_INSTRUCTIONS);
+                },
+                resetResultsState: () => {
+                  const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+                  setResultsData(getLocalMadrasaResults(rmKey, "default", "quarterly"));
+                },
+                onPostMutationSync: async () => {
+                  if (currentUser && !currentUser.uid.startsWith("demo_")) {
+                    void syncToCloud(true, { silent: true });
+                    void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+                  }
+                },
+              }}
+              cloudContext={{
+                uid: currentUser?.uid,
+                isDemo: Boolean(!currentUser || currentUser.uid.startsWith("demo_") || isDemoSandboxActive()),
+              }}
+              onShowToast={showToast}
+            />
+          </Suspense>
+        )}
         {isAuthModalOpen && (
           <Suspense fallback={null}>
             <AuthModal
@@ -9949,11 +10205,7 @@ export default function App() {
             try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(nextMap)); } catch {}
           }}
           onOpenCentralHub={(target) => openCentralHub(target)}
-          onBackToWorkspace={() => {
-            sessionStorage.setItem("madrasa_active_view", "workspace");
-            setActiveAppView("workspace");
-            window.history.pushState({}, "", "?view=workspace");
-          }}
+          onBackToWorkspace={() => openCentralHub({ tab: "hub" })}
           onBackToLanding={() => {
             sessionStorage.removeItem("madrasa_active_view");
             setActiveAppView("landing");
@@ -10067,11 +10319,7 @@ export default function App() {
           selectedSyllabusName={effectiveSelectedSyllabusName}
           activeExamTerm={activeExamTerm}
           onUpdateActiveExamTerm={(nextTerm) => handleUpdateMadrasaProfile({ activeExamTerm: nextTerm })}
-          onBackToWorkspace={() => {
-            sessionStorage.setItem("madrasa_active_view", "workspace");
-            setActiveAppView("workspace");
-            window.history.pushState({}, "", "?view=workspace");
-          }}
+          onBackToWorkspace={() => openCentralHub({ tab: "hub" })}
           onBackToLanding={() => {
             sessionStorage.removeItem("madrasa_active_view");
             setActiveAppView("landing");
@@ -15480,44 +15728,10 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
                   setIsBackupSectionExpanded={setIsBackupSectionExpanded}
                   onExportFullBackup={handleExportFullBackup}
                   onImportBackupFile={handleImportBackupFile}
-                  onRequestFactoryReset={() => {
-                    setConfirmDialog({
-                      title: "ഫാക്ടറി റീസെറ്റ് / ക്ലീൻ സ്ലേറ്റ്",
-                      titleEn: "Factory Reset / Clean Slate",
-                      message:
-                        "ശ്രദ്ധിക്കുക: നിങ്ങളുടെ എല്ലാ വിദ്യാർത്ഥികളുടെയും ഹാളുകളുടെയും വിവരങ്ങൾ പൂർണ്ണമായി മായ്ച്ച് സിസ്റ്റം ആദ്യത്തെ അവസ്ഥയിലേക്ക് മാറ്റപ്പെടും.",
-                      messageEn:
-                        "Warning: This will permanently wipe all local students, halls, and settings. Are you sure you want to proceed?",
-                      type: "danger",
-                      icon: "trash",
-                      confirmText: "എല്ലാം മായ്ക്കുക (Wipe)",
-                      confirmTextEn: "Wipe All Data",
-                      cancelText: "റദ്ദാക്കുക",
-                      cancelTextEn: "Cancel",
-                      onConfirm: () => {
-                        localStorage.clear();
-                        setStudents([]);
-                        setHalls([]);
-                        setMadrasaName("");
-                        setMadrasaPlace("");
-                        setMadrasaRegNo("");
-                        setMadrasaWhatsapp("");
-                        showToast(
-                          lang === "ml"
-                            ? "എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)."
-                            : "All local data reset.",
-                          "info"
-                        );
-                      },
-                    });
-                  }}
+                  onOpenCentralDataModal={(mode) => setCentralDataModalMode(mode)}
+                  onRequestFactoryReset={() => setCentralDataModalMode("reset")}
                   onProceedToStudents={() => setActiveTab("students")}
-                  onOpenCentralHub={() => {
-                    setCentralHubInitialTab("madrasa");
-                    sessionStorage.setItem("madrasa_active_view", "central_hub");
-                    setActiveAppView("central_hub");
-                    window.history.pushState({}, "", "?view=hub");
-                  }}
+                  onOpenCentralHub={() => openCentralHub({ tab: "madrasa", section: "data" })}
                   onShowToast={showToast}
                 />
                 </Suspense>
@@ -15542,7 +15756,7 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
                   setLang={setLang}
                   currentUser={currentUser}
                   onRefreshFromCloud={pullFromCloud}
-                  onOpenFactoryResetModal={() => setIsFactoryResetModalOpen(true)}
+                  onOpenFactoryResetModal={() => setCentralDataModalMode("reset")}
                   onSaveCloudBackup={() => syncToCloud(true)}
                   onOpenAuthModal={() => setIsAuthModalOpen(true)}
                   onOpenCentralHubProfile={() => openCentralHub({ tab: "madrasa", section: "profile" })}
@@ -17874,25 +18088,225 @@ _${waHeadSignoffEn}, ${madrasaName}_`;
         </Suspense>
       )}
 
-      {/* FACTORY RESET MODAL */}
-      {isFactoryResetModalOpen && (
+      {/* UNIFIED CENTRAL DATA MANAGEMENT MODAL (SEAT MANAGER ENTRY) */}
+      {centralDataModalMode && (
         <Suspense fallback={null}>
-          <FactoryResetModal
-            isOpen={isFactoryResetModalOpen}
-            onClose={() => setIsFactoryResetModalOpen(false)}
-            onFactoryWipe={() => {
-              setStudents([]);
-              setHalls([]);
-              setMadrasaName("");
-              setMadrasaRegNo("");
-              setMadrasaPlace("");
-              showToast(lang === "ml" ? "✨ എല്ലാ ഡാറ്റയും റീസെറ്റ് ചെയ്തു (Clean Slate)." : "✨ All local data reset.", "info");
-              setIsFactoryResetModalOpen(false);
-            }}
-            totalStudents={students.length}
-            totalHalls={halls.length}
-            madrasaName={madrasaName}
+          <CentralDataManagementModal
+            isOpen={Boolean(centralDataModalMode)}
+            initialMode={centralDataModalMode}
+            onClose={() => setCentralDataModalMode(null)}
             lang={lang}
+            snapshotInput={{
+              madrasaName,
+              madrasaPlace,
+              madrasaRegNo,
+              madrasaWhatsapp,
+              academicYear,
+              activeExamTerm,
+              autoCalculateMeeladCategory,
+              studentPinSource: effectiveResultsData.settings?.studentPinSource || "dob",
+              siblingSecurityMode,
+              selectedSyllabusId,
+              selectedSyllabusName: effectiveSelectedSyllabusName,
+              classSignatureLabel,
+              headSignatureLabel,
+              signatureLabelsCustomized,
+              students,
+              deletedStudentIds,
+              usthads,
+              classDivisionsMap,
+              halls,
+              shiftsCount,
+              shiftsMode,
+              classShiftMap,
+              activeShift,
+              classTimetableMap,
+              namedTimetables,
+              activeTimetableId,
+              selectedBoardIdToLoad,
+              showExamTimetableOnLabel,
+              rollPatternMode,
+              shiftAllocations,
+              batchResults,
+              hallDayMapping,
+              seatingMode,
+              seatingStrategy,
+              isSeatingLocked,
+              seatingPublished,
+              timetablePublished,
+              labelCols,
+              labelRows,
+              hallTicketInstructions,
+            }}
+            restoreHandlers={{
+              applyHubState: (hubPayload) => {
+                if (hubPayload.madrasaName !== undefined) {
+                  setMadrasaName(hubPayload.madrasaName);
+                  try { localStorage.setItem("madrasa_name", hubPayload.madrasaName); } catch {}
+                }
+                if (hubPayload.madrasaPlace !== undefined) {
+                  setMadrasaPlace(hubPayload.madrasaPlace);
+                  try { localStorage.setItem("madrasa_place", hubPayload.madrasaPlace); } catch {}
+                }
+                if (hubPayload.madrasaRegNo !== undefined) {
+                  setMadrasaRegNo(hubPayload.madrasaRegNo);
+                  try { localStorage.setItem("madrasa_reg_no", hubPayload.madrasaRegNo); } catch {}
+                }
+                if (hubPayload.madrasaWhatsapp !== undefined) {
+                  setMadrasaWhatsapp(hubPayload.madrasaWhatsapp);
+                  try { localStorage.setItem("madrasa_whatsapp", hubPayload.madrasaWhatsapp); } catch {}
+                }
+                if (hubPayload.academicYear !== undefined) {
+                  setAcademicYear(hubPayload.academicYear);
+                  try { localStorage.setItem(HUB_KEYS.ACADEMIC_YEAR, hubPayload.academicYear); } catch {}
+                }
+                if (hubPayload.activeExamTerm !== undefined) {
+                  setActiveExamTerm(hubPayload.activeExamTerm);
+                  try { localStorage.setItem("madrasa_active_exam_term", hubPayload.activeExamTerm); } catch {}
+                }
+                if (hubPayload.autoCalculateMeeladCategory !== undefined) {
+                  setAutoCalculateMeeladCategoryState(hubPayload.autoCalculateMeeladCategory);
+                  setAutoMeeladCategorySetting(hubPayload.autoCalculateMeeladCategory);
+                }
+                if (hubPayload.siblingSecurityMode !== undefined) {
+                  setSiblingSecurityMode(hubPayload.siblingSecurityMode);
+                  try { localStorage.setItem("madrasa_sibling_security_mode", hubPayload.siblingSecurityMode); } catch {}
+                }
+                if (hubPayload.selectedSyllabusId !== undefined) {
+                  setSelectedSyllabusId(hubPayload.selectedSyllabusId);
+                  try { localStorage.setItem("madrasa_selected_syllabus_id", hubPayload.selectedSyllabusId); } catch {}
+                }
+                if (hubPayload.selectedSyllabusName !== undefined) {
+                  setSelectedSyllabusName(hubPayload.selectedSyllabusName);
+                  try { localStorage.setItem("madrasa_selected_syllabus_name", hubPayload.selectedSyllabusName); } catch {}
+                }
+                const resolvedSig = resolveHydratedSignatureState(
+                  {
+                    classSignatureLabel: hubPayload.classSignatureLabel,
+                    headSignatureLabel: hubPayload.headSignatureLabel,
+                    signatureLabelsCustomized: hubPayload.signatureLabelsCustomized,
+                  },
+                  hubPayload.madrasaName ?? madrasaName
+                );
+                setSignatureLabelsCustomized(resolvedSig.customized);
+                setClassSignatureLabel(resolvedSig.classSignatureLabel);
+                setHeadSignatureLabel(resolvedSig.headSignatureLabel);
+                try {
+                  if (resolvedSig.customized) localStorage.setItem("signature_labels_customized", "true");
+                  else localStorage.removeItem("signature_labels_customized");
+                  localStorage.setItem("class_signature_label", resolvedSig.classSignatureLabel);
+                  localStorage.setItem("head_signature_label", resolvedSig.headSignatureLabel);
+                } catch {}
+                if (Array.isArray(hubPayload.students)) {
+                  setStudents(hubPayload.students);
+                  try { localStorage.setItem("madrasa_students", JSON.stringify(hubPayload.students)); } catch {}
+                }
+                if (Array.isArray(hubPayload.deletedStudentIds)) {
+                  setDeletedStudentIds(hubPayload.deletedStudentIds);
+                  try { localStorage.setItem("madrasa_deleted_students", JSON.stringify(hubPayload.deletedStudentIds)); } catch {}
+                }
+                if (Array.isArray(hubPayload.usthads)) {
+                  setUsthads(hubPayload.usthads);
+                  try { localStorage.setItem("madrasa_central_usthads", JSON.stringify(hubPayload.usthads)); } catch {}
+                }
+                if (hubPayload.classDivisionsMap) {
+                  setClassDivisionsMap(hubPayload.classDivisionsMap);
+                  try { localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(hubPayload.classDivisionsMap)); } catch {}
+                }
+              },
+              applySeatingState: (sp) => {
+                if (Array.isArray(sp.halls)) {
+                  setHalls(sp.halls);
+                  try { localStorage.setItem("madrasa_halls", JSON.stringify(sp.halls)); } catch {}
+                }
+                if (sp.shiftsCount !== undefined) setShiftsCount(sp.shiftsCount);
+                if (sp.classShiftMap !== undefined) setClassShiftMap(sp.classShiftMap);
+                if (sp.activeShift !== undefined) setActiveShift(sp.activeShift);
+                if (sp.rollPatternMode) setRollPatternMode(sp.rollPatternMode as any);
+                if (Array.isArray(sp.namedTimetables) && sp.namedTimetables.length > 0) {
+                  setNamedTimetables(sp.namedTimetables);
+                } else if (sp.classTimetableMap) {
+                  setClassTimetableMap(sp.classTimetableMap);
+                  try { localStorage.setItem("madrasa_exam_timetable", JSON.stringify(sp.classTimetableMap)); } catch {}
+                }
+                if (sp.activeTimetableId !== undefined) setActiveTimetableId(sp.activeTimetableId);
+                if (sp.selectedBoardIdToLoad !== undefined) setSelectedBoardIdToLoad(sp.selectedBoardIdToLoad);
+                if (sp.showExamTimetableOnLabel !== undefined) setShowExamTimetableOnLabel(sp.showExamTimetableOnLabel);
+                if (sp.shiftAllocations !== undefined) setShiftAllocations(sp.shiftAllocations);
+                if (sp.batchResults !== undefined) setBatchResults(sp.batchResults);
+                if (sp.hallDayMapping !== undefined) setHallDayMapping(sp.hallDayMapping);
+                if (sp.seatingMode) setSeatingMode(sp.seatingMode as any);
+                if (sp.seatingStrategy) setSeatingStrategy(sp.seatingStrategy as any);
+                if (sp.isSeatingLocked !== undefined) setIsSeatingLocked(sp.isSeatingLocked);
+                if (sp.seatingPublished !== undefined) setSeatingPublished(sp.seatingPublished);
+                if (sp.timetablePublished !== undefined) setTimetablePublished(sp.timetablePublished);
+                if (sp.labelCols) setLabelCols(sp.labelCols);
+                if (sp.labelRows) setLabelRows(sp.labelRows);
+                if (Array.isArray(sp.hallTicketInstructions)) setHallTicketInstructions(sp.hallTicketInstructions);
+              },
+              triggerSeatingRecompute: () => triggerAllocation(),
+              onPostMutationSync: async () => {
+                const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+                setResultsData(getLocalMadrasaResults(rmKey, activeTimetableId, activeExamTerm));
+                if (currentUser && !currentUser.uid.startsWith("demo_")) {
+                  void syncToCloud(true, { silent: true });
+                  void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+                }
+              },
+            }}
+            resetHandlers={{
+              resetHubState: (blankDivisionsMap) => {
+                setStudents([]);
+                setDeletedStudentIds([]);
+                setUsthads([]);
+                setActiveUsthadSession(null);
+                setClassDivisionsMap(blankDivisionsMap);
+                setMadrasaName("");
+                setMadrasaRegNo("");
+                setMadrasaPlace("");
+                setMadrasaWhatsapp("");
+                setAcademicYear("2025-2026");
+                setActiveExamTerm("quarterly");
+                setSelectedSyllabusId("");
+                setSelectedSyllabusName("");
+                setAutoCalculateMeeladCategoryState(true);
+                setSignatureLabelsCustomized(false);
+                const defaults = getDefaultSignatureLabels("");
+                setClassSignatureLabel(defaults.classSignatureLabel);
+                setHeadSignatureLabel(defaults.headSignatureLabel);
+              },
+              resetSeatingState: () => {
+                setHalls([]);
+                setSeatingResult(null);
+                setShiftAllocations({});
+                setBatchResults({});
+                setHallDayMapping({});
+                setClassShiftMap({});
+                setShiftsCount(1);
+                setActiveShift("Shift 1");
+                setNamedTimetables([{ id: "default", name: "Original Timetable", timetable: {} }]);
+                setActiveTimetableId("default");
+                setIsSeatingLocked(false);
+                setSeatingPublished(false);
+                setTimetablePublished(false);
+                setHallTicketInstructions(DEFAULT_HALL_TICKET_INSTRUCTIONS);
+              },
+              resetResultsState: () => {
+                const rmKey = madrasaRegNo?.trim() || madrasaName?.toLowerCase().replace(/\s+/g, "_") || "demo_madrasa";
+                setResultsData(getLocalMadrasaResults(rmKey, "default", "quarterly"));
+              },
+              onPostMutationSync: async () => {
+                if (currentUser && !currentUser.uid.startsWith("demo_")) {
+                  void syncToCloud(true, { silent: true });
+                  void pushSadarUsthadPortalSnapshot({ forceFirestore: true });
+                }
+              },
+            }}
+            cloudContext={{
+              uid: currentUser?.uid,
+              isDemo: Boolean(!currentUser || currentUser.uid.startsWith("demo_") || isDemoSandboxActive()),
+            }}
+            onShowToast={showToast}
           />
         </Suspense>
       )}

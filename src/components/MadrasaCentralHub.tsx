@@ -46,6 +46,7 @@ import {
   Home,
   Save,
   Printer,
+  Database,
 } from "lucide-react";
 import {
   Student,
@@ -197,10 +198,11 @@ export interface MadrasaCentralHubProps {
   onStartFreshMadrasa?: () => void;
   demoHallsCount?: number;
   onSadarLogout?: () => void;
+  onOpenDataManagement?: (mode: "backup" | "restore" | "reset") => void;
 }
 
 export type HubTab = "hub" | "students" | "usthads" | "madrasa";
-export type MadrasaSectionKey = "profile" | "divisions" | "security" | "teams" | "meelad";
+export type MadrasaSectionKey = "profile" | "divisions" | "security" | "teams" | "meelad" | "data";
 
 export default function MadrasaCentralHub({
   students,
@@ -263,6 +265,7 @@ export default function MadrasaCentralHub({
   onStartFreshMadrasa,
   demoHallsCount = 0,
   onSadarLogout,
+  onOpenDataManagement,
 }: MadrasaCentralHubProps) {
   const [activeTab, setActiveTab] = useState<HubTab>(initialTab);
   const [setupBarDismissed, setSetupBarDismissed] = useState<boolean>(() => isDemoOnboardingDismissed());
@@ -279,6 +282,7 @@ export default function MadrasaCentralHub({
   const securitySectionRef = useRef<HTMLDivElement>(null);
   const teamsSectionRef = useRef<HTMLDivElement>(null);
   const meeladSectionRef = useRef<HTMLDivElement>(null);
+  const dataSectionRef = useRef<HTMLDivElement>(null);
 
   const jumpToMadrasaSection = (sec: MadrasaSectionKey) => {
     setActiveTab("madrasa");
@@ -293,6 +297,8 @@ export default function MadrasaCentralHub({
           ? securitySectionRef
           : sec === "teams"
           ? teamsSectionRef
+          : sec === "data"
+          ? dataSectionRef
           : meeladSectionRef;
       targetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 90);
@@ -312,6 +318,8 @@ export default function MadrasaCentralHub({
             ? securitySectionRef
             : focusSection === "teams"
             ? teamsSectionRef
+            : focusSection === "data"
+            ? dataSectionRef
             : meeladSectionRef;
         targetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 110);
@@ -490,17 +498,16 @@ export default function MadrasaCentralHub({
   const [pendingBoardApply, setPendingBoardApply] = useState<SuperAdminBoardGroup | null>(null);
   const [selectedTermIdToApply, setSelectedTermIdToApply] = useState<string>("");
   const [openMadrasaSections, setOpenMadrasaSections] = useState<
-    Record<"profile" | "meelad" | "teams" | "divisions" | "security", boolean>
+    Record<MadrasaSectionKey, boolean>
   >({
     profile: true,
     divisions: false,
     security: false,
     teams: false,
     meelad: false,
+    data: false,
   });
-  const toggleMadrasaSection = (
-    key: "profile" | "meelad" | "teams" | "divisions" | "security"
-  ) => {
+  const toggleMadrasaSection = (key: MadrasaSectionKey) => {
     setOpenMadrasaSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
   const [meeladSyncVersion, setMeeladSyncVersion] = useState(0);
@@ -1315,7 +1322,21 @@ export default function MadrasaCentralHub({
             : "bg-white/95 border-slate-200 backdrop-blur-md"
         }`}
       >
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onBackToLanding}
+            className={`min-h-[38px] px-2.5 sm:px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+              isDark
+                ? "border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-800"
+                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+            title="ഹോം പേജിലേക്ക് മടങ്ങുക"
+            aria-label="ഹോം പേജിലേക്ക് മടങ്ങുക"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">ഹോം പേജ്</span>
+          </button>
           <div className="min-w-0">
             <h1 className="text-xs sm:text-base font-extrabold truncate leading-tight">
               {madrasaName || "മദ്റസ സെൻട്രൽ ഹബ്"}
@@ -2035,6 +2056,33 @@ export default function MadrasaCentralHub({
                   <Upload className="w-4 h-4 text-sky-500 shrink-0" />
                   <span>സമസ്ത CSV / Excel അപ്‌ലോഡ്</span>
                 </button>
+
+                {isSadarView && onOpenDataManagement && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDataManagement("backup")}
+                      className={`min-h-[48px] px-4 rounded-2xl border font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition ${
+                        isDark ? "bg-slate-800 border-slate-700 hover:bg-slate-700" : "bg-slate-50 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      <Database className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>ബാക്കപ്പ് & റീസ്റ്റോർ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDataManagement("reset")}
+                      className={`min-h-[48px] px-4 rounded-2xl border font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition ${
+                        isDark
+                          ? "bg-rose-950/30 border-rose-800/70 text-rose-300 hover:bg-rose-950/60"
+                          : "bg-rose-50/70 border-rose-200 text-rose-800 hover:bg-rose-100"
+                      }`}
+                    >
+                      <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>ഫാക്ടറി റീസെറ്റ്</span>
+                    </button>
+                  </>
+                )}
               </div>
             </section>
 
@@ -4057,6 +4105,139 @@ export default function MadrasaCentralHub({
                     isDark={isDark}
                     readOnly={!isSadarView}
                   />
+                </div>
+              )}
+            </div>
+
+            {/* SECTION 06: CENTRAL DATA MANAGEMENT (BACKUP, RESTORE & FACTORY RESET) */}
+            <div
+              ref={dataSectionRef}
+              className={`rounded-3xl border overflow-hidden transition-colors scroll-mt-20 ${
+                isDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-2xs"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => toggleMadrasaSection("data")}
+                aria-expanded={openMadrasaSections.data}
+                className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                    <Database className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-extrabold truncate">
+                      06. ബാക്കപ്പ്, റീസ്റ്റോർ & ഫാക്ടറി റീസെറ്റ്
+                    </h2>
+                    <p className={`text-xs truncate mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      ഓരോ ആപ്പും ടിക്ക് ചെയ്ത് സുരക്ഷിതമായി ബാക്കപ്പ് എടുക്കുക, റീസ്റ്റോർ ചെയ്യുക അല്ലെങ്കിൽ റീസെറ്റ് ചെയ്യുക
+                    </p>
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    openMadrasaSections.data ? "rotate-180 text-emerald-600" : ""
+                  }`}
+                />
+              </button>
+
+              {openMadrasaSections.data && (
+                <div className="px-5 pb-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-4">
+                  {!isSadarView ? (
+                    <div
+                      className={`p-3.5 rounded-2xl border flex items-start gap-2.5 text-xs ${
+                        isDark
+                          ? "bg-amber-950/35 border-amber-800 text-amber-200"
+                          : "bg-amber-50 border-amber-200 text-amber-900"
+                      }`}
+                    >
+                      <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                      <p className="font-semibold">
+                        ബാക്കപ്പ്, റീസ്റ്റോർ, ഫാക്ടറി റീസെറ്റ് എന്നിവ സദർ അഡ്മിന് മാത്രമേ അനുവാദമുള്ളൂ.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <p className={`text-xs leading-relaxed ${isDark ? "text-slate-300" : "text-slate-600"}`}>
+                        മാസ്റ്റർ ഹബ്, സീറ്റ് മാനേജർ, റിസൾട്ട്, തർബിയ്യത്ത്, മീലാദ് ഫെസ്റ്റ്, ഫീസ് & ഹദിയ എന്നീ ആപ്പുകളിൽ ആവശ്യമുള്ളവ മാത്രം ടിക്ക് ചെയ്ത് താഴെ പറയുന്ന പ്രവർത്തനങ്ങൾ നടത്താം:
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div
+                          className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                            isDark ? "bg-emerald-950/20 border-emerald-800/60" : "bg-emerald-50/60 border-emerald-200"
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center gap-2 font-extrabold text-xs">
+                              <Download className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span>ബാക്കപ്പ് എടുക്കുക (Backup)</span>
+                            </div>
+                            <p className={`text-xs mt-1 leading-snug ${isDark ? "text-slate-300" : "text-slate-600"}`}>
+                              ടിക്ക് ചെയ്ത ആപ്പുകളുടെ മാത്രം JSON ബാക്കപ്പ് ഡൗൺലോഡ് ചെയ്യുക.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenDataManagement?.("backup")}
+                            className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+                          >
+                            <Download className="w-4 h-4 shrink-0" />
+                            <span>ബാക്കപ്പ് തുറക്കുക</span>
+                          </button>
+                        </div>
+
+                        <div
+                          className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                            isDark ? "bg-indigo-950/20 border-indigo-800/60" : "bg-indigo-50/60 border-indigo-200"
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center gap-2 font-extrabold text-xs">
+                              <Upload className="w-4 h-4 text-indigo-600 shrink-0" />
+                              <span>ബാക്കപ്പ് റീസ്റ്റോർ (Restore)</span>
+                            </div>
+                            <p className={`text-xs mt-1 leading-snug ${isDark ? "text-slate-300" : "text-slate-600"}`}>
+                              JSON ഫയൽ പരിശോധിച്ച് വേണ്ട ആപ്പുകൾ മാത്രം തിരികെ ലോഡ് ചെയ്യുക.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenDataManagement?.("restore")}
+                            className="w-full min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+                          >
+                            <Upload className="w-4 h-4 shrink-0" />
+                            <span>റീസ്റ്റോർ തുറക്കുക</span>
+                          </button>
+                        </div>
+
+                        <div
+                          className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                            isDark ? "bg-rose-950/25 border-rose-800/70" : "bg-rose-50/70 border-rose-200"
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center gap-2 font-extrabold text-xs text-rose-700 dark:text-rose-300">
+                              <ShieldAlert className="w-4 h-4 shrink-0" />
+                              <span>ഫാക്ടറി റീസെറ്റ് (Danger Zone)</span>
+                            </div>
+                            <p className={`text-xs mt-1 leading-snug ${isDark ? "text-rose-200/80" : "text-rose-900/80"}`}>
+                              തിരഞ്ഞെടുത്ത ആപ്പുകളിലെ ഡാറ്റ മാത്രം അപകട മുന്നറിയിപ്പോടെ മായ്ക്കുക.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenDataManagement?.("reset")}
+                            className="w-full min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>റീസെറ്റ് തുറക്കുക</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>

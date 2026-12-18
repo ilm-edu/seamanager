@@ -41,7 +41,7 @@ interface SettingsTabProps {
   onSaveCloudBackup: () => void;
   onOpenAuthModal: () => void;
   onOpenCentralHubProfile: () => void;
-  onOpenCentralHubSection?: (section: "profile" | "divisions" | "security" | "teams" | "meelad") => void;
+  onOpenCentralHubSection?: (section: "profile" | "divisions" | "security" | "teams" | "meelad" | "data") => void;
   onOpenTimetableModal: () => void;
   studentsCount: number;
   hallsCount: number;
@@ -705,7 +705,7 @@ export default function SettingsTab({
             </div>
           </section>
 
-          {/* 6. DANGER ZONE (Factory Reset) */}
+          {/* 6. DANGER ZONE (Factory Reset & Central Hub Data Management) */}
           <section className="bg-rose-50/50 rounded-2xl p-5 border border-rose-200 space-y-3.5">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
@@ -714,27 +714,41 @@ export default function SettingsTab({
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-bold text-rose-950 leading-tight">
                   {lang === "ml"
-                    ? "ഡാറ്റ റീസെറ്റ് (Danger Zone)"
-                    : "Data Reset (Danger Zone)"}
+                    ? "ബാക്കപ്പ് & ഡാറ്റ റീസെറ്റ് (Central Hub)"
+                    : "Backup & Data Reset (Central Hub)"}
                 </h2>
                 <p className="text-xs text-rose-800/80 mt-0.5 leading-relaxed">
                   {lang === "ml"
-                    ? "പുതിയ അധ്യയന വർഷത്തിനായി ഈ മദ്റസയിലെ കുട്ടികളുടെയും ഹാളുകളുടെയും വിവരങ്ങൾ പൂർണ്ണമായി മായ്ക്കാം."
-                    : "Permanently clear workspace students, halls, and seating data for a fresh academic year."}
+                    ? "ബാക്കപ്പ്, റീസ്റ്റോർ, ഫാക്ടറി റീസെറ്റ് എന്നിവ സെൻട്രൽ ഹബ്ബിലാണ് നിയന്ത്രിക്കുന്നത്. ആവശ്യമുള്ള ആപ്പുകൾ ടിക്ക് ചെയ്ത് സുരക്ഷിതമായി റീസെറ്റ് ചെയ്യാം."
+                    : "Backup, Restore and Factory Reset are centrally managed via Central Hub with per-app checkboxes."}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenFactoryResetModal}
-              className="w-full min-h-[44px] px-4 py-2.5 bg-white hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 hover:border-rose-600 text-xs sm:text-sm font-bold rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Trash2 className="w-4 h-4 shrink-0" />
-              <span>
-                {lang === "ml" ? "ഫാക്ടറി റീസെറ്റ്" : "Factory Reset"}
-              </span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {onOpenCentralHubSection && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCentralHubSection("data")}
+                  className="w-full min-h-[44px] px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs sm:text-sm font-bold rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Building2 className="w-4 h-4 shrink-0 text-emerald-700" />
+                  <span>
+                    {lang === "ml" ? "സെൻട്രൽ ഹബ് (ബാക്കപ്പ് & റീസ്റ്റോർ)" : "Central Hub Data Options"}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenFactoryResetModal}
+                className="w-full min-h-[44px] px-4 py-2.5 bg-white hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 hover:border-rose-600 text-xs sm:text-sm font-bold rounded-xl transition flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === "ml" ? "ഫാക്ടറി റീസെറ്റ്" : "Factory Reset"}
+                </span>
+              </button>
+            </div>
           </section>
         </div>
       </div>

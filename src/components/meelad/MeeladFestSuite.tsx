@@ -185,8 +185,17 @@ export const MeeladFestSuite: React.FC<MeeladFestSuiteProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
+              onClick={onBackToHub}
+              className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+              title="സെൻട്രൽ ഹബ്ബിലേക്ക് മടങ്ങുക"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">സെൻട്രൽ ഹബ്</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setIsSidebarOpen((v) => !v)}
-              className="lg:hidden min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0"
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0"
               aria-label="Toggle Menu"
             >
               <Menu className="w-5 h-5" />
