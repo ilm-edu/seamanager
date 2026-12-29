@@ -38,6 +38,61 @@ service cloud.firestore {
       );
     }
 
+    function normalizedAuthEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-zA-Z0-9_.-]', '_');
+    }
+
+    function isAuthorizedGoogleUsthad(ownerUid) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && ownerUid is string
+        && ownerUid.size() >= 1
+        && exists(/databases/$(database)/documents/institution_staff/$(ownerUid)/members/$(normalizedAuthEmailKey()))
+        && get(/databases/$(database)/documents/institution_staff/$(ownerUid)/members/$(normalizedAuthEmailKey())).data.active == true;
+    }
+
+    function isValidStaffMember(data, instId) {
+      return data.keys().hasAll(['email', 'usthadId', 'ownerUid', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'usthadId', 'name', 'ownerUid', 'assignedClasses', 'role', 'active', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.usthadId is string && data.usthadId.size() >= 1 && data.usthadId.size() <= 120
+        && (!('name' in data) || (data.name is string && data.name.size() <= 160))
+        && data.ownerUid is string && data.ownerUid == instId
+        && (!('assignedClasses' in data) || (data.assignedClasses is list && data.assignedClasses.size() <= 50))
+        && (!('role' in data) || (data.role is string && data.role in ['sadar', 'class_usthad', 'staff']))
+        && data.active is bool
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidUsthadInboxPatch(data, patchId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'instId', 'usthadId', 'pinDigest', 'patchType', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'instId', 'usthadId', 'usthadName', 'pinDigest', 'patchType', 'classKey', 'payload', 'createdAt'])
+        && data.id is string && data.id == patchId && data.id.size() >= 1 && data.id.size() <= 160
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160
+        && data.instId is string && data.instId.size() >= 1 && data.instId.size() <= 200
+        && data.usthadId is string && data.usthadId.size() >= 1 && data.usthadId.size() <= 120
+        && (!('usthadName' in data) || (data.usthadName is string && data.usthadName.size() <= 160))
+        && data.pinDigest is string && data.pinDigest.size() >= 16 && data.pinDigest.size() <= 128
+        && data.patchType is string && data.patchType in ['marks', 'attendance', 'tarbiyah', 'fees', 'pin_reset_approve']
+        && (!('classKey' in data) || (data.classKey is string && data.classKey.size() <= 80))
+        && data.payload is map && data.payload.size() <= 200
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidParentInboxEntry(data, entryId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'instId', 'studentId', 'entryType', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'instId', 'studentId', 'pinDigest', 'entryType', 'payload', 'createdAt'])
+        && data.id is string && data.id == entryId && data.id.size() >= 1 && data.id.size() <= 160
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160
+        && data.instId is string && data.instId.size() >= 1 && data.instId.size() <= 200
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 120
+        && (!('pinDigest' in data) || (data.pinDigest is string && data.pinDigest.size() <= 128))
+        && data.entryType is string && data.entryType in ['tarbiyah_tick', 'pin_reset_request']
+        && data.payload is map && data.payload.size() <= 100
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
     function canCreateOwnedDoc() {
       return isSignedIn() && (
         isSuperAdmin() ||
@@ -130,7 +185,7 @@ service cloud.firestore {
       return data.keys().hasAll(['classKey', 'ownerUid', 'records', 'updatedAt'])
         && data.keys().hasOnly(['classKey', 'ownerUid', 'records', 'updatedAt'])
         && data.classKey is string && data.classKey.size() >= 1 && data.classKey.size() <= 80
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid || isAuthorizedGoogleUsthad(data.ownerUid))
         && data.records is map
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
@@ -139,7 +194,7 @@ service cloud.firestore {
       return data.keys().hasAll(['classKey', 'ownerUid', 'entries', 'updatedAt'])
         && data.keys().hasOnly(['classKey', 'ownerUid', 'entries', 'term', 'termEntries', 'updatedAt'])
         && data.classKey is string && data.classKey.size() >= 1 && data.classKey.size() <= 80
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid || isAuthorizedGoogleUsthad(data.ownerUid))
         && data.entries is list && data.entries.size() <= 1000
         && (!('term' in data) || (data.term is string && data.term.size() <= 40))
         && (!('termEntries' in data) || data.termEntries is map)
@@ -154,7 +209,7 @@ service cloud.firestore {
           'examTitle', 'examTerm', 'examSettings', 'resultsClasses',
           'classSubmissions', 'resultsByTerm', 'tarbiyahCycle',
           'tarbiyahCyclesList', 'seatingSummary', 'dailySeatingSummary',
-          'meeladData', 'feeRules', 'updatedAt'
+          'meeladData', 'feeRules', 'usthadAuthMode', 'updatedAt'
         ])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 200
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 160 && (isSuperAdmin() || data.ownerUid == request.auth.uid)
@@ -179,6 +234,7 @@ service cloud.firestore {
         && (!('dailySeatingSummary' in data) || data.dailySeatingSummary is map)
         && (!('meeladData' in data) || data.meeladData is map)
         && (!('feeRules' in data) || (data.feeRules is list && data.feeRules.size() <= 100))
+        && (!('usthadAuthMode' in data) || (data.usthadAuthMode is string && data.usthadAuthMode in ['pin', 'google']))
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
     }
 
@@ -321,13 +377,15 @@ service cloud.firestore {
         allow get: if isValidMadrasaKey(docId) && isValidMadrasaKey(classId) && (
           isSuperAdmin() ||
           (exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
-           get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid) ||
+           (get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid ||
+            isAuthorizedGoogleUsthad(get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid))) ||
           (exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
            get(/databases/$(database)/documents/madrasa_results/$(docId)).data.isPubliclyPublished == true)
         );
         allow list: if isSignedIn() && (
           isSuperAdmin() ||
-          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+          ('ownerUid' in resource.data && isAuthorizedGoogleUsthad(resource.data.ownerUid))
         );
         allow create: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && isValidMadrasaResultClassSubdoc(request.resource.data)
@@ -339,9 +397,11 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && isValidMadrasaResultClassSubdoc(request.resource.data)
           && (isSuperAdmin() || (
-            canModifyOwnedDoc() &&
             exists(/databases/$(database)/documents/madrasa_results/$(docId)) &&
-            get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid
+            (
+              (canModifyOwnedDoc() && get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid == request.auth.uid) ||
+              (resource != null && request.resource.data.ownerUid == resource.data.ownerUid && isAuthorizedGoogleUsthad(get(/databases/$(database)/documents/madrasa_results/$(docId)).data.ownerUid))
+            )
           ));
         allow delete: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && (isSuperAdmin() || (
@@ -371,11 +431,13 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId) && (
           isSuperAdmin() ||
           (exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
-           get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid)
+           (get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid ||
+            isAuthorizedGoogleUsthad(get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid)))
         );
         allow list: if isSignedIn() && (
           isSuperAdmin() ||
-          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid)
+          ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid) ||
+          ('ownerUid' in resource.data && isAuthorizedGoogleUsthad(resource.data.ownerUid))
         );
         allow create: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && isValidTarbiyahClassSubdoc(request.resource.data)
@@ -387,9 +449,11 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && isValidTarbiyahClassSubdoc(request.resource.data)
           && (isSuperAdmin() || (
-            canModifyOwnedDoc() &&
             exists(/databases/$(database)/documents/tarbiyah_cycles/$(docId)) &&
-            get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid
+            (
+              (canModifyOwnedDoc() && get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid == request.auth.uid) ||
+              (resource != null && request.resource.data.ownerUid == resource.data.ownerUid && isAuthorizedGoogleUsthad(get(/databases/$(database)/documents/tarbiyah_cycles/$(docId)).data.ownerUid))
+            )
           ));
         allow delete: if isSignedIn() && isValidMadrasaKey(docId) && isValidMadrasaKey(classId)
           && (isSuperAdmin() || (
@@ -406,6 +470,58 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidMadrasaKey(snapshotId) && canCreateOwnedDoc() && isValidPortalSnapshot(request.resource.data);
       allow update: if isSignedIn() && isValidMadrasaKey(snapshotId) && canModifyOwnedDoc() && isValidPortalSnapshot(request.resource.data);
       allow delete: if isSignedIn() && isValidMadrasaKey(snapshotId) && canDeleteOwnedDoc();
+    }
+
+    match /institution_staff/{instId}/members/{emailKey} {
+      allow get: if isSignedIn() && isValidId(instId) && isValidId(emailKey) && (
+        isSuperAdmin() ||
+        request.auth.uid == instId ||
+        (request.auth.token.email_verified == true && request.auth.token.email != null && normalizedAuthEmailKey() == emailKey)
+      );
+      allow list: if isSignedIn() && isValidId(instId) && (isSuperAdmin() || request.auth.uid == instId);
+      allow create: if isSignedIn() && isValidId(instId) && isValidId(emailKey) && (isSuperAdmin() || request.auth.uid == instId) && isValidStaffMember(request.resource.data, instId);
+      allow update: if isSignedIn() && isValidId(instId) && isValidId(emailKey) && (isSuperAdmin() || request.auth.uid == instId) && isValidStaffMember(request.resource.data, instId);
+      allow delete: if isSignedIn() && isValidId(instId) && isValidId(emailKey) && (isSuperAdmin() || request.auth.uid == instId);
+    }
+
+    match /portal_inbox_usthad/{patchId} {
+      allow get: if isSignedIn() && isValidId(patchId) && (
+        isSuperAdmin() ||
+        (resource != null && resource.data.ownerUid == request.auth.uid) ||
+        (resource != null && isAuthorizedGoogleUsthad(resource.data.ownerUid))
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAuthorizedGoogleUsthad(resource.data.ownerUid)
+      );
+      allow create: if isValidId(patchId) && isValidUsthadInboxPatch(request.resource.data, patchId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(patchId) && (
+        isSuperAdmin() ||
+        (resource != null && resource.data.ownerUid == request.auth.uid) ||
+        (resource != null && isAuthorizedGoogleUsthad(resource.data.ownerUid))
+      );
+    }
+
+    match /portal_inbox_parent/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && (
+        isSuperAdmin() ||
+        (resource != null && resource.data.ownerUid == request.auth.uid) ||
+        (resource != null && isAuthorizedGoogleUsthad(resource.data.ownerUid))
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAuthorizedGoogleUsthad(resource.data.ownerUid)
+      );
+      allow create: if isValidId(entryId) && isValidParentInboxEntry(request.resource.data, entryId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(entryId) && (
+        isSuperAdmin() ||
+        (resource != null && resource.data.ownerUid == request.auth.uid) ||
+        (resource != null && isAuthorizedGoogleUsthad(resource.data.ownerUid))
+      );
     }
 
     match /suggestions/{docId} {

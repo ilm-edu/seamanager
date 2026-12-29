@@ -104,10 +104,13 @@ export function UsthadTabulationRegisterSheet({
   const passPct = appeared > 0 ? Math.round((passed / appeared) * 100) : 0;
 
   return (
-    <div className="bg-white text-slate-900 border border-slate-300 rounded-3xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none">
+    <div
+      id="real-print-content"
+      className="printable-paper-sheet bg-white text-slate-900 border border-slate-300 rounded-3xl p-4 sm:p-8 space-y-5 print:p-2 print:border-none print:rounded-none"
+    >
       {/* Official Madrasa Header */}
       <div className="text-center border-b-2 border-slate-800 pb-4 space-y-1">
-        <p className="text-[10px] font-black text-slate-600 uppercase tracking-widest">
+        <p className="text-[11px] font-black text-slate-600 tracking-wider">
           OFFICIAL EXAMINATION TABULATION REGISTER
         </p>
         <h2 className="text-xl sm:text-2xl font-black text-slate-950 font-display">
@@ -144,7 +147,7 @@ export function UsthadTabulationRegisterSheet({
                 return (
                   <th key={sub} className="p-2 border border-slate-300 text-center min-w-[66px]">
                     <span className="block font-bold">{sub}</span>
-                    <span className="text-[9px] font-mono text-slate-600 block tabular-nums">
+                    <span className="text-[11px] font-mono text-slate-600 block tabular-nums">
                       ({maxMark}|P:{passMark})
                     </span>
                   </th>
@@ -185,14 +188,14 @@ export function UsthadTabulationRegisterSheet({
                       key={sub}
                       className={`p-2 border border-slate-300 text-center font-mono font-bold tabular-nums ${
                         isAbs
-                          ? "bg-rose-50/70 text-rose-700"
+                          ? "bg-amber-50/70 text-amber-800"
                           : isFail
                           ? "bg-rose-50 text-rose-700"
                           : "text-slate-900"
                       }`}
                     >
                       {isAbs ? "AB" : mark === undefined || mark === null ? "—" : mark}
-                      {isFail && <span className="block text-[8px] font-bold">FAIL</span>}
+                      {isFail && <span className="block text-[11px] font-bold">തോറ്റു</span>}
                     </td>
                   );
                 })}
@@ -230,26 +233,26 @@ export function UsthadTabulationRegisterSheet({
       {/* Summary Stats Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 border border-slate-400 p-3.5 rounded-xl text-xs bg-slate-50 tabular-nums">
         <div>
-          <span className="text-slate-600 block text-[10px]">ആകെ കുട്ടികൾ</span>
+          <span className="text-slate-600 block text-[11px]">ആകെ കുട്ടികൾ</span>
           <strong className="font-mono text-sm">{students.length}</strong>
         </div>
         <div>
-          <span className="text-slate-600 block text-[10px]">എഴുതിയവർ</span>
+          <span className="text-slate-600 block text-[11px]">എഴുതിയവർ</span>
           <strong className="font-mono text-sm">{appeared}</strong>
         </div>
         <div>
-          <span className="text-slate-600 block text-[10px]">ജയിച്ചവർ / തോറ്റവർ</span>
+          <span className="text-slate-600 block text-[11px]">ജയിച്ചവർ / തോറ്റവർ</span>
           <strong className="font-mono text-sm">
             <span className="text-emerald-700">{passed} ജയിച്ചു</span> /{" "}
             <span className="text-rose-700">{failed} തോറ്റു</span>
           </strong>
         </div>
         <div>
-          <span className="text-slate-600 block text-[10px]">വിത്ത്ഹെൽഡ്</span>
+          <span className="text-slate-600 block text-[11px]">വിത്ത്ഹെൽഡ്</span>
           <strong className="font-mono text-sm text-amber-700">{withheld}</strong>
         </div>
         <div>
-          <span className="text-slate-600 block text-[10px]">വിജയ ശതമാനം</span>
+          <span className="text-slate-600 block text-[11px]">വിജയ ശതമാനം</span>
           <strong className="font-mono text-base text-slate-950">{passPct}%</strong>
         </div>
       </div>

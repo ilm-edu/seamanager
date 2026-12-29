@@ -52,6 +52,7 @@ import {
   TarbiyahQuestion,
   TarbiyahQuestionCadence,
   TarbiyahCadenceBucketKey,
+  TarbiyahNamazDetailRecord,
   StudentSeatingSummary,
   verifyStrictStudentPin,
   deriveStudentPin,
@@ -109,15 +110,22 @@ import {
   TarbiyahUpcomingSlotInfo,
   resolveParentCadenceUrgentCountdown,
   buildParentProgramDayCalendar,
+  evaluateDateLockStatus,
+  formatQuestionSpecialSummaryMl,
 } from "../utils/tarbiyahCadence";
 import { ParentProgramCalendarPanel } from "./tarbiyah/ParentProgramCalendarPanel";
 import { ParentTarbiyahSwipeDeck } from "./tarbiyah/ParentTarbiyahSwipeDeck";
+import { ParentVictoryDashboard } from "./tarbiyah/ParentVictoryDashboard";
 import {
   loadTarbiyahV2Store,
   saveTarbiyahV2StoreLocally,
 } from "../utils/tarbiyahStore";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
+import {
+  readPortalSnapshotAuthMode,
+  submitParentInboxEntryToFirestore,
+} from "../utils/serverlessPortalSync";
 import {
   withAsyncTimeout,
   fetchWithWakeupRetry as sharedFetchWithWakeupRetry,
@@ -852,6 +860,10 @@ export default function ParentPortal({
   const [tarParentName, setTarParentName] = useState<string>("");
   const [tarScores, setTarScores] = useState<Record<string, number>>({});
   const [tarBonusChecked, setTarBonusChecked] = useState<Record<string, boolean>>({});
+  const [tarChecklistSelections, setTarChecklistSelections] = useState<Record<string, string[]>>({});
+  const [tarNamazDetails, setTarNamazDetails] = useState<Record<string, TarbiyahNamazDetailRecord>>({});
+  const [tarQuestionCompletion, setTarQuestionCompletion] = useState<Record<string, boolean>>({});
+  const [victoryCelebrateNonce, setVictoryCelebrateNonce] = useState<number>(0);
   const [tarDeclaration, setTarDeclaration] = useState<boolean>(false);
   const [tarSubmitting, setTarSubmitting] = useState<boolean>(false);
   const [confirmTarSubmitOpen, setConfirmTarSubmitOpen] = useState<boolean>(false);
@@ -1717,56 +1729,12 @@ export default function ParentPortal({
 
       if (!shouldForceDemoSandbox && isDirCacheFresh && !cancelled) {
         if (applyServerDirJson(cachedDir)) {
-          // Even when serving cached directory (<15m), silently wake sleeping server so PIN login / refresh is instant
-          void wakeUpServerInBackground();
           return;
         }
       }
 
       if (!shouldForceDemoSandbox) {
-        try {
-          const reqHeaders: Record<string, string> = {};
-          if (cachedDir?.etag && !isDeepLinkedStudentMissingFromCache) {
-            reqHeaders["If-None-Match"] = cachedDir.etag;
-          }
-          const res = await fetchWithWakeupRetry(
-            `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/directory`,
-            Object.keys(reqHeaders).length > 0 ? { headers: reqHeaders } : undefined,
-            (st) => setDirectoryLoadingStatus(st)
-          );
-          if (res.status === 304 && cachedDir && !cancelled) {
-            try {
-              localStorage.setItem(dirCacheKey, JSON.stringify({ ...cachedDir, cachedAt: Date.now() }));
-            } catch {}
-            if (applyServerDirJson(cachedDir)) {
-              return;
-            }
-          }
-          if (res.ok) {
-            const json = await res.json();
-            if (json.success && json.exists && !cancelled) {
-              if (applyServerDirJson(json)) {
-                try {
-                  localStorage.setItem(
-                    dirCacheKey,
-                    JSON.stringify({
-                      ...json,
-                      etag: res.headers.get("etag") || cachedDir?.etag || "",
-                      cachedAt: Date.now(),
-                    })
-                  );
-                } catch {}
-                return;
-              }
-            }
-          }
-        } catch {
-          if (cachedDir && !cancelled && applyServerDirJson(cachedDir)) {
-            return;
-          }
-        }
-
-        // Firestore direct fallback (zero-PII snapshot first, then examMaster) whenever server is cold or returned 0 students
+        // Zero-server mode: Read zero-PII modular portal_snapshots directly from Firestore
         if (!cancelled && effectiveInstKey !== "demo_madrasa") {
           try {
             let resolvedInstId = effectiveInstKey;
@@ -2024,70 +1992,15 @@ export default function ParentPortal({
     };
   }, [effectiveInstKey, defaultMadrasaId, isDemoSandbox, instId, urlParams.inst, urlParams.madrasa, urlParams.cls, urlParams.division, urlParams.student, directoryRefreshNonce]);
 
-  // Restore stateless pst1 Parent Session Token automatically after page reload or >1hr server restart
-  const restoredSessionKeyRef = useRef<string>("");
+  // Zero-server mode: server pst1 token refresh retired
   useEffect(() => {
-    if (loadingDirectory) return;
     if (!effectiveInstKey || effectiveInstKey === "demo_madrasa") return;
-    if (dataSourceMode === "demo" || dataSourceMode === "local") return;
-    if (activeChildId || sessionToken) return;
-    if (restoredSessionKeyRef.current === effectiveInstKey) return;
+    if (loadingDirectory) return;
     const persisted = readPersistedParentSession(effectiveInstKey);
-    if (!persisted) return;
-    restoredSessionKeyRef.current = effectiveInstKey;
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionToken: persisted.token }),
-        });
-        if (cancelled) return;
-        if (res.status === 401) {
-          clearPersistedParentSession(effectiveInstKey);
-          return;
-        }
-        if (!res.ok) return;
-        const json = await res.json();
-        if (cancelled || !json?.success || !json.children || typeof json.children !== "object") return;
-        const childIds = Object.keys(json.children);
-        if (childIds.length === 0) return;
-
-        const nextTok = typeof json.sessionToken === "string" && json.sessionToken ? json.sessionToken : persisted.token;
-        const nextChildId = persisted.activeChildId && json.children[persisted.activeChildId] ? persisted.activeChildId : childIds[0];
-        if (typeof json.updatedAt === "string" && json.updatedAt) {
-          lastServerUpdatedAtRef.current = json.updatedAt;
-        }
-        if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
-        if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
-        if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
-        setDataSourceMode("server");
-        setSessionToken(nextTok);
-        savePersistedParentSession(effectiveInstKey, nextTok, nextChildId);
-        setLinkedChildren(json.children);
-        setActiveChildId(nextChildId);
-
-        if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
-          const appliedSet = new Set<string>(json.appliedPatchIds);
-          let removedAny = false;
-          childIds.forEach((cid) => {
-            readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
-              if (ob.patchId && appliedSet.has(ob.patchId)) {
-                removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
-                removedAny = true;
-              }
-            });
-          });
-          if (removedAny) setPendingOutboxNonce((n) => n + 1);
-        }
-      } catch {}
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadingDirectory, effectiveInstKey, dataSourceMode, activeChildId, sessionToken]);
+    if (persisted?.token && !persisted.token.startsWith("fs_") && !persisted.token.startsWith("local_")) {
+      clearPersistedParentSession(effectiveInstKey);
+    }
+  }, [loadingDirectory, effectiveInstKey]);
 
   const sortedClassList = useMemo(() => sortClassNames(Object.keys(directoryClasses)), [directoryClasses]);
 
@@ -2329,6 +2242,8 @@ export default function ParentPortal({
       const qs = (cycle.questions || []).filter(isTarbiyahParentQuestion);
       const nextScores: Record<string, number> = {};
       const nextBonus: Record<string, boolean> = {};
+      const nextChecklist: Record<string, string[]> = {};
+      const nextNamaz: Record<string, TarbiyahNamazDetailRecord> = {};
       const cleanPkOverride = typeof targetPkOverride === "string" ? targetPkOverride.trim() : "";
       qs.forEach((q) => {
         const bucket = getQuestionCadenceBucket(q);
@@ -2341,6 +2256,8 @@ export default function ParentPortal({
           if (periodEntry) {
             nextScores[q.id] = periodEntry.score ?? 0;
             if ((periodEntry.bonusScore || 0) > 0) nextBonus[q.id] = true;
+            if (Array.isArray(periodEntry.selectedChecklist)) nextChecklist[q.id] = periodEntry.selectedChecklist;
+            if (periodEntry.namazDetail) nextNamaz[q.id] = periodEntry.namazDetail;
           }
         } else {
           if (rec?.parentScores?.[q.id] !== undefined) {
@@ -2349,11 +2266,20 @@ export default function ParentPortal({
           if ((rec?.parentBonusScores?.[q.id] || 0) > 0) {
             nextBonus[q.id] = true;
           }
+          if (Array.isArray(rec?.parentChecklistSelections?.[q.id])) {
+            nextChecklist[q.id] = rec.parentChecklistSelections[q.id];
+          }
+          if (rec?.parentNamazDetails?.[q.id]) {
+            nextNamaz[q.id] = rec.parentNamazDetails[q.id];
+          }
         }
       });
       lastTarSyncKeyRef.current = `${studentId}_${cycle.id || "default"}_${cleanPkOverride || "cur"}`;
       setTarScores(nextScores);
       setTarBonusChecked(nextBonus);
+      setTarChecklistSelections(nextChecklist);
+      setTarNamazDetails(nextNamaz);
+      setTarQuestionCompletion({});
       setTarDeclaration(false);
       setTarParentName(rec?.parentEvaluatorName || fatherName || "");
     },
@@ -2578,85 +2504,8 @@ export default function ParentPortal({
         return;
       }
 
-      if (dataSourceMode === "server") {
-        const res = await fetchWithWakeupRetry(
-          `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              studentId: selectedStudentId,
-              enteredPin: enteredPin.trim(),
-            }),
-          },
-          (st) => setLoginStatusText(st)
-        );
-        const json = await res.json();
-        if (!res.ok || !json.success) {
-          setLoginError(json.error || "ലോഗിൻ പരാജയപ്പെട്ടു. ശരിയായ PIN നൽകുക.");
-          return;
-        }
-
-        const verifiedPinStr = enteredPin.trim();
-        verifiedPinsRef.current[json.data.student.id] = verifiedPinStr;
-        const tok = String(json.sessionToken || "");
-        if (typeof json.updatedAt === "string" && json.updatedAt) {
-          lastServerUpdatedAtRef.current = json.updatedAt;
-        }
-        setSessionToken(tok);
-        savePersistedParentSession(effectiveInstKey, tok, json.data.student.id);
-        if (json.siblingSecurityMode) setSiblingSecurityMode(json.siblingSecurityMode);
-        if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
-        if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
-        const payload = json.data as ScopedStudentPayload;
-        setLinkedChildren({ [payload.student.id]: payload });
-        setActiveChildId(payload.student.id);
-        setActiveTab("home");
-        setEnteredPin("");
-        showToast(`${payload.student.name} — പോർട്ടലിലേക്ക് സ്വാഗതം!`);
-      } else if (dataSourceMode === "firestore") {
-        // First try server login because server's resolveParentInstRecordAsync auto-hydrates from Firestore if needed
-        try {
-          const srvRes = await fetchWithWakeupRetry(
-            `/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                studentId: selectedStudentId,
-                enteredPin: enteredPin.trim(),
-              }),
-            },
-            (st) => setLoginStatusText(st)
-          );
-          if (srvRes.status !== 404 && srvRes.status !== 502 && srvRes.status !== 503) {
-            const srvJson = await srvRes.json();
-            if (!srvRes.ok || !srvJson.success) {
-              setLoginError(srvJson.error || "ലോഗിൻ പരാജയപ്പെട്ടു. ശരിയായ PIN നൽകുക.");
-              return;
-            }
-            verifiedPinsRef.current[srvJson.data.student.id] = enteredPin.trim();
-            setDataSourceMode("server");
-            const tok = String(srvJson.sessionToken || "");
-            if (typeof srvJson.updatedAt === "string" && srvJson.updatedAt) {
-              lastServerUpdatedAtRef.current = srvJson.updatedAt;
-            }
-            setSessionToken(tok);
-            savePersistedParentSession(effectiveInstKey, tok, srvJson.data.student.id);
-            if (srvJson.siblingSecurityMode) setSiblingSecurityMode(srvJson.siblingSecurityMode);
-            if (srvJson.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...srvJson.madrasa }));
-            if (Array.isArray(srvJson.usthads)) setMadrasaUsthads(srvJson.usthads);
-            const payload = srvJson.data as ScopedStudentPayload;
-            setLinkedChildren({ [payload.student.id]: payload });
-            setActiveChildId(payload.student.id);
-            setActiveTab("home");
-            setEnteredPin("");
-            showToast(`${payload.student.name} — പോർട്ടലിലേക്ക് സ്വാഗതം!`);
-            return;
-          }
-        } catch {
-          // Server unreachable — continue with direct Firestore verification fallback
-        }
+      if (dataSourceMode === "server" || dataSourceMode === "firestore") {
+        // Zero-server mode: verify directly against Firestore snapshot
         const now = Date.now();
         if (localFailTracker.lockUntil > now) {
           const secs = Math.ceil((localFailTracker.lockUntil - now) / 1000);
@@ -2788,134 +2637,12 @@ export default function ParentPortal({
     }
   };
 
-  const tryUpgradeFsSessionToServer = useCallback(
-    async (studentId: string, forceFresh: boolean = false): Promise<string | null> => {
-      if (dataSourceMode === "demo" || dataSourceMode === "local" || !effectiveInstKey) {
-        return null;
-      }
-      if (!forceFresh && sessionToken && !sessionToken.startsWith("fs_") && !sessionToken.startsWith("local_")) {
-        return sessionToken;
-      }
-      const savedPin = verifiedPinsRef.current[studentId];
-      if (savedPin === undefined) return null;
-      try {
-        const srvRes = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            studentId,
-            enteredPin: savedPin,
-          }),
-        });
-        if (!srvRes.ok) return null;
-        const srvJson = await srvRes.json();
-        if (!srvJson?.success || !srvJson?.sessionToken) return null;
-        setDataSourceMode("server");
-        const nextTok = String(srvJson.sessionToken);
-        setSessionToken(nextTok);
-        savePersistedParentSession(effectiveInstKey, nextTok, studentId);
-        return nextTok;
-      } catch {
-        return null;
-      }
-    },
-    [dataSourceMode, effectiveInstKey, sessionToken]
-  );
-
   const refreshParentPortalData = useCallback(async () => {
     setDirectoryRefreshNonce((n) => n + 1);
     setTimerRefreshTick((t) => t + 1);
 
     try {
-      if (dataSourceMode === "server" && sessionToken && effectiveInstKey) {
-        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionToken,
-            ...(lastServerUpdatedAtRef.current ? { lastKnownUpdatedAt: lastServerUpdatedAtRef.current } : {}),
-          }),
-        });
-        if (res.status === 401) {
-          clearPersistedParentSession(effectiveInstKey);
-          setSessionToken("");
-          setLinkedChildren({});
-          setActiveChildId("");
-          showToast("സെഷൻ കാലാവധി കഴിഞ്ഞു. വീണ്ടും ലോഗിൻ ചെയ്യുക.", "error");
-          return;
-        }
-        if (res.ok) {
-          const json = await res.json();
-          if (typeof json.updatedAt === "string" && json.updatedAt) {
-            lastServerUpdatedAtRef.current = json.updatedAt;
-          }
-          if (json.success && json.notModified) {
-            if (typeof json.sessionToken === "string" && json.sessionToken) {
-              setSessionToken(json.sessionToken);
-              savePersistedParentSession(effectiveInstKey, json.sessionToken, activeChildId);
-            }
-            if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
-              const appliedSet = new Set<string>(json.appliedPatchIds);
-              let removedAny = false;
-              Object.keys(linkedChildren).forEach((cid) => {
-                readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
-                  if (ob.patchId && appliedSet.has(ob.patchId)) {
-                    removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
-                    removedAny = true;
-                  }
-                });
-              });
-              if (removedAny) setPendingOutboxNonce((n) => n + 1);
-            }
-            showToast("ഏറ്റവും പുതിയ വിവരങ്ങൾ ഇതിനകം ലഭ്യമാണ്!");
-            return;
-          }
-          if (json.success && json.children && typeof json.children === "object") {
-            if (typeof json.sessionToken === "string" && json.sessionToken) {
-              setSessionToken(json.sessionToken);
-              savePersistedParentSession(effectiveInstKey, json.sessionToken, activeChildId);
-            }
-            if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
-            if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
-            setLinkedChildren((prev) => ({ ...prev, ...json.children }));
-            if (Array.isArray(json.appliedPatchIds) && json.appliedPatchIds.length > 0) {
-              const appliedSet = new Set<string>(json.appliedPatchIds);
-              let removedAny = false;
-              Object.keys(json.children).forEach((cid) => {
-                readParentTarbiyahOutboxesForStudent(effectiveInstKey, cid).forEach((ob) => {
-                  if (ob.patchId && appliedSet.has(ob.patchId)) {
-                    removeParentTarbiyahOutbox(effectiveInstKey, ob.studentId, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
-                    removedAny = true;
-                  }
-                });
-              });
-              if (removedAny) setPendingOutboxNonce((n) => n + 1);
-            }
-            showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
-            return;
-          }
-        }
-      } else if (dataSourceMode === "firestore" && effectiveInstKey && activeChild) {
-        try {
-          const upgradedTok = await tryUpgradeFsSessionToServer(activeChild.student.id);
-          if (upgradedTok) {
-            const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/refresh`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ sessionToken: upgradedTok }),
-            });
-            if (res.ok) {
-              const json = await res.json();
-              if (json.success && json.children && typeof json.children === "object") {
-                if (json.madrasa) setMadrasaMeta((prev) => ({ ...prev, ...json.madrasa }));
-                if (Array.isArray(json.usthads)) setMadrasaUsthads(json.usthads);
-                setLinkedChildren((prev) => ({ ...prev, ...json.children }));
-                showToast("പുതിയ വിവരങ്ങൾ അപ്‌ഡേറ്റ് ചെയ്തു!");
-                return;
-              }
-            }
-          }
-        } catch {}
+      if ((dataSourceMode === "server" || dataSourceMode === "firestore") && effectiveInstKey && activeChild) {
 
         const resolvedId = firestoreFallbackDocRef.current?.instId || effectiveInstKey;
         const modularRefresh = await fetchModularPortalSnapshotFromFirestore(
@@ -2956,7 +2683,7 @@ export default function ParentPortal({
     } catch {
       showToast("വിവരങ്ങൾ പുതുക്കാനായില്ല. ഇന്റർനെറ്റ് പരിശോധിക്കുക.", "error");
     }
-  }, [activeChild, activeChildId, buildFirestoreScopedPayload, buildLocalScopedPayload, dataSourceMode, effectiveInstKey, linkedChildren, sessionToken, showToast, tryUpgradeFsSessionToServer]);
+  }, [activeChild, activeChildId, buildFirestoreScopedPayload, buildLocalScopedPayload, dataSourceMode, effectiveInstKey, linkedChildren, sessionToken, showToast]);
 
   const lastTarbiyahTabRefreshRef = useRef<number>(0);
   useEffect(() => {
@@ -2979,6 +2706,9 @@ export default function ParentPortal({
     setSelectedResultTerm("");
     setTarScores({});
     setTarBonusChecked({});
+    setTarChecklistSelections({});
+    setTarNamazDetails({});
+    setTarQuestionCompletion({});
     setTarDeclaration(false);
     setTarParentName("");
     setConfirmTarSubmitOpen(false);
@@ -3037,21 +2767,24 @@ export default function ParentPortal({
         return;
       }
       if (dataSourceMode === "server" || dataSourceMode === "firestore") {
-        const res = await fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/reset-pin`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            studentId: resetStudentId,
+        // Zero-server mode: submit PIN reset request directly to Firestore portal_inbox_parent
+        const meta = await readPortalSnapshotAuthMode(effectiveInstKey);
+        const targetOwnerUid = meta.ownerUid || effectiveInstKey;
+        const inboxRes = await submitParentInboxEntryToFirestore({
+          ownerUid: targetOwnerUid,
+          instId: effectiveInstKey,
+          studentId: resetStudentId,
+          entryType: "pin_reset_request",
+          payload: {
             newPin: cleanPin,
-            sessionToken: sessionToken || undefined,
-            patchId: createClientPatchId("ppin"),
-          }),
+            requestedAt: new Date().toISOString(),
+          },
         });
-        const json = await res.json();
-        if (!res.ok || !json.success) {
-          setResetError(json.error || "PIN അപേക്ഷ സമർപ്പിക്കാൻ കഴിഞ്ഞില്ല.");
+        if (!inboxRes.ok) {
+          setResetError(inboxRes.error || "PIN അപേക്ഷ സമർപ്പിക്കാൻ കഴിഞ്ഞില്ല.");
           return;
         }
+
         applyPendingRequestLocally(cleanPin);
         setResetConfirmStep(true);
         showToast("PIN മാറ്റാനുള്ള അപേക്ഷ ഉസ്താദിന്റെ അംഗീകാരത്തിനായി സമർപ്പിച്ചു!", "success");
@@ -3317,64 +3050,34 @@ export default function ParentPortal({
             if (outboxReplayInFlightRef.current.has(replayKey)) continue;
             outboxReplayInFlightRef.current.add(replayKey);
             try {
-              let tokenToUse = workingToken;
-              if (!tokenToUse || tokenToUse.startsWith("fs_") || tokenToUse.startsWith("local_")) {
-                const upgraded = await tryUpgradeFsSessionToServer(child.student.id);
-                if (upgraded) {
-                  tokenToUse = upgraded;
-                  workingToken = upgraded;
-                } else {
-                  if (ob.pendingRetry) failedPending++;
-                  continue;
-                }
-              }
-
-              const sendTarbiyahPost = (tok: string) =>
-                fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    sessionToken: tok,
-                    studentId: ob.studentId,
-                    cycleId: matchedCycle.id || ob.cycleId,
-                    cadenceFilter: ob.cadenceFilter,
-                    ...(ob.targetPeriodKey ? { targetPeriodKey: ob.targetPeriodKey } : {}),
-                    ...(ob.patchId ? { patchId: ob.patchId } : {}),
-                    parentName: ob.parentName,
-                    parentScores: ob.parentScores,
-                    bonusCheckedMap: ob.bonusCheckedMap,
-                    declarationAccepted: ob.declarationAccepted,
-                  }),
+              const meta = await readPortalSnapshotAuthMode(effectiveInstKey);
+              const targetOwnerUid = meta.ownerUid || effectiveInstKey;
+              const inboxRes = await submitParentInboxEntryToFirestore({
+                ownerUid: targetOwnerUid,
+                instId: effectiveInstKey,
+                studentId: ob.studentId,
+                entryType: "tarbiyah_tick",
+                payload: {
+                  cycleId: matchedCycle.id || ob.cycleId,
+                  cadenceFilter: ob.cadenceFilter,
+                  ...(ob.targetPeriodKey ? { targetPeriodKey: ob.targetPeriodKey } : {}),
+                  ...(ob.patchId ? { patchId: ob.patchId } : {}),
+                  parentName: ob.parentName,
+                  parentScores: ob.parentScores,
+                  bonusCheckedMap: ob.bonusCheckedMap,
+                  declarationAccepted: ob.declarationAccepted,
+                  classLevel: child.student.classLevel || "",
+                  division: child.student.division || "All",
+                  submittedAt: ob.submittedAt || new Date().toISOString(),
+                },
+              });
+              if (inboxRes.ok) {
+                saveParentTarbiyahOutbox(effectiveInstKey, {
+                  ...ob,
+                  pendingRetry: false,
                 });
-
-              let res = await sendTarbiyahPost(tokenToUse);
-              if (res.status === 401) {
-                const reAuthToken = await tryUpgradeFsSessionToServer(child.student.id, true);
-                if (reAuthToken) {
-                  workingToken = reAuthToken;
-                  res = await sendTarbiyahPost(reAuthToken);
-                }
-              }
-
-              if (res.status >= 400 && res.status < 500) {
-                removeParentTarbiyahOutbox(effectiveInstKey, child.student.id, ob.cycleId, ob.cadenceFilter, ob.targetPeriodKey);
                 setPendingOutboxNonce((n) => n + 1);
-                continue;
-              }
-              if (res.ok) {
-                const json = await res.json();
-                if (json.success && json.record) {
-                  applySavedTarbiyahRecordToState(child, matchedCycle.id || ob.cycleId, json.record);
-                  saveParentTarbiyahOutbox(effectiveInstKey, {
-                    ...ob,
-                    submittedAt: json.record.parentEvaluatedAt || ob.submittedAt,
-                    pendingRetry: false,
-                  });
-                  setPendingOutboxNonce((n) => n + 1);
-                  restoredAny = true;
-                } else if (ob.pendingRetry) {
-                  failedPending++;
-                }
+                restoredAny = true;
               } else if (ob.pendingRetry) {
                 failedPending++;
               }
@@ -3412,7 +3115,6 @@ export default function ParentPortal({
     sessionToken,
     linkedChildren,
     applySavedTarbiyahRecordToState,
-    tryUpgradeFsSessionToServer,
     showToast,
   ]);
 
@@ -3459,6 +3161,21 @@ export default function ParentPortal({
       setConfirmTarSubmitOpen(false);
       setPendingSubmitCadence(null);
       showToast("🔒 സദർ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്ത തീയതിയിൽ മാറ്റങ്ങൾ വരുത്താനാകില്ല.", "error");
+      return;
+    }
+
+    const submitDateKey =
+      effectiveTargetPeriodKey ||
+      (isPeriodicBucket(submitCadence)
+        ? resolveActivePeriodKeyForQuestion(activeTarbiyahCycle as Partial<TarbiyahCycle>, submitCadence, "parent")
+        : "");
+    if (
+      submitDateKey &&
+      evaluateDateLockStatus(activeTarbiyahCycle as Partial<TarbiyahCycle>, submitDateKey, "parent").isLocked
+    ) {
+      setConfirmTarSubmitOpen(false);
+      setPendingSubmitCadence(null);
+      showToast("🔒 ഈ തീയതി സദർ ഉസ്താദ് ലോക്ക് ചെയ്തിരിക്കുകയാണ്. മാറ്റങ്ങൾ അനുവദനീയമല്ല.", "error");
       return;
     }
 
@@ -3541,6 +3258,8 @@ export default function ParentPortal({
         side: "parent",
         periodBaseScores: scopedScores,
         periodBonusChecked: scopedBonus,
+        periodChecklistSelections: tarChecklistSelections,
+        periodNamazDetails: tarNamazDetails,
         cadenceFilter: submitCadence,
         ...(effectiveTargetPeriodKey ? { targetPeriodKeyOverride: effectiveTargetPeriodKey } : {}),
         studentMeta: {
@@ -3585,93 +3304,49 @@ export default function ParentPortal({
         saveParentTarbiyahOutbox(effectiveInstKey, outboxDraft);
         setPendingOutboxNonce((n) => n + 1);
 
-        let tokenForSubmit = sessionToken;
-        if (!tokenForSubmit || tokenForSubmit.startsWith("fs_") || tokenForSubmit.startsWith("local_")) {
-          const upgraded = await tryUpgradeFsSessionToServer(activeChild.student.id);
-          if (upgraded) {
-            tokenForSubmit = upgraded;
-          }
-        }
-
-        if (!tokenForSubmit || tokenForSubmit.startsWith("fs_") || tokenForSubmit.startsWith("local_")) {
-          const optimisticRec = buildOptimisticMergedRec();
-          applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
-          setActiveTargetPeriodKeyOverride("");
-          lastTarSyncKeyRef.current = "";
-          setIsTarbiyahFocusMode(false);
-          showToast(
-            "ഫോണിൽ സൂക്ഷിച്ചു — ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്. സർവർ ലഭ്യമാകുമ്പോൾ പച്ച ടിക്ക് (✓) ലഭിക്കും.",
-            "info"
-          );
-          return;
-        }
-
-        const postTarbiyah = (tok: string) =>
-          fetchWithWakeupRetry(`/api/parent-portal/${encodeURIComponent(effectiveInstKey)}/tarbiyah`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sessionToken: tok,
-              studentId: activeChild.student.id,
-              cycleId: targetCycleId,
-              cadenceFilter: submitCadence,
-              ...(effectiveTargetPeriodKey ? { targetPeriodKey: effectiveTargetPeriodKey } : {}),
-              patchId: outboxPatchId,
-              parentName: pName,
-              parentScores: scopedScores,
-              bonusCheckedMap: scopedBonus,
-              declarationAccepted: tarDeclaration,
-            }),
-          });
-
-        let res = await postTarbiyah(tokenForSubmit);
-        if (res.status === 401) {
-          const freshTok = await tryUpgradeFsSessionToServer(activeChild.student.id, true);
-          if (freshTok) {
-            res = await postTarbiyah(freshTok);
-          }
-        }
-
-        let json: any = {};
-        try {
-          json = await res.json();
-        } catch {}
-        if (res.status >= 400 && res.status < 500) {
-          removeParentTarbiyahOutbox(
-            effectiveInstKey,
-            activeChild.student.id,
-            outboxKeyCycleId,
-            submitCadence,
-            effectiveTargetPeriodKey
-          );
-          setPendingOutboxNonce((n) => n + 1);
-          showToast(json.error || "തർബിയ്യത്ത് സേവ് ചെയ്യാനായില്ല.", "error");
-          return;
-        }
-        if (!res.ok || !json.success || !json.record) {
-          const optimisticRec = buildOptimisticMergedRec();
-          applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
-          setActiveTargetPeriodKeyOverride("");
-          lastTarSyncKeyRef.current = "";
-          setIsTarbiyahFocusMode(false);
-          showToast(
-            "ഫോണിൽ സൂക്ഷിച്ചു — സർവർ തിരക്കിലായതിനാൽ ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്.",
-            "info"
-          );
-          return;
-        }
-        const savedRec = json.record as StudentTarbiyahRecord;
-        saveParentTarbiyahOutbox(effectiveInstKey, {
-          ...outboxDraft,
-          submittedAt: savedRec.parentEvaluatedAt || submittedAtIso,
-          pendingRetry: false,
+        // Zero-server mode: submit directly to create-only Firestore portal_inbox_parent drop-box
+        const meta = await readPortalSnapshotAuthMode(effectiveInstKey);
+        const targetOwnerUid = meta.ownerUid || effectiveInstKey;
+        const inboxRes = await submitParentInboxEntryToFirestore({
+          ownerUid: targetOwnerUid,
+          instId: effectiveInstKey,
+          studentId: activeChild.student.id,
+          entryType: "tarbiyah_tick",
+          payload: {
+            cycleId: targetCycleId,
+            cadenceFilter: submitCadence,
+            ...(effectiveTargetPeriodKey ? { targetPeriodKey: effectiveTargetPeriodKey } : {}),
+            patchId: outboxPatchId,
+            parentName: pName,
+            parentScores: scopedScores,
+            bonusCheckedMap: scopedBonus,
+            declarationAccepted: tarDeclaration,
+            classLevel: activeChild.student.classLevel || "",
+            division: activeChild.student.division || "All",
+            submittedAt: submittedAtIso,
+          },
         });
-        setPendingOutboxNonce((n) => n + 1);
-        applySavedTarbiyahRecordToState(activeChild, targetCycleId, savedRec);
+        const optimisticRec = buildOptimisticMergedRec();
+        applySavedTarbiyahRecordToState(activeChild, targetCycleId, optimisticRec);
         setActiveTargetPeriodKeyOverride("");
         lastTarSyncKeyRef.current = "";
-        openReceiptForCycle(activeTarbiyahCycle, savedRec, receiptSummary, true);
-        showToast(`സർവറിൽ സേവ് ആയി! ${receiptSummary.labelMl} വിഭാഗം സമർപ്പിച്ചു.`, "success");
+        setIsTarbiyahFocusMode(false);
+        if (inboxRes.ok) {
+          saveParentTarbiyahOutbox(effectiveInstKey, {
+            ...outboxDraft,
+            submittedAt: submittedAtIso,
+            pendingRetry: false,
+          });
+          setPendingOutboxNonce((n) => n + 1);
+          openReceiptForCycle(activeTarbiyahCycle, optimisticRec, receiptSummary, true);
+          showToast(`സദർ ഇൻബോക്സിൽ സേവ് ആയി! ${receiptSummary.labelMl} വിഭാഗം സമർപ്പിച്ചു.`, "success");
+        } else {
+          showToast(
+            "ഫോണിൽ സൂക്ഷിച്ചു — ക്ലൗഡ് സിങ്ക് ബാക്കിയാണ്. ഇന്റർനെറ്റ് ലഭ്യമാകുമ്പോൾ പച്ച ടിക്ക് (✓) ലഭിക്കും.",
+            "info"
+          );
+        }
+        return;
       } else {
         // Local v2 store fallback
         const rawReg = localStorage.getItem(HUB_KEYS.MADRASA_REG_NO)?.trim();
@@ -6506,9 +6181,39 @@ export default function ParentPortal({
                                       })}
                                     </div>
                                   )}
+                                  {!isActiveCatPendingSync && (
+                                    <ParentVictoryDashboard
+                                      cycle={tc as Partial<TarbiyahCycle>}
+                                      record={rec}
+                                      studentName={activeChild.student.name}
+                                      hidePoints={
+                                        tc.showPointsInParentPortal === false ||
+                                        tc.resultPublishConfig?.showParentPoints === false
+                                      }
+                                      sfxMuted={gamifiedSfxMuted}
+                                      onToggleMute={toggleGamifiedMute}
+                                      celebrateNonce={victoryCelebrateNonce}
+                                      timerRefreshTick={timerRefreshTick}
+                                      onRefreshPortal={refreshParentPortalData}
+                                      canEditEntry={
+                                        Boolean(tc.allowParentEditBeforeDeadline) &&
+                                        !activeCatEval?.isCurrentPeriodPublishLocked &&
+                                        !evaluateDateLockStatus(tc as Partial<TarbiyahCycle>, activePk, "parent").isLocked
+                                      }
+                                      onEditEntry={() => {
+                                        if (isPeriodicBucket(curCad)) {
+                                          openPastPeriodEditForCycle(tc, activePk);
+                                        } else {
+                                          setIsTarbiyahFocusMode(true);
+                                        }
+                                      }}
+                                    />
+                                  )}
                                   {renderPastHistoryBox()}
                                 </div>
-                              ) : !isEditingUnlockedPastPeriod && isEntryLocked ? (
+                              ) : !isEditingUnlockedPastPeriod &&
+                                (isEntryLocked ||
+                                  evaluateDateLockStatus(tc as Partial<TarbiyahCycle>, activePk, "parent").isLocked) ? (
                                 <div className="space-y-3">
                                   {renderCategorySelector()}
                                   {renderUnlockedPastDayBanner()}
@@ -6516,7 +6221,9 @@ export default function ParentPortal({
                                     <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
                                       <Lock className="w-4 h-4 text-amber-700 shrink-0" />
                                       <span>
-                                        {activeCatEval?.isCurrentPeriodPublishLocked
+                                        {evaluateDateLockStatus(tc as Partial<TarbiyahCycle>, activePk, "parent").isLocked
+                                          ? `ഈ തീയതി (${activePk}) സദർ ഉസ്താദ് ലോക്ക് ചെയ്തിരിക്കുകയാണ്.`
+                                          : activeCatEval?.isCurrentPeriodPublishLocked
                                           ? "സദർ ഉസ്താദ് ഈ തീയതിയിലെ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നു."
                                           : lockReason === "deadline_expired"
                                           ? `രക്ഷിതാക്കളുടെ മാർക്ക് എൻട്രി അവസാന സമയം (${deadlineText ? formatDeadlineDisplayMl(deadlineText) : ""}) കഴിഞ്ഞു.`
@@ -6524,7 +6231,9 @@ export default function ParentPortal({
                                       </span>
                                     </div>
                                     <p className="text-[11px] font-medium text-amber-800 leading-relaxed">
-                                      {activeCatEval?.isCurrentPeriodPublishLocked
+                                      {evaluateDateLockStatus(tc as Partial<TarbiyahCycle>, activePk, "parent").isLocked
+                                        ? "ലോക്ക് ചെയ്ത തീയതികളിൽ രക്ഷിതാക്കൾക്ക് പുതിയ എൻട്രി സമർപ്പിക്കാൻ കഴിയില്ല."
+                                        : activeCatEval?.isCurrentPeriodPublishLocked
                                         ? "പബ്ലിഷ് ചെയ്ത തീയതികളിൽ രക്ഷിതാക്കൾക്ക് പുതിയ മാറ്റങ്ങൾ സമർപ്പിക്കാൻ കഴിയില്ല."
                                         : "ഈ വിലയിരുത്തലിലേക്ക് ഇനി പുതിയ രേഖകൾ സമർപ്പിക്കാൻ കഴിയില്ല."}
                                     </p>
@@ -6619,12 +6328,25 @@ export default function ParentPortal({
                                             fixedOpen={effectiveFixedOpen}
                                             tarScores={tarScores}
                                             tarBonusChecked={tarBonusChecked}
+                                            tarChecklistSelections={tarChecklistSelections}
+                                            tarNamazDetails={tarNamazDetails}
+                                            questionCompletion={tarQuestionCompletion}
+                                            onQuestionCompletionChange={(qId, isComplete) =>
+                                              setTarQuestionCompletion((prev) => ({
+                                                ...prev,
+                                                [qId]: isComplete,
+                                              }))
+                                            }
                                             tarParentName={tarParentName}
                                             setTarParentName={setTarParentName}
                                             defaultParentNameFallback={activeChild.student.fatherName || "രക്ഷിതാവ്"}
                                             tarDeclaration={tarDeclaration}
                                             setTarDeclaration={setTarDeclaration}
                                             isGamifiedTerm={isGamifiedTerm}
+                                            hidePoints={
+                                              tc.showPointsInParentPortal === false ||
+                                              tc.resultPublishConfig?.showParentPoints === false
+                                            }
                                             catEarnedPts={Number(catEarnedPts.toFixed(2))}
                                             catMaxPts={Number(catMaxPts.toFixed(2))}
                                             tarSubmitting={tarSubmitting}
@@ -6657,6 +6379,21 @@ export default function ParentPortal({
                                               checkCatFullMilestone(nextScores, tarBonusChecked);
                                               setTarScores(nextScores);
                                             }}
+                                            onChecklistChange={(q, selectedKeys, totalScore) => {
+                                              setTarChecklistSelections((prev) => ({
+                                                ...prev,
+                                                [q.id]: selectedKeys,
+                                              }));
+                                              const nextScores = { ...tarScores, [q.id]: totalScore };
+                                              checkCatFullMilestone(nextScores, tarBonusChecked);
+                                              setTarScores(nextScores);
+                                            }}
+                                            onNamazDetailChange={(q, detail) => {
+                                              setTarNamazDetails((prev) => ({
+                                                ...prev,
+                                                [q.id]: detail,
+                                              }));
+                                            }}
                                             onToggleBonus={(q, next) => {
                                               const nextBonus = {
                                                 ...tarBonusChecked,
@@ -6667,6 +6404,7 @@ export default function ParentPortal({
                                             }}
                                             onSubmitCategory={() => {
                                               setPendingSubmitCadence(curCad);
+                                              setVictoryCelebrateNonce((n) => n + 1);
                                               handleConfirmSubmitTarbiyah(curCad);
                                             }}
                                           />
@@ -6727,8 +6465,14 @@ export default function ParentPortal({
                                     Boolean(categoryEvalsByCad.get("daily")?.fixedOpen.length) &&
                                     !categoryEvalsByCad.get("daily")?.isCategoryLocked
                                   }
+                                  allowMissedPastEntry={tc.allowBackdatedEntries !== false}
                                   unlockedTargetPeriodKey={unlockedTargetPkForCycle || undefined}
+                                  hidePoints={
+                                    tc.showPointsInParentPortal === false ||
+                                    tc.resultPublishConfig?.showParentPoints === false
+                                  }
                                   onEditUnlockedDay={(ymd) => openPastPeriodEditForCycle(tc, ymd)}
+                                  onEnterMissedDay={(ymd) => openPastPeriodEditForCycle(tc, ymd)}
                                   onJumpToTodayEntry={() => {
                                     setActiveTargetPeriodKeyOverride("");
                                     setActiveParentCadenceTab("daily");

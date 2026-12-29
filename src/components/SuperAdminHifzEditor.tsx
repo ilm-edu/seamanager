@@ -27,6 +27,8 @@ import { SavingButtonContent } from "./SavingProgressLabel";
 
 interface SuperAdminHifzEditorProps {
   onShowToast?: (msg: string, type?: "success" | "error") => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRequestConfirm?: (title: string, message: string, onConfirm: () => void) => void;
 }
 
 const CLASSES_1_TO_12 = Array.from({ length: 12 }, (_, i) => `Class ${i + 1}`);
@@ -36,13 +38,17 @@ interface MonthlySegmentDraft {
   rangeText: string;
 }
 
-export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEditorProps) {
+export default function SuperAdminHifzEditor({ onShowToast, onDirtyChange, onRequestConfirm }: SuperAdminHifzEditorProps) {
   const [syllabus, setSyllabus] = useState<HifzSyllabusData>(EMPTY_HIFZ_SYLLABUS);
   const [selectedClass, setSelectedClass] = useState<string>("Class 2");
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ text: string; type: "success" | "error" } | null>(null);
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsavedChanges);
+  }, [hasUnsavedChanges, onDirtyChange]);
 
   const [isItemModalOpen, setIsItemModalOpen] = useState<boolean>(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -227,18 +233,39 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
     setHasUnsavedChanges(true);
   };
 
+  useEffect(() => {
+    if (!isItemModalOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsItemModalOpen(false);
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isItemModalOpen]);
+
   const handleDeleteItem = (itemId: string) => {
-    const filtered = currentClassItems
-      .filter((it) => it.id !== itemId)
-      .map((it, idx) => ({ ...it, order: idx + 1 }));
-    setSyllabus((prev) => ({
-      ...prev,
-      classes: {
-        ...prev.classes,
-        [selectedClass]: filtered,
-      },
-    }));
-    setHasUnsavedChanges(true);
+    const target = currentClassItems.find((it) => it.id === itemId);
+    const executeDelete = () => {
+      const filtered = currentClassItems
+        .filter((it) => it.id !== itemId)
+        .map((it, idx) => ({ ...it, order: idx + 1 }));
+      setSyllabus((prev) => ({
+        ...prev,
+        classes: {
+          ...prev.classes,
+          [selectedClass]: filtered,
+        },
+      }));
+      setHasUnsavedChanges(true);
+    };
+    if (onRequestConfirm && target) {
+      onRequestConfirm(
+        "സൂറത്ത് നീക്കം ചെയ്യണോ?",
+        `${selectedClass} സിലബസിൽ നിന്ന് "${target.nameMl || target.nameAr}" നീക്കം ചെയ്യണോ?`,
+        executeDelete
+      );
+    } else {
+      executeDelete();
+    }
   };
 
   const previewAyahs =
@@ -328,7 +355,8 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+            aria-label="സന്ദേശം അടയ്ക്കുക"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -338,10 +366,11 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
       {/* Global Header Settings for Printout */}
       <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-xs grid grid-cols-1 md:grid-cols-2 gap-3.5">
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
+          <label htmlFor="hifz-syllabus-title" className="block text-xs font-bold text-slate-700 mb-1">
             പ്രിന്റ് ഷീറ്റ് തലക്കെട്ട് (Print Sheet Title):
           </label>
           <input
+            id="hifz-syllabus-title"
             type="text"
             value={syllabus.syllabusTitle}
             onChange={(e) => {
@@ -349,14 +378,15 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
               setHasUnsavedChanges(true);
             }}
             placeholder="Memorize quran"
-            className="w-full min-h-[42px] bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl text-sm font-bold text-slate-900 outline-none focus:border-emerald-500"
+            className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl text-sm font-bold text-slate-900 outline-none focus:border-emerald-500"
           />
         </div>
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
+          <label htmlFor="hifz-academic-code" className="block text-xs font-bold text-slate-700 mb-1">
             സിലബസ് കോഡ് / അധ്യയന വർഷം (Syllabus Code):
           </label>
           <input
+            id="hifz-academic-code"
             type="text"
             value={syllabus.academicCode}
             onChange={(e) => {
@@ -364,7 +394,7 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
               setHasUnsavedChanges(true);
             }}
             placeholder="G-2026-27"
-            className="w-full min-h-[42px] bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl text-sm font-mono font-bold text-slate-900 outline-none focus:border-emerald-500"
+            className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl text-sm font-mono font-bold text-slate-900 outline-none focus:border-emerald-500"
           />
         </div>
       </div>
@@ -495,34 +525,38 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
                         disabled={idx === 0}
                         onClick={() => handleMoveItem(idx, "up")}
                         title="മുകളിലേക്ക് നീക്കുക"
-                        className="p-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-600 disabled:opacity-30 cursor-pointer"
+                        aria-label="മുകളിലേക്ക് നീക്കുക"
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-600 disabled:opacity-30 cursor-pointer"
                       >
-                        <ArrowUp className="w-3.5 h-3.5" />
+                        <ArrowUp className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         disabled={idx === currentClassItems.length - 1}
                         onClick={() => handleMoveItem(idx, "down")}
                         title="താഴേക്ക് നീക്കുക"
-                        className="p-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-600 disabled:opacity-30 cursor-pointer"
+                        aria-label="താഴേക്ക് നീക്കുക"
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-600 disabled:opacity-30 cursor-pointer"
                       >
-                        <ArrowDown className="w-3.5 h-3.5" />
+                        <ArrowDown className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditModal(item)}
                         title="എഡിറ്റ് ചെയ്യുക"
-                        className="p-2 bg-white border border-slate-200 hover:border-sky-300 hover:text-sky-700 rounded-lg text-slate-600 cursor-pointer"
+                        aria-label="എഡിറ്റ് ചെയ്യുക"
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white border border-slate-200 hover:border-emerald-300 hover:text-emerald-700 rounded-lg text-slate-600 cursor-pointer"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteItem(item.id)}
                         title="നീക്കം ചെയ്യുക"
-                        className="p-2 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg text-rose-700 cursor-pointer"
+                        aria-label="നീക്കം ചെയ്യുക"
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg text-rose-700 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -558,21 +592,29 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
 
       {/* Add / Edit Modal */}
       {isItemModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in"
+          onClick={() => setIsItemModalOpen(false)}
+        >
           <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="hifz-item-modal-title"
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveItemForm}
-            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-lg w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-lg w-full shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h4 className="font-extrabold text-sm sm:text-base text-slate-900">
+              <h4 id="hifz-item-modal-title" className="font-extrabold text-sm sm:text-base text-slate-900">
                 {editingItemId
                   ? `${selectedClass} — സൂറത്ത് തിരുത്തുക`
                   : `${selectedClass} — പുതിയ സൂറത്ത് ചേർക്കുക`}
               </h4>
               <button
                 type="button"
+                aria-label="അടയ്ക്കുക"
                 onClick={() => setIsItemModalOpen(false)}
-                className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -580,10 +622,11 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="hifz-name-ar" className="block font-bold text-slate-700 mb-1">
                   സൂറത്തിന്റെ കൃത്യമായ അറബിക് പേര് (Arabic Surah Name) *
                 </label>
                 <input
+                  id="hifz-name-ar"
                   type="text"
                   required
                   dir="auto"
@@ -596,10 +639,11 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
+                  <label htmlFor="hifz-name-ml" className="block font-bold text-slate-700 mb-1">
                     മലയാളം നാമം (Optional)
                   </label>
                   <input
+                    id="hifz-name-ml"
                     type="text"
                     value={itemForm.nameMl}
                     onChange={(e) => setItemForm({ ...itemForm, nameMl: e.target.value })}
@@ -608,10 +652,11 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
+                  <label htmlFor="hifz-month-label" className="block font-bold text-slate-700 mb-1">
                     മാസം / യൂണിറ്റ് (Optional)
                   </label>
                   <input
+                    id="hifz-month-label"
                     type="text"
                     value={itemForm.monthLabel}
                     onChange={(e) => setItemForm({ ...itemForm, monthLabel: e.target.value })}
@@ -623,10 +668,11 @@ export default function SuperAdminHifzEditor({ onShowToast }: SuperAdminHifzEdit
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
+                  <label htmlFor="hifz-item-type" className="block font-bold text-slate-700 mb-1">
                     സെൽ പ്രിന്റ് രീതി (Cell Style)
                   </label>
                   <select
+                    id="hifz-item-type"
                     value={itemForm.itemType}
                     onChange={(e) =>
                       setItemForm({ ...itemForm, itemType: e.target.value as HifzItemType })

@@ -324,30 +324,7 @@ export default function AuthModal({
   };
 
   const initQrSession = useCallback(async () => {
-    try {
-      setQrStatusText("pending");
-      setErrorMsg(null);
-      const res = await fetchWithWakeupRetry("/api/auth/qr-session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ deviceInfo: detectClientDeviceInfo() }),
-      });
-      const data = await res.json();
-      if (data.success && data.code) {
-        setQrCodeStr(data.code);
-        setShortCodeStr(data.shortCode);
-        setQrExpiresAt(data.expiresAt || Date.now() + 120_000);
-        const deepLink = `${window.location.origin}/?qrLogin=${encodeURIComponent(data.code)}`;
-        const url = await QRCode.toDataURL(deepLink, {
-          width: 260,
-          margin: 1.5,
-          color: { dark: "#064e3b", light: "#ffffff" },
-        });
-        setQrDataUrl(url);
-      }
-    } catch (e) {
-      console.warn("QR init error:", e);
-    }
+    // QR Login retired in serverless mode; users sign in with Google directly.
   }, []);
 
   useEffect(() => {
@@ -366,49 +343,7 @@ export default function AuthModal({
     return () => clearInterval(timer);
   }, [isOpen, currentUser, showQRBox, qrExpiresAt]);
 
-  // Poll for QR login authorization from the other device (Mobile <-> Laptop)
-  useEffect(() => {
-    if (!isOpen || currentUser || !qrCodeStr || !showQRBox) {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-      return;
-    }
-
-    pollTimerRef.current = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/auth/qr-status/${encodeURIComponent(qrCodeStr)}`);
-        const data = await res.json();
-        if (data.success && data.status === "authorized" && data.sessionData) {
-          clearInterval(pollTimerRef.current);
-          const { session, profile, deviceSessionToken, deviceId } = data.sessionData;
-          if (deviceSessionToken) {
-            saveStoredDeviceSessionCredentials(deviceSessionToken, deviceId);
-          }
-          localStorage.setItem("melad_saas_user_session", JSON.stringify(session));
-          localStorage.setItem("melad_saas_institution_profile", JSON.stringify(profile));
-          onAuthSuccess(session, profile);
-          setSuccessMsg(
-            lang === "ml"
-              ? "🎉 QR കോഡ് വഴി വിജയകരമായി ലോഗിൻ ചെയ്തു! ഡാറ്റ സിങ്ക് ചെയ്യുന്നു..."
-              : "🎉 Successfully logged in via QR Code! Syncing workspace..."
-          );
-          setTimeout(() => onClose(), 650);
-        } else if (data.status === "scanned") {
-          setQrStatusText("scanned");
-        } else if (data.status === "rejected") {
-          setQrStatusText("rejected");
-          clearInterval(pollTimerRef.current);
-        } else if (data.status === "expired") {
-          setQrStatusText("expired");
-          clearInterval(pollTimerRef.current);
-          void initQrSession();
-        }
-      } catch {}
-    }, 2000);
-
-    return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    };
-  }, [isOpen, currentUser, qrCodeStr, showQRBox, lang, onClose, onAuthSuccess, initQrSession]);
+  // QR login polling retired in serverless mode.
 
   if (!isOpen) return null;
 
@@ -460,8 +395,8 @@ export default function AuthModal({
       } else if (code === "auth/operation-not-supported-in-this-environment") {
         setErrorMsg(
           lang === "ml"
-            ? "ഈ ബ്രൗസർ എൻവയോൺമെന്റിൽ ലോഗിൻ തടസ്സപ്പെട്ടു. ദയവായി താഴെയുള്ള ക്വിക്ക് QR ലോഗിൻ ഉപയോഗിക്കുക."
-            : "Redirect login is not supported in this frame. Please use Quick QR Login below."
+            ? "ഈ ബ്രൗസർ എൻവയോൺമെന്റിൽ ലോഗിൻ തടസ്സപ്പെട്ടു. ദയവായി സാധാരണ ബ്രൗസറിൽ തുറന്ന് Google ലോഗിൻ ചെയ്യുക."
+            : "Redirect login is blocked in this frame. Please open in a regular browser and sign in with Google."
         );
       } else {
         console.error("Google login error:", err);
@@ -861,209 +796,11 @@ export default function AuthModal({
                 </div>
               )}
 
-              {/* TELEGRAM-STYLE BIDIRECTIONAL LINKING & ACTIVE LINKED DEVICES LIST */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                      {lang === "ml" ? "ലിങ്ക് ചെയ്ത ഉപകരണങ്ങൾ (Devices)" : "Linked Devices"}
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {lang === "ml"
-                        ? "മൊബൈൽ ↔ ലാപ്‌ടോപ്പ് QR വഴി ബന്ധിപ്പിക്കാം"
-                        : "Link Mobile ↔ Laptop via Telegram-style QR"}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (showLinkDeviceInput) {
-                        stopScanning();
-                        setShowLinkDeviceInput(false);
-                      } else {
-                        setShowLinkDeviceInput(true);
-                      }
-                    }}
-                    className="min-h-[44px] px-3.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1.5"
-                  >
-                    <QrCode className="w-4 h-4 shrink-0" />
-                    <span>
-                      {showLinkDeviceInput
-                        ? lang === "ml"
-                          ? "മറയ്ക്കുക"
-                          : "Close"
-                        : lang === "ml"
-                        ? "ഉപകരണം ലിങ്ക് ചെയ്യുക"
-                        : "Link a Device"}
-                    </span>
-                  </button>
-                </div>
-
-                {/* Bidirectional Scanner / Short Code Input Drawer */}
-                {showLinkDeviceInput && (
-                  <div className="space-y-3 pt-3 border-t border-slate-100">
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {lang === "ml"
-                        ? "മറ്റേ ഉപകരണത്തിലെ QR കോഡ് ആപ്പ് ക്യാമറയിലോ ഫോൺ ക്യാമറയിലോ സ്കാൻ ചെയ്യുക, അല്ലെങ്കിൽ 6-അക്ക കോഡ് നൽകുക:"
-                        : "Scan the QR code on the other device with the in-app scanner or phone camera, or enter the 6-digit code:"}
-                    </p>
-
-                    {showScanner ? (
-                      <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-500 bg-slate-950">
-                        <video ref={videoRef} className="w-full h-52 object-cover" />
-                        <button
-                          type="button"
-                          onClick={stopScanning}
-                          aria-label="Stop Scanner"
-                          className="absolute top-2.5 right-2.5 bg-red-600 text-white min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center cursor-pointer shadow-md"
-                        >
-                          <X className="w-5 h-5" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={startScanning}
-                        className="w-full min-h-[48px] bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs transition cursor-pointer border border-slate-200 flex items-center justify-center gap-2"
-                      >
-                        <Camera className="w-4 h-4 text-emerald-700 shrink-0" />
-                        <span>{lang === "ml" ? "ആപ്പ് ക്യാമറ വഴി QR സ്കാൻ ചെയ്യുക" : "Scan QR with Camera"}</span>
-                      </button>
-                    )}
-
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        placeholder={lang === "ml" ? "6-അക്ക കോഡ് അല്ലെങ്കിൽ QR ലിങ്ക്..." : "6-digit code or QR link..."}
-                        value={linkQrInput}
-                        onChange={(e) => setLinkQrInput(e.target.value)}
-                        className="flex-1 min-h-[44px] bg-white border border-slate-300 rounded-xl px-3 text-xs font-mono tabular-nums text-slate-900 focus:border-emerald-500 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleFetchPreview(linkQrInput)}
-                        disabled={isPreviewLoading || !linkQrInput.trim()}
-                        className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {isPreviewLoading ? <InlineLoginSpinner label="..." /> : lang === "ml" ? "പരിശോധിക്കുക" : "Verify"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Active Devices List */}
-                <div className="border-t border-slate-100 pt-2">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-bold text-slate-500">
-                      {lang === "ml"
-                        ? `സജീവ ഉപകരണങ്ങൾ (${linkedDevices.length})`
-                        : `Active Sessions (${linkedDevices.length})`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={loadDevices}
-                      disabled={devicesLoading}
-                      className="min-h-[32px] px-2 text-[11px] font-semibold text-slate-600 hover:text-emerald-700 flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${devicesLoading ? "animate-spin" : ""}`} />
-                      <span>{lang === "ml" ? "പുതുക്കുക" : "Refresh"}</span>
-                    </button>
-                  </div>
-
-                  {devicesLoading && linkedDevices.length === 0 ? (
-                    <div className="space-y-2 py-2">
-                      <div className="h-12 bg-slate-100 rounded-xl animate-pulse" />
-                      <div className="h-12 bg-slate-100 rounded-xl animate-pulse" />
-                    </div>
-                  ) : linkedDevices.length === 0 ? (
-                    <p className="text-xs text-slate-500 py-3 text-center">
-                      {lang === "ml"
-                        ? "സജീവ ഉപകരണങ്ങളുടെ വിവരങ്ങൾ ഉടൻ ദൃശ്യമാകും."
-                        : "Active device details will appear here."}
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-slate-100">
-                      {linkedDevices.map((dev) => {
-                        const isSelf = Boolean(dev.isCurrent || (localDevId && dev.deviceId === localDevId));
-                        return (
-                          <div
-                            key={dev.deviceId}
-                            className="py-2.5 flex items-center justify-between gap-2.5 min-h-[60px]"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
-                                {renderDeviceIcon(dev.deviceType)}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-bold text-slate-900 truncate">
-                                    {dev.deviceName}
-                                  </span>
-                                  {isSelf && (
-                                    <span className="text-[10px] font-bold text-emerald-700 whitespace-nowrap">
-                                      · {lang === "ml" ? "ഈ ഉപകരണം" : "This device"}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-500 font-mono tabular-nums truncate mt-0.5">
-                                  {[
-                                    dev.authMethod === "qr_link" ? "QR Link" : "Google",
-                                    dev.ipSummary,
-                                    formatDeviceTimestamp(dev.lastActiveAt, lang),
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </p>
-                              </div>
-                            </div>
-
-                            {!isSelf ? (
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeDevice(dev.deviceId)}
-                                disabled={revokingDeviceId === dev.deviceId}
-                                className="min-h-[44px] px-3 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1 disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>
-                                  {revokingDeviceId === dev.deviceId
-                                    ? "..."
-                                    : lang === "ml"
-                                    ? "Revoke"
-                                    : "Revoke"}
-                                </span>
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-bold text-emerald-700 px-2 shrink-0 whitespace-nowrap">
-                                {lang === "ml" ? "സജീവം" : "Active"}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {otherDevices.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleRevokeAllOthers}
-                      disabled={isRevokingAllOthers}
-                      className="mt-2.5 w-full min-h-[44px] px-3 bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {isRevokingAllOthers
-                          ? lang === "ml"
-                            ? "നീക്കം ചെയ്യുന്നു..."
-                            : "Terminating..."
-                          : lang === "ml"
-                          ? `മറ്റെല്ലാ ഉപകരണങ്ങളും ലോഗൗട്ട് ചെയ്യുക (${otherDevices.length})`
-                          : `Terminate All Other Sessions (${otherDevices.length})`}
-                      </span>
-                    </button>
-                  )}
-                </div>
+              {/* Multi-device sync works automatically when signed into the same Google account */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs text-slate-600 leading-relaxed">
+                {lang === "ml"
+                  ? "ഒരേ Google അക്കൗണ്ട് മറ്റൊരു ഫോണിലോ കമ്പ്യൂട്ടറിലോ ലോഗിൻ ചെയ്താൽ ഡാറ്റ automatic ആയി സിങ്ക് ആകും."
+                  : "Sign in with this same Google account on another phone or computer to sync your data automatically."}
               </div>
 
               <div className="flex items-center gap-2.5 pt-1">
@@ -1146,94 +883,7 @@ export default function AuthModal({
                 <button type="button" onClick={handleDirectSignIn} className="hidden" />
               )}
 
-              {/* BIDIRECTIONAL TELEGRAM-STYLE QR QUICK LOGIN (MOBILE <-> LAPTOP) */}
-              <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
-                <div className="p-3.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="text-xs font-bold text-slate-900 block">
-                      {lang === "ml" ? "QR കോഡ് വഴി ക്വിക്ക് ലോഗിൻ" : "Quick QR Login (Telegram Style)"}
-                    </span>
-                    <span className="text-[11px] text-slate-500 block mt-0.5">
-                      {lang === "ml"
-                        ? "മൊബൈലിലും ലാപ്‌ടോപ്പിലും പരസ്പരം സ്കാൻ ചെയ്യാം"
-                        : "Scan from your already logged-in phone or laptop"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowQRBox(!showQRBox)}
-                    className="min-h-[44px] px-3.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    {showQRBox ? (lang === "ml" ? "മറയ്ക്കുക" : "Hide QR") : lang === "ml" ? "QR കാണിക്കുക" : "Show QR"}
-                  </button>
-                </div>
-
-                {showQRBox && (
-                  <div className="p-4 border-t border-slate-100 space-y-3 bg-slate-50/50 animate-in fade-in duration-150 text-center">
-                    <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
-                      {lang === "ml"
-                        ? "ലോഗിൻ ചെയ്ത ഫോണിന്റെ സാധാരണ ക്യാമറയിലോ ആപ്പിലെ സ്കാനറിലോ ഈ QR കോഡ് കാണിക്കുക:"
-                        : "Scan this QR using your logged-in device's in-app scanner or phone camera:"}
-                    </p>
-
-                    {qrDataUrl ? (
-                      <div className="inline-flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-emerald-200 mx-auto max-w-full">
-                        <img
-                          src={qrDataUrl}
-                          alt="Login QR Code"
-                          className="w-44 h-44 mx-auto block object-contain rounded-xl bg-white p-1 border border-slate-100"
-                        />
-                        <div className="mt-3 text-center">
-                          <p className="text-[10px] text-slate-500 font-bold uppercase">
-                            {lang === "ml" ? "അല്ലെങ്കിൽ 6-അക്ക കോഡ് നൽകുക" : "Or enter 6-digit code"}
-                          </p>
-                          <span className="inline-block mt-1 text-2xl font-bold text-emerald-900 tracking-widest bg-emerald-50 px-3.5 py-1 rounded-xl border border-emerald-200 font-mono tabular-nums">
-                            {shortCodeStr}
-                          </span>
-                        </div>
-                        <div className="mt-2.5 flex items-center justify-center gap-2 text-[11px] font-semibold">
-                          <span
-                            className={
-                              qrStatusText === "rejected"
-                                ? "text-rose-700"
-                                : qrStatusText === "scanned"
-                                ? "text-amber-700"
-                                : "text-emerald-700"
-                            }
-                          >
-                            {qrStatusText === "scanned"
-                              ? lang === "ml"
-                                ? "📱 സ്കാൻ ചെയ്തു — മറ്റേ ഉപകരണത്തിൽ 'അംഗീകരിക്കുക' അമർത്തുക..."
-                                : "📱 Scanned — tap Approve on your other device..."
-                              : qrStatusText === "rejected"
-                              ? lang === "ml"
-                                ? "❌ ലോഗിൻ നിരസിച്ചു. പുതിയ QR തയ്യാറാക്കാം."
-                                : "❌ Login request declined."
-                              : lang === "ml"
-                              ? "അനുമതിക്കായി കാത്തിരിക്കുന്നു..."
-                              : "Waiting for 1-tap approval..."}
-                          </span>
-                          <span className="font-mono tabular-nums text-slate-500">· {countdownLabel}</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="py-8 text-xs text-slate-500 font-mono">
-                        {lang === "ml" ? "QR കോഡ് തയ്യാറാക്കുന്നു..." : "Generating QR Session..."}
-                      </div>
-                    )}
-
-                    <div className="text-center pt-1">
-                      <button
-                        type="button"
-                        onClick={initQrSession}
-                        className="min-h-[44px] px-3 text-xs font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
-                      >
-                        {lang === "ml" ? "QR കോഡ് പുതുക്കുക" : "Refresh QR Code"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {/* Quick QR login retired — standard Google Sign-In works across all devices */}
 
               <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-900">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />

@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from "react";
-import { AlertTriangle, Archive, ArchiveRestore, RotateCcw, Trash2, Wrench } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, Lock, RotateCcw, Trash2, Unlock, Wrench } from "lucide-react";
 import {
   StudentPinSourceType,
   TarbiyahCadenceBucketKey,
   TarbiyahCadenceSchedule,
   TarbiyahCycle,
+  TarbiyahDateLockScope,
   TarbiyahWeeklyRoleWindow,
   TarbiyahWeeklyWeekOverride,
   buildDefaultClasses1To12,
+  getLocalTodayYmd,
 } from "../../types";
 import {
   computeDefaultWeekDatesForSlot,
@@ -31,6 +33,7 @@ interface SadarSettingsTabProps {
   onUpdateCycle: (updater: (prev: TarbiyahCycle) => TarbiyahCycle) => void;
   onArchiveToggle: (cycle: TarbiyahCycle) => void;
   onRequestDelete: (cycle: TarbiyahCycle) => void;
+  onSyncStudentPinSource?: (src: StudentPinSourceType) => void | Promise<void>;
   focusedFieldId?: string | null;
   themeDark?: boolean;
 }
@@ -51,12 +54,19 @@ export default function SadarSettingsTab({
   onUpdateCycle,
   onArchiveToggle,
   onRequestDelete,
+  onSyncStudentPinSource,
   focusedFieldId = null,
   themeDark = false,
 }: SadarSettingsTabProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState("");
   const [dayMonthFilter, setDayMonthFilter] = useState("ALL");
+  const [lockCutoffYmdDraft, setLockCutoffYmdDraft] = useState<string>(
+    () => cycle.cadenceSchedules?.daily?.dateLockCutoff?.untilYmd || ""
+  );
+  const [lockCutoffRole, setLockCutoffRole] = useState<TarbiyahDateLockScope>(
+    () => cycle.cadenceSchedules?.daily?.dateLockCutoff?.role || "both"
+  );
 
   const liveValidation = useMemo(() => validateTarbiyahCycleDeadlines(cycle), [cycle]);
 
@@ -204,6 +214,151 @@ export default function SadarSettingsTab({
 
   const dailySched = cycle.cadenceSchedules?.daily || {};
   const termSched = cycle.cadenceSchedules?.term || {};
+  const lockedDatesMap = dailySched.lockedDates || {};
+  const lockedDateCount = Object.keys(lockedDatesMap).length;
+  const programStartYmd = programDays[0]?.ymd || "";
+  const programEndYmd = programDays[programDays.length - 1]?.ymd || "";
+  const todayYmd = getLocalTodayYmd();
+  const effectiveCutoffYmd = useMemo(() => {
+    const raw = lockCutoffYmdDraft || dailySched.dateLockCutoff?.untilYmd || todayYmd;
+    if (!programStartYmd || !programEndYmd) return raw;
+    if (raw < programStartYmd) return programStartYmd;
+    if (raw > programEndYmd) return programEndYmd;
+    return raw;
+  }, [lockCutoffYmdDraft, dailySched.dateLockCutoff?.untilYmd, todayYmd, programStartYmd, programEndYmd]);
+
+  const setDateLockScope = (ymd: string, scope: TarbiyahDateLockScope | "") => {
+    onUpdateCycle((prev) => {
+      const prevDaily = prev.cadenceSchedules?.daily || {};
+      const nextLocked: Record<string, TarbiyahDateLockScope> = { ...(prevDaily.lockedDates || {}) };
+      if (!scope) {
+        delete nextLocked[ymd];
+      } else {
+        nextLocked[ymd] = scope;
+      }
+      return {
+        ...prev,
+        cadenceSchedules: {
+          ...(prev.cadenceSchedules || {}),
+          daily: {
+            ...prevDaily,
+            lockedDates: nextLocked,
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const applyDateLockCutoff = (untilYmd: string, role: TarbiyahDateLockScope) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(untilYmd)) return;
+    onUpdateCycle((prev) => {
+      const prevDaily = prev.cadenceSchedules?.daily || {};
+      const nextLocked: Record<string, TarbiyahDateLockScope> = { ...(prevDaily.lockedDates || {}) };
+      programDays.forEach((d) => {
+        if (d.ymd <= untilYmd) {
+          nextLocked[d.ymd] = role;
+        }
+      });
+      return {
+        ...prev,
+        cadenceSchedules: {
+          ...(prev.cadenceSchedules || {}),
+          daily: {
+            ...prevDaily,
+            lockedDates: nextLocked,
+            dateLockCutoff: { untilYmd, role },
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const clearAllDateLocks = () => {
+    onUpdateCycle((prev) => {
+      const prevDaily = { ...(prev.cadenceSchedules?.daily || {}) };
+      delete prevDaily.dateLockCutoff;
+      prevDaily.lockedDates = {};
+      return {
+        ...prev,
+        cadenceSchedules: {
+          ...(prev.cadenceSchedules || {}),
+          daily: prevDaily,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const renderDateLockCutoffBar = () => {
+    if (programDays.length === 0) return null;
+    return (
+      <div className={`p-3 rounded-xl border space-y-2.5 ${surfaceCls}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-black">
+            <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>തീയതി ലോക്ക് നിയന്ത്രണം (എൻട്രി തടയാൻ)</span>
+          </div>
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+            {lockedDateCount > 0 ? `ലോക്ക് ചെയ്തത്: ${lockedDateCount} ദിവസം` : "നിലവിൽ തീയതികളൊന്നും ലോക്ക് ചെയ്തിട്ടില്ല"}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          അവധി പോലെ മാർക്ക്/ടോട്ടൽ ഒഴിവാക്കില്ല; ലോക്ക് ചെയ്ത തീയതികളിൽ പഴയതോ പുതിയതോ ആയ എൻട്രിയും തിരുത്തലും മാത്രം തടയും.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+          <div className="sm:col-span-4 space-y-1">
+            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              ഈ തീയതി വരെയുള്ള ദിവസങ്ങൾ
+            </label>
+            <input
+              type="date"
+              value={effectiveCutoffYmd}
+              min={programStartYmd}
+              max={programEndYmd}
+              onChange={(e) => setLockCutoffYmdDraft(e.target.value)}
+              className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-bold tabular-nums ${inputCls}`}
+            />
+          </div>
+          <div className="sm:col-span-3 space-y-1">
+            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400">
+              ആർക്ക് ലോക്ക്?
+            </label>
+            <select
+              value={lockCutoffRole}
+              onChange={(e) => setLockCutoffRole(e.target.value as TarbiyahDateLockScope)}
+              className={`w-full min-h-[40px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+            >
+              <option value="both">രക്ഷിതാവും ഉസ്താദും</option>
+              <option value="parent">രക്ഷിതാവ് മാത്രം</option>
+              <option value="teacher">ഉസ്താദ് മാത്രം</option>
+            </select>
+          </div>
+          <div className="sm:col-span-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyDateLockCutoff(effectiveCutoffYmd, lockCutoffRole)}
+              className="flex-1 min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>ഈ തീയതി വരെ ലോക്ക് ചെയ്യുക</span>
+            </button>
+            {lockedDateCount > 0 && (
+              <button
+                type="button"
+                onClick={clearAllDateLocks}
+                className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Unlock className="w-3.5 h-3.5 shrink-0" />
+                <span>എല്ലാം തുറക്കുക</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -596,6 +751,8 @@ export default function SadarSettingsTab({
                     inputCls={surfaceCls}
                   />
 
+                  {renderDateLockCutoffBar()}
+
                   {activeDays.length === 0 ? (
                     <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-bold text-amber-800 dark:text-amber-300">
                       എല്ലാ ദിവസങ്ങളും ഒഴിവാക്കിയിരിക്കുന്നു. താഴെ നിന്ന് ആവശ്യമുള്ള ദിവസങ്ങൾ തിരിച്ചെടുക്കാം.
@@ -605,33 +762,60 @@ export default function SadarSettingsTab({
                       ഈ മാസത്തിൽ സജീവ ദിവസങ്ങളൊന്നും ബാക്കിയില്ല.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
                       {visibleDays.map((d) => {
                         const dispLbl = getProgramDayDisplayLabel(cycle, d);
+                        const dayLockScope = lockedDatesMap[d.ymd] || "";
                         return (
                         <div
                           key={d.ymd}
-                          className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${surfaceCls}`}
+                          className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                            dayLockScope
+                              ? themeDark
+                                ? "bg-rose-950/25 border-rose-800/80 text-white"
+                                : "bg-rose-50/50 border-rose-200 text-slate-900"
+                              : surfaceCls
+                          }`}
                         >
-                          <div className="min-w-0">
-                            <div className="text-xs font-black truncate tabular-nums">{dispLbl}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-black truncate tabular-nums flex items-center gap-1">
+                              {dayLockScope && <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />}
+                              <span className="truncate">{dispLbl}</span>
+                            </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                               {d.dateLabel} · {d.weekdayMl}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateCadenceSched("daily", {
-                                skippedDates: [...skippedDays, d.ymd].sort(),
-                              })
-                            }
-                            title={`${d.labelMl} (${d.dateLabel}) അവധിയായി ഒഴിവാക്കുക`}
-                            aria-label={`${d.labelMl} (${d.dateLabel}) നീക്കം ചെയ്യുക`}
-                            className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer shrink-0 transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <select
+                              value={dayLockScope}
+                              onChange={(e) => setDateLockScope(d.ymd, e.target.value as TarbiyahDateLockScope | "")}
+                              aria-label={`${dispLbl} (${d.dateLabel}) തീയതി ലോക്ക്`}
+                              className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                                dayLockScope
+                                  ? "border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300"
+                                  : inputCls
+                              }`}
+                            >
+                              <option value="">തുറന്നു</option>
+                              <option value="both">ഇരുവരും ലോക്ക്</option>
+                              <option value="parent">രക്ഷിതാവ് ലോക്ക്</option>
+                              <option value="teacher">ഉസ്താദ് ലോക്ക്</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCadenceSched("daily", {
+                                  skippedDates: [...skippedDays, d.ymd].sort(),
+                                })
+                              }
+                              title={`${d.labelMl} (${d.dateLabel}) അവധിയായി ഒഴിവാക്കുക`}
+                              aria-label={`${d.labelMl} (${d.dateLabel}) നീക്കം ചെയ്യുക`}
+                              className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer shrink-0 transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                         );
                       })}
@@ -677,6 +861,13 @@ export default function SadarSettingsTab({
                 </div>
               );
             })()}
+          </div>
+        )}
+
+        {/* Standalone Date Lock Cutoff Controls when term has no Daily questions */}
+        {!cadenceFlags.hasAnyDaily && programDays.length > 0 && (
+          <div className={`p-3.5 rounded-2xl border ${inputCls}`}>
+            {renderDateLockCutoffBar()}
           </div>
         )}
 
@@ -1246,6 +1437,82 @@ export default function SadarSettingsTab({
             <span>സജീവം</span>
           </label>
         </div>
+
+        {/* Standalone Date Lock Panel for Non-Daily Cycles (Term / Weekly / Custom Interval only) */}
+        {!cadenceFlags.hasAnyDaily && programDays.length > 0 && (() => {
+          const visibleLockDays =
+            dayMonthFilter === "ALL"
+              ? programDays
+              : programDays.filter((d) => d.monthKey === dayMonthFilter);
+          return (
+            <div className={`p-3.5 rounded-2xl border space-y-3 ${inputCls}`}>
+              {renderDateLockCutoffBar()}
+              {programMonths.length > 1 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    ഓരോ ദിവസവും പ്രത്യേകം ലോക്ക് ചെയ്യാൻ:
+                  </span>
+                  <select
+                    value={dayMonthFilter}
+                    onChange={(e) => setDayMonthFilter(e.target.value)}
+                    aria-label="മാസം തിരഞ്ഞെടുക്കുക"
+                    className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-bold ${surfaceCls}`}
+                  >
+                    <option value="ALL">എല്ലാ മാസങ്ങളും ({programDays.length})</option>
+                    {programMonths.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                {visibleLockDays.map((d) => {
+                  const dispLbl = getProgramDayDisplayLabel(cycle, d);
+                  const dayLockScope = lockedDatesMap[d.ymd] || "";
+                  return (
+                    <div
+                      key={d.ymd}
+                      className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                        dayLockScope
+                          ? themeDark
+                            ? "bg-rose-950/25 border-rose-800/80 text-white"
+                            : "bg-rose-50/50 border-rose-200 text-slate-900"
+                          : surfaceCls
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-black truncate tabular-nums flex items-center gap-1">
+                          {dayLockScope && <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />}
+                          <span className="truncate">{dispLbl}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          {d.dateLabel} · {d.weekdayMl}
+                        </div>
+                      </div>
+                      <select
+                        value={dayLockScope}
+                        onChange={(e) => setDateLockScope(d.ymd, e.target.value as TarbiyahDateLockScope | "")}
+                        aria-label={`${dispLbl} (${d.dateLabel}) തീയതി ലോക്ക്`}
+                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-bold cursor-pointer shrink-0 ${
+                          dayLockScope
+                            ? "border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300"
+                            : inputCls
+                        }`}
+                      >
+                        <option value="">തുറന്നു</option>
+                        <option value="both">ഇരുവരും ലോക്ക്</option>
+                        <option value="parent">രക്ഷിതാവ് ലോക്ക്</option>
+                        <option value="teacher">ഉസ്താദ് ലോക്ക്</option>
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 3. Parent Security & Edit Permissions */}
@@ -1271,9 +1538,21 @@ export default function SadarSettingsTab({
               <option value="aadhaar_last6">ആധാർ അവസാന 6 അക്കം</option>
               <option value="aadhaar_last4">ആധാർ അവസാന 4 അക്കം</option>
               <option value="adm_no">അഡ്മിഷൻ നമ്പർ</option>
-              <option value="custom_pin">കസ്റ്റം PIN / ഓട്ടോ PIN</option>
+              <option value="custom_pin">വ്യക്തിഗത കസ്റ്റം PIN</option>
               <option value="open_access">PIN ഇല്ലാതെ തുറക്കുക</option>
             </select>
+            {onSyncStudentPinSource && (
+              <button
+                type="button"
+                onClick={() => {
+                  const src = (cycle.parentPinSource || "dob") as StudentPinSourceType;
+                  void onSyncStudentPinSource(src);
+                }}
+                className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline text-left pt-0.5 cursor-pointer"
+              >
+                പ്രധാന മദ്റസ PIN സെറ്റിംഗിലും ഇതേ രീതി പ്രയോഗിക്കുക
+              </button>
+            )}
           </div>
           <div className="flex flex-col justify-end gap-2.5">
             <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
@@ -1412,6 +1691,11 @@ export default function SadarSettingsTab({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
           {[
+            {
+              key: "showParentPoints",
+              label: "രക്ഷിതാവിന് പോയിന്റുകൾ കാണിക്കുക (ഓഫ് ചെയ്താൽ രക്ഷിതാക്കളുടെ പോർട്ടലിൽ എവിടെയും പോയിന്റ് കാണിക്കില്ല)",
+              spanFull: true,
+            },
             { key: "showTeacherMarks", label: "ഉസ്താദിന്റെ പോയിന്റുകൾ രക്ഷിതാവിന് കാണിക്കുക" },
             { key: "showRank", label: "റാങ്ക് രക്ഷിതാവിന് കാണിക്കുക" },
             { key: "showRemarks", label: "അധ്യാപക കുറിപ്പ് കാണിക്കുക" },
@@ -1419,11 +1703,18 @@ export default function SadarSettingsTab({
           ].map((opt) => {
             const cfg = cycle.resultPublishConfig || { mode: "manual" };
             const checked = (cfg as Record<string, any>)[opt.key] !== false;
+            const pointsDisabledByGlobal = opt.key !== "showParentPoints" && opt.key !== "showRank" && opt.key !== "showRemarks" && cfg.showParentPoints === false;
             return (
-              <label key={opt.key} className="flex items-center gap-2 text-xs font-bold cursor-pointer min-h-[36px]">
+              <label
+                key={opt.key}
+                className={`flex items-start gap-2 text-xs font-bold cursor-pointer min-h-[36px] ${
+                  opt.spanFull ? "sm:col-span-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40" : ""
+                } ${pointsDisabledByGlobal ? "opacity-50" : ""}`}
+              >
                 <input
                   type="checkbox"
                   checked={checked}
+                  disabled={pointsDisabledByGlobal}
                   onChange={(e) =>
                     onUpdateCycle((prev) => ({
                       ...prev,
@@ -1434,7 +1725,7 @@ export default function SadarSettingsTab({
                       updatedAt: new Date().toISOString(),
                     }))
                   }
-                  className="w-4 h-4 accent-emerald-600"
+                  className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
                 />
                 <span>{opt.label}</span>
               </label>

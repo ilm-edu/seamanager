@@ -1,3 +1,4 @@
+import { logError } from "./logError";
 import {
   collection,
   deleteDoc,
@@ -530,7 +531,7 @@ function collectMatchingLocalStorage(
         }
       }
     }
-  } catch {}
+  } catch (e) { logError("collectMatchingLocalStorage", e); }
   return out;
 }
 
@@ -547,7 +548,7 @@ function removeMatchingLocalStorage(exactKeys: string[], prefixes: string[]): vo
       }
     }
     toRemove.forEach((k) => localStorage.removeItem(k));
-  } catch {}
+  } catch (e) { logError("removeMatchingLocalStorage", e); }
 }
 
 function writeStorageEntries(
@@ -565,7 +566,7 @@ function writeStorageEntries(
     ) {
       try {
         localStorage.setItem(k, v);
-      } catch {}
+      } catch (e) { logError("writeStorageEntries", e); }
     }
   });
 }
@@ -600,7 +601,7 @@ function clearPortalAndSyncFingerprints(): void {
       }
     }
     toClear.forEach((k) => localStorage.removeItem(k));
-  } catch {}
+  } catch (e) { logError("clearPortalAndSyncFingerprints", e); }
 }
 
 function safeParseJson<T>(raw: string | undefined | null, fallback: T): T {
@@ -1246,10 +1247,10 @@ async function deleteOwnedCollectionWithClassesSubdocs(
           if (!subSnap.empty) {
             await Promise.allSettled(subSnap.docs.map((d) => deleteDoc(d.ref)));
           }
-        } catch {}
+        } catch (e) { logError("deleteOwnedCollectionWithClassesSubdocs", e); }
         try {
           await deleteDoc(parentDoc.ref);
-        } catch {}
+        } catch (e) { logError("deleteOwnedCollectionWithClassesSubdocs", e); }
       }
     }
   } catch (err) {
@@ -1506,7 +1507,7 @@ export async function executeSelectiveFactoryReset(
     removeMatchingLocalStorage(HUB_EXACT_KEYS, HUB_PREFIX_KEYS);
     try {
       localStorage.setItem("madrasa_class_divisions_map", JSON.stringify(blankDivisions));
-    } catch {}
+    } catch (e) { logError("executeSelectiveFactoryReset", e); }
     handlers.resetHubState(blankDivisions);
   }
 
@@ -1524,7 +1525,7 @@ export async function executeSelectiveFactoryReset(
     removeMatchingLocalStorage(TARBIYAH_EXACT_KEYS, TARBIYAH_PREFIX_KEYS);
     try {
       localStorage.setItem("tarbiyah_v2_clean_slate_done", "1");
-    } catch {}
+    } catch (e) { logError("executeSelectiveFactoryReset", e); }
     dispatchTarbiyahSyncEvents();
   }
 

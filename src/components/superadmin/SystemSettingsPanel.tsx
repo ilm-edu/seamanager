@@ -17,6 +17,7 @@ import {
   AppVisibilityStatus,
   defaultAppModulesStatus,
   getSuperAdminList,
+  isRootAdminEmail,
   SuperAdminUser,
   SystemConfig
 } from "../../systemConfig";
@@ -38,9 +39,11 @@ interface SystemSettingsPanelProps {
   isAddingSuperAdmin: boolean;
   onAddSuperAdmin: () => void;
   onRemoveSuperAdmin: (email: string) => void;
+  hasUnsavedChanges?: boolean;
+  onConfigDirty?: () => void;
 }
 
-const MODULE_ORDER: AppModuleKey[] = ["seating", "result", "tarbiyah"];
+const MODULE_ORDER: AppModuleKey[] = ["seating", "result", "tarbiyah", "meelad", "fees"];
 
 const STATUS_LABELS: Record<AppVisibilityStatus, string> = {
   active: "സജീവം (Live)",
@@ -64,13 +67,20 @@ export default function SystemSettingsPanel({
   setNewAdminName,
   isAddingSuperAdmin,
   onAddSuperAdmin,
-  onRemoveSuperAdmin
+  onRemoveSuperAdmin,
+  hasUnsavedChanges = false,
+  onConfigDirty
 }: SystemSettingsPanelProps) {
   const modulesMap = systemConfig.appModulesStatus || defaultAppModulesStatus;
   const superAdminsList: SuperAdminUser[] =
     systemConfig.superAdmins && systemConfig.superAdmins.length > 0
       ? systemConfig.superAdmins
       : getSuperAdminList();
+
+  const patchConfig = (next: SystemConfig) => {
+    setSystemConfig(next);
+    onConfigDirty?.();
+  };
 
   const updateModuleField = <K extends keyof (typeof defaultAppModulesStatus)["seating"]>(
     modKey: AppModuleKey,
@@ -89,6 +99,7 @@ export default function SystemSettingsPanel({
         }
       }
     }));
+    onConfigDirty?.();
   };
 
   return (
@@ -129,22 +140,31 @@ export default function SystemSettingsPanel({
               type="button"
               onClick={() => onSaveSystemConfig()}
               disabled={isSavingSystemConfig}
-              className={`min-h-[42px] px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 cursor-pointer disabled:opacity-80 whitespace-nowrap ${
+              className={`min-h-[44px] px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition flex items-center gap-2 cursor-pointer disabled:opacity-80 whitespace-nowrap ${
                 isSavingSystemConfig ? "btn-saving-active" : ""
-              }`}
+              } ${hasUnsavedChanges ? "ring-2 ring-amber-400" : ""}`}
             >
               <SavingButtonContent
                 isSaving={isSavingSystemConfig}
                 savingLabel="സേവ് ചെയ്യുന്നു..."
-                idleLabel="ക്രമീകരണങ്ങൾ സേവ് ചെയ്യുക"
+                idleLabel={hasUnsavedChanges ? "ക്രമീകരണങ്ങൾ സേവ് ചെയ്യുക *" : "ക്രമീകരണങ്ങൾ സേവ് ചെയ്യുക"}
                 icon={<Save className="w-4 h-4 shrink-0" />}
               />
             </button>
           </div>
         </div>
 
+        {hasUnsavedChanges && (
+          <div className="p-3 rounded-xl font-semibold text-xs flex items-center gap-2 border bg-amber-50 border-amber-200 text-amber-900">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-700" />
+            <span>സേവ് ചെയ്യാത്ത മാറ്റങ്ങൾ ഉണ്ട് — ക്ലൗഡിൽ സൂക്ഷിക്കാൻ &ldquo;ക്രമീകരണങ്ങൾ സേവ് ചെയ്യുക&rdquo; അമർത്തുക.</span>
+          </div>
+        )}
+
         {systemConfigFeedback && (
           <div
+            role="status"
+            aria-live="polite"
             className={`p-3 rounded-xl font-bold text-xs flex items-center gap-2 border ${
               systemConfigFeedback.startsWith("❌")
                 ? "bg-rose-50 border-rose-200 text-rose-800"
@@ -173,28 +193,30 @@ export default function SystemSettingsPanel({
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-700 font-bold mb-1">
-                  Software Name (പബ്ലിക് ബ്രാൻഡ് നാമം):
+                <label htmlFor="sys-app-name" className="block text-slate-700 font-bold mb-1">
+                  സോഫ്റ്റ്‌വെയർ പേര് (Brand Name):
                 </label>
                 <input
+                  id="sys-app-name"
                   type="text"
                   value={systemConfig.appName}
-                  onChange={(e) => setSystemConfig({ ...systemConfig, appName: e.target.value })}
+                  onChange={(e) => patchConfig({ ...systemConfig, appName: e.target.value })}
                   placeholder="Seat Manager"
-                  className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-bold outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-bold outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">
-                  Public Support Email (പൊതു സപ്പോർട്ട് ഇമെയിൽ):
+                <label htmlFor="sys-support-email" className="block text-slate-700 font-bold mb-1">
+                  പൊതു സപ്പോർട്ട് ഇമെയിൽ:
                 </label>
                 <input
+                  id="sys-support-email"
                   type="email"
                   value={systemConfig.supportEmail || ""}
-                  onChange={(e) => setSystemConfig({ ...systemConfig, supportEmail: e.target.value })}
+                  onChange={(e) => patchConfig({ ...systemConfig, supportEmail: e.target.value })}
                   placeholder="support@example.com"
-                  className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
                   കോൺടാക്ട് പേജ്, പ്രൈവസി പോളിസി, ഡാറ്റ ഡിലീഷൻ അപേക്ഷകൾ എന്നിവയിൽ ഈ ഇമെയിൽ കാണിക്കും.
@@ -203,42 +225,45 @@ export default function SystemSettingsPanel({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">
-                    Support &amp; Order WhatsApp:
+                  <label htmlFor="sys-admin-whatsapp" className="block text-slate-700 font-bold mb-1">
+                    സപ്പോർട്ട് WhatsApp നമ്പർ:
                   </label>
                   <input
+                    id="sys-admin-whatsapp"
                     type="text"
                     value={systemConfig.adminWhatsApp}
-                    onChange={(e) => setSystemConfig({ ...systemConfig, adminWhatsApp: e.target.value })}
-                    className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-emerald-800 font-mono tabular-nums font-bold outline-none focus:ring-2 focus:ring-emerald-500"
+                    onChange={(e) => patchConfig({ ...systemConfig, adminWhatsApp: e.target.value })}
+                    className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-emerald-800 font-mono tabular-nums font-bold outline-none focus:ring-2 focus:ring-emerald-500"
                     placeholder="e.g. 9876543210"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">
-                    Admin Calling Phone:
+                  <label htmlFor="sys-admin-phone" className="block text-slate-700 font-bold mb-1">
+                    അഡ്മിൻ കോളിംഗ് ഫോൺ:
                   </label>
                   <input
+                    id="sys-admin-phone"
                     type="text"
                     value={systemConfig.adminPhone}
-                    onChange={(e) => setSystemConfig({ ...systemConfig, adminPhone: e.target.value })}
-                    className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono tabular-nums font-bold outline-none focus:ring-2 focus:ring-emerald-500"
+                    onChange={(e) => patchConfig({ ...systemConfig, adminPhone: e.target.value })}
+                    className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono tabular-nums font-bold outline-none focus:ring-2 focus:ring-emerald-500"
                     placeholder="e.g. 9876543210"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">
-                  Support Hours (സഹായ സമയം):
+                <label htmlFor="sys-support-hours" className="block text-slate-700 font-bold mb-1">
+                  സഹായ സമയം (Support Hours):
                 </label>
                 <input
+                  id="sys-support-hours"
                   type="text"
                   value={systemConfig.supportHours}
-                  onChange={(e) => setSystemConfig({ ...systemConfig, supportHours: e.target.value })}
+                  onChange={(e) => patchConfig({ ...systemConfig, supportHours: e.target.value })}
                   placeholder="രാവിലെ 9:00 മുതൽ രാത്രി 9:00 വരെ"
-                  className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -247,45 +272,41 @@ export default function SystemSettingsPanel({
           {/* 2. SUPPORT & VOLUNTARY UPI SETTINGS */}
           <div className="bg-slate-50 border border-slate-200 p-5 rounded-2xl space-y-4">
             <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2.5">
-              <CreditCard className="w-4 h-4 text-sky-700" />
-              <span>GPay / UPI &amp; സൗജന്യ മോഡ് വിവരങ്ങൾ</span>
+              <CreditCard className="w-4 h-4 text-emerald-700" />
+              <span>GPay / UPI വിവരങ്ങൾ</span>
             </h4>
 
             <div className="space-y-3 text-xs">
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-emerald-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <span>100% Free Mode സജീവമാണ്</span>
-                </div>
-                <p className="text-[11px] text-emerald-800/90 leading-relaxed">
-                  എല്ലാ ഫീച്ചറുകളും PDF പ്രിന്റുകളും എല്ലാവർക്കും പൂർണ്ണ സൗജന്യമായി നൽകിയിരിക്കുന്നതിനാൽ ലൈസൻസ് നിയന്ത്രണങ്ങളും പ്ലാൻ നിരക്കുകളും നീക്കം ചെയ്തിരിക്കുന്നു.
-                </p>
-              </div>
+              <p className="text-slate-600 leading-relaxed">
+                എല്ലാ ആപ്പുകളും നിലവിൽ സൗജന്യ മോഡിലാണ്. സ്വമേധയായുള്ള സഹായങ്ങൾക്കും പ്രിന്റ് ഓർഡറുകൾക്കുമായി മാത്രം താഴെ UPI വിവരങ്ങൾ ഉപയോഗിക്കുന്നു.
+              </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">
+                  <label htmlFor="sys-upi-id" className="block text-slate-700 font-bold mb-1">
                     GPay / UPI ID:
                   </label>
                   <input
+                    id="sys-upi-id"
                     type="text"
                     value={systemConfig.gpayUpiId}
-                    onChange={(e) => setSystemConfig({ ...systemConfig, gpayUpiId: e.target.value })}
+                    onChange={(e) => patchConfig({ ...systemConfig, gpayUpiId: e.target.value })}
                     placeholder="merchant@okaxis"
-                    className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">
-                    Payee Display Name (പേയീ പേര്):
+                  <label htmlFor="sys-payee-name" className="block text-slate-700 font-bold mb-1">
+                    പേയീ പേര് (Payee Name):
                   </label>
                   <input
+                    id="sys-payee-name"
                     type="text"
                     value={systemConfig.payeeName}
-                    onChange={(e) => setSystemConfig({ ...systemConfig, payeeName: e.target.value })}
+                    onChange={(e) => patchConfig({ ...systemConfig, payeeName: e.target.value })}
                     placeholder="Seat Manager"
-                    className="w-full min-h-[42px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-bold outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full min-h-[44px] bg-white border border-slate-200 px-3 py-2 rounded-xl text-slate-900 font-bold outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -298,18 +319,21 @@ export default function SystemSettingsPanel({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div>
               <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-indigo-700" />
-                <span>പബ്ലിക് ആപ്പ് മൊഡ്യൂൾ നിയന്ത്രണം (Module Visibility)</span>
+                <Layers className="w-4 h-4 text-emerald-700" />
+                <span>പബ്ലിക് ആപ്പ് മൊഡ്യൂൾ നിയന്ത്രണം (5 Apps)</span>
               </h4>
               <p className="text-xs text-slate-500 pt-0.5">
-                പ്രധാന സ്യൂട്ടുകൾ പൊതുജനങ്ങൾക്ക് തുറന്നതാണോ, മെയിന്റനൻസിലാണോ, മറച്ചതാണോ എന്ന് നിയന്ത്രിക്കാം.
+                സെൻട്രൽ ഹബിലെ 5 പ്രധാന സ്യൂട്ടുകൾ പൊതുജനങ്ങൾക്ക് തുറന്നതാണോ, മെയിന്റനൻസിലാണോ, മറച്ചതാണോ എന്ന് നിയന്ത്രിക്കാം.
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {MODULE_ORDER.map((modKey) => {
               const mod = modulesMap[modKey] || defaultAppModulesStatus[modKey];
+              const showId = `mod-show-${modKey}`;
+              const statusId = `mod-status-${modKey}`;
+              const noticeId = `mod-notice-${modKey}`;
               return (
                 <div key={modKey} className="bg-white border border-slate-200 p-4 rounded-xl space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -317,23 +341,25 @@ export default function SystemSettingsPanel({
                       <div className="font-bold text-slate-900 text-sm">{mod.nameMl}</div>
                       <div className="text-[11px] text-slate-500">{mod.nameEn}</div>
                     </div>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer shrink-0">
+                    <label htmlFor={showId} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer shrink-0 min-h-[36px]">
                       <input
+                        id={showId}
                         type="checkbox"
                         checked={mod.showToPublic}
                         onChange={(e) => updateModuleField(modKey, "showToPublic", e.target.checked)}
-                        className="accent-emerald-600 cursor-pointer"
+                        className="w-4 h-4 accent-emerald-600 cursor-pointer"
                       />
-                      <span>Show</span>
+                      <span>കാണിക്കുക</span>
                     </label>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">സ്റ്റാറ്റസ്:</label>
+                    <label htmlFor={statusId} className="block text-[11px] font-semibold text-slate-600 mb-1">സ്റ്റാറ്റസ്:</label>
                     <select
+                      id={statusId}
                       value={mod.status}
                       onChange={(e) => updateModuleField(modKey, "status", e.target.value as AppVisibilityStatus)}
-                      className="w-full min-h-[38px] bg-slate-50 border border-slate-200 px-2.5 rounded-lg text-slate-900 font-bold outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                      className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-2.5 rounded-lg text-slate-900 font-bold outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                     >
                       {(Object.keys(STATUS_LABELS) as AppVisibilityStatus[]).map((st) => (
                         <option key={st} value={st}>
@@ -344,12 +370,13 @@ export default function SystemSettingsPanel({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">അറിയിപ്പ് കുറിപ്പ്:</label>
+                    <label htmlFor={noticeId} className="block text-[11px] font-semibold text-slate-600 mb-1">അറിയിപ്പ് കുറിപ്പ്:</label>
                     <input
+                      id={noticeId}
                       type="text"
                       value={mod.statusNoticeMl || ""}
                       onChange={(e) => updateModuleField(modKey, "statusNoticeMl", e.target.value)}
-                      className="w-full min-h-[38px] bg-slate-50 border border-slate-200 px-2.5 rounded-lg text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-2.5 rounded-lg text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                 </div>
@@ -363,8 +390,8 @@ export default function SystemSettingsPanel({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div>
               <h4 className="font-bold text-base text-slate-900 flex items-center gap-2">
-                <Shield className="w-4 h-4 text-purple-700" />
-                <span>സൂപ്പർ അഡ്മിൻ മാനേജ്മെന്റ് (Super Admin Access)</span>
+                <Shield className="w-4 h-4 text-emerald-700" />
+                <span>സൂപ്പർ അഡ്മിൻ മാനേജ്മെന്റ്</span>
               </h4>
               <p className="text-xs text-slate-500 pt-0.5">
                 മറ്റ് സൂപ്പർ അഡ്മിൻമാരെ ചേർക്കാനും ഒഴിവാക്കാനും ഇവിടെ സാധിക്കും.
@@ -376,14 +403,14 @@ export default function SystemSettingsPanel({
           </div>
 
           {superAdminFeedback && (
-            <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-purple-800 font-bold text-xs">
+            <div role="status" aria-live="polite" className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 font-bold text-xs">
               {superAdminFeedback}
             </div>
           )}
 
           <div className="grid grid-cols-1 gap-2">
             {superAdminsList.map((admin) => {
-              const isRoot = admin.isRoot || admin.email.toLowerCase() === "edavachalniyas@gmail.com";
+              const isRoot = admin.isRoot || isRootAdminEmail(admin.email);
               return (
                 <div
                   key={admin.email}
@@ -391,10 +418,10 @@ export default function SystemSettingsPanel({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                         isRoot
                           ? "bg-amber-50 text-amber-800 border border-amber-300"
-                          : "bg-purple-50 text-purple-700 border border-purple-200"
+                          : "bg-emerald-50 text-emerald-700 border border-emerald-200"
                       }`}
                     >
                       {isRoot ? "ROOT" : "SA"}
@@ -418,9 +445,9 @@ export default function SystemSettingsPanel({
                       <button
                         type="button"
                         onClick={() => onRemoveSuperAdmin(admin.email)}
-                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-bold text-[11px] transition flex items-center gap-1 cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs transition flex items-center gap-1.5 cursor-pointer"
                       >
-                        <UserMinus className="w-3.5 h-3.5" />
+                        <UserMinus className="w-4 h-4" />
                         <span>ഒഴിവാക്കുക</span>
                       </button>
                     )}
@@ -432,28 +459,30 @@ export default function SystemSettingsPanel({
 
           <div className="bg-white border border-slate-200 p-4 rounded-xl space-y-3">
             <h5 className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-              <UserPlus className="w-3.5 h-3.5 text-purple-700" />
+              <UserPlus className="w-4 h-4 text-emerald-700" />
               <span>പുതിയ സൂപ്പർ അഡ്മിനെ ചേർക്കുക</span>
             </h5>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <div>
-                <label className="block text-slate-600 font-semibold mb-1 text-[11px]">ഇമെയിൽ വിലാസം *:</label>
+                <label htmlFor="new-superadmin-email" className="block text-slate-600 font-semibold mb-1 text-[11px]">ഇമെയിൽ വിലാസം *:</label>
                 <input
+                  id="new-superadmin-email"
                   type="email"
                   value={newAdminEmail}
                   onChange={(e) => setNewAdminEmail(e.target.value)}
                   placeholder="newadmin@example.com"
-                  className="w-full min-h-[40px] bg-slate-50 border border-slate-200 px-3 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-purple-500"
+                  className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-3 rounded-xl text-slate-900 font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
               <div>
-                <label className="block text-slate-600 font-semibold mb-1 text-[11px]">പേര്:</label>
+                <label htmlFor="new-superadmin-name" className="block text-slate-600 font-semibold mb-1 text-[11px]">പേര്:</label>
                 <input
+                  id="new-superadmin-name"
                   type="text"
                   value={newAdminName}
                   onChange={(e) => setNewAdminName(e.target.value)}
                   placeholder="അഡ്മിന്റെ പേര്"
-                  className="w-full min-h-[40px] bg-slate-50 border border-slate-200 px-3 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-purple-500"
+                  className="w-full min-h-[44px] bg-slate-50 border border-slate-200 px-3 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -462,7 +491,7 @@ export default function SystemSettingsPanel({
                 type="button"
                 onClick={onAddSuperAdmin}
                 disabled={isAddingSuperAdmin}
-                className="min-h-[40px] px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>{isAddingSuperAdmin ? "ചേർക്കുന്നു..." : "സൂപ്പർ അഡ്മിനായി ചേർക്കുക"}</span>

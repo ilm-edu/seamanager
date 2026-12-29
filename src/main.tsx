@@ -3,8 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { MobileViewportGuard } from './components/MobileViewportGuard.tsx';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner.tsx';
 import PortalLoadingSkeleton from './components/PortalLoadingSkeleton.tsx';
-import { wakeUpServerInBackground } from './utils/serverWakeup.ts';
 import './index.css';
 
 const App = lazy(() => import('./App.tsx'));
@@ -89,25 +89,12 @@ function RootRouter() {
   const [routeMode, setRouteMode] = useState<StandaloneRouteMode>(() => detectStandalonePortalRoute());
 
   useEffect(() => {
-    void wakeUpServerInBackground();
     const onPopState = () => {
       setRouteMode(detectStandalonePortalRoute());
     };
-    const onResumeWakeup = () => {
-      if (document.visibilityState === 'visible') {
-        void wakeUpServerInBackground();
-      }
-    };
-    const onOnlineWakeup = () => {
-      void wakeUpServerInBackground(true);
-    };
     window.addEventListener('popstate', onPopState);
-    document.addEventListener('visibilitychange', onResumeWakeup);
-    window.addEventListener('online', onOnlineWakeup);
     return () => {
       window.removeEventListener('popstate', onPopState);
-      document.removeEventListener('visibilitychange', onResumeWakeup);
-      window.removeEventListener('online', onOnlineWakeup);
     };
   }, []);
 
@@ -189,22 +176,48 @@ function RootRouter() {
   );
 }
 
-if (typeof window !== 'undefined') {
-  const hadControllerAtBoot = Boolean(
-    'serviceWorker' in navigator && navigator.serviceWorker.controller
+let swUpdateAvailable = false;
+let updateServiceWorkerFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
+const swUpdateListeners = new Set<(ready: boolean) => void>();
+
+function notifySwUpdateListeners(ready: boolean) {
+  swUpdateAvailable = ready;
+  swUpdateListeners.forEach((listener) => listener(ready));
+}
+
+function PwaUpdateHost() {
+  const [updateReady, setUpdateReady] = useState(() => swUpdateAvailable);
+
+  useEffect(() => {
+    setUpdateReady(swUpdateAvailable);
+    const listener = (ready: boolean) => setUpdateReady(ready);
+    swUpdateListeners.add(listener);
+    return () => {
+      swUpdateListeners.delete(listener);
+    };
+  }, []);
+
+  return (
+    <PwaUpdateBanner
+      visible={updateReady}
+      onUpdate={async () => {
+        if (updateServiceWorkerFn) {
+          await updateServiceWorkerFn(true);
+        } else {
+          window.location.reload();
+        }
+      }}
+      onDismiss={() => notifySwUpdateListeners(false)}
+    />
   );
-  let hasReloadedForSwUpdate = false;
+}
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadControllerAtBoot || hasReloadedForSwUpdate) return;
-      hasReloadedForSwUpdate = true;
-      window.location.reload();
-    });
-  }
-
-  registerSW({
+if (typeof window !== 'undefined') {
+  updateServiceWorkerFn = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      notifySwUpdateListeners(true);
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       registration.update().catch(() => {});
@@ -232,6 +245,7 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <MobileViewportGuard />
       <RootRouter />
+      <PwaUpdateHost />
     </ErrorBoundary>
   </StrictMode>,
 );

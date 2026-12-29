@@ -1,7 +1,6 @@
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 import { SuperAdminUser } from "./types";
-import { getSuperAdminAuthHeaders, fetchWithWakeupRetry } from "./utils/adminAuthHeaders";
 import {
   isFirestoreQuotaError,
   isFirestoreWritesPaused,
@@ -10,7 +9,7 @@ import {
 
 export type { SuperAdminUser };
 
-export type AppModuleKey = "seating" | "result" | "tarbiyah";
+export type AppModuleKey = "seating" | "result" | "tarbiyah" | "meelad" | "fees";
 export type AppVisibilityStatus = "active" | "coming_soon" | "maintenance" | "hidden";
 
 export interface AppModuleSetting {
@@ -67,6 +66,26 @@ export const defaultAppModulesStatus: Record<AppModuleKey, AppModuleSetting> = {
     statusNoticeEn: "Fully live and active.",
     badgeTextMl: "സജീവം • Live",
     showToPublic: true,
+  },
+  meelad: {
+    id: "meelad",
+    nameEn: "Meelad Fest Suite",
+    nameMl: "മീലാദ് ഫെസ്റ്റ് മാനേജ്മെന്റ്",
+    status: "active",
+    statusNoticeMl: "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+    statusNoticeEn: "Fully live and active.",
+    badgeTextMl: "സജീവം • Live",
+    showToPublic: true,
+  },
+  fees: {
+    id: "fees",
+    nameEn: "Fee & Hadiya Manager",
+    nameMl: "ഫീസ് & ഹദിയ മാനേജ്മെന്റ്",
+    status: "active",
+    statusNoticeMl: "പൂർണ്ണമായും പ്രവർത്തനക്ഷമമാണ്.",
+    statusNoticeEn: "Fully live and active.",
+    badgeTextMl: "സജീവം • Live",
+    showToPublic: true,
   }
 };
 
@@ -78,6 +97,12 @@ export const defaultSuperAdmins: SuperAdminUser[] = [
     addedAt: "2026-01-01T00:00:00.000Z"
   }
 ];
+
+export function isRootAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  return defaultSuperAdmins.some((a) => a.isRoot && a.email.toLowerCase() === clean);
+}
 
 export const defaultSystemConfig: SystemConfig = {
   appName: "Seat Manager",
@@ -130,36 +155,12 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
     } catch (e) {}
   }
 
-  // 1. Try Zero-Cost Server API First (0 Firestore reads), sending Bearer token if signed in
-  try {
-    const headers = await getSuperAdminAuthHeaders(false).catch(() => ({} as Record<string, string>));
-    const res = await fetchWithWakeupRetry("/api/system-config", { headers });
-    if (res.ok) {
-      const result = await res.json();
-      if (result.success && result.config) {
-        const merged: SystemConfig = {
-          ...defaultSystemConfig,
-          ...result.config,
-          appModulesStatus: {
-            ...defaultAppModulesStatus,
-            ...(result.config.appModulesStatus || {})
-          }
-        };
-        saveLocalSystemConfig(merged);
-        try { sessionStorage.setItem("madrasa_sys_cfg_loaded", "1"); } catch (e) {}
-        return merged;
-      }
-    }
-  } catch (e) {
-    console.warn("Could not fetch system config from server API:", e);
-  }
-
-  // 2. Fallback to Firestore only if Server API had no config
+  // Firestore-only (zero Node server)
   try {
     const docRef = doc(db, "system_settings", "global_config");
     const snap = await Promise.race([
       getDoc(docRef),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Firestore connection timeout")), 3000))
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Firestore connection timeout")), 5000))
     ]);
     if (snap && snap.exists()) {
       const data = snap.data() as Partial<SystemConfig>;
@@ -176,7 +177,7 @@ export async function fetchRemoteSystemConfig(forceRefresh: boolean = false): Pr
       return merged;
     }
   } catch (e) {
-    console.warn("Could not fetch remote system config from Firestore (operating in local/offline mode):", e);
+    console.warn("Could not fetch remote system config from Firestore:", e);
   }
 
   return getLocalSystemConfig();
@@ -192,7 +193,6 @@ export interface SystemConfigSyncResult {
 
 export async function updateRemoteSystemConfigDetailed(config: SystemConfig): Promise<SystemConfigSyncResult> {
   let firestoreSaved = false;
-  let serverSaved = false;
   let lastError: string | undefined;
 
   // Clean undefined properties so Firestore setDoc never throws an unsupported field value error
@@ -201,7 +201,7 @@ export async function updateRemoteSystemConfigDetailed(config: SystemConfig): Pr
     updatedAt: new Date().toISOString()
   }));
 
-  // 1. Save to Cloud Firestore
+  // Save directly to Cloud Firestore (zero Node server)
   if (!isFirestoreWritesPaused()) {
     try {
       const docRef = doc(db, "system_settings", "global_config");
@@ -218,37 +218,16 @@ export async function updateRemoteSystemConfigDetailed(config: SystemConfig): Pr
     lastError = "Firestore quota paused";
   }
 
-  // 2. Save to Server Persistence API
-  try {
-    const authHeaders = await getSuperAdminAuthHeaders(true);
-    const res = await fetch("/api/system-config", {
-      method: "POST",
-      headers: authHeaders,
-      body: JSON.stringify(cleanPayload)
-    });
-    if (res.ok) {
-      serverSaved = true;
-    } else {
-      const errBody = await res.json().catch(() => ({}));
-      lastError = errBody?.error || `HTTP ${res.status}`;
-    }
-  } catch (e: any) {
-    lastError = e?.message || "Server API sync failed";
-    console.warn("Could not sync system config to server API:", e);
-  }
-
-  const ok = firestoreSaved || serverSaved;
-  if (ok) {
-    // Only commit to local cache after at least one authoritative remote target confirmed the write
+  if (firestoreSaved) {
     saveLocalSystemConfig(cleanPayload);
   }
 
   return {
-    ok,
+    ok: firestoreSaved,
     firestoreSaved,
-    serverSaved,
-    partial: ok && !(firestoreSaved && serverSaved),
-    error: ok ? (firestoreSaved && serverSaved ? undefined : lastError) : (lastError || "Remote save failed")
+    serverSaved: false,
+    partial: false,
+    error: firestoreSaved ? undefined : (lastError || "Firestore save failed")
   };
 }
 

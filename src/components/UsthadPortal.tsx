@@ -43,6 +43,7 @@ import {
   Download,
   Share2,
   Loader2,
+  FileSpreadsheet,
 } from "lucide-react";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
@@ -55,6 +56,7 @@ import {
   SubjectAssessmentComponent,
   TarbiyahCycle,
   TarbiyahQuestion,
+  TarbiyahNamazDetailRecord,
   StudentTarbiyahRecord,
   FeeRule,
   FeePaymentRecord,
@@ -114,6 +116,7 @@ import {
   TarbiyahBonusToggle,
   TarbiyahWidgetFeedbackMeta,
 } from "./tarbiyah/TarbiyahWidgets";
+import TarbiyahDailyLedgerModal from "./tarbiyah/TarbiyahDailyLedgerModal";
 import {
   TarbiyahFloatingParticle,
   TarbiyahFlyingParticles,
@@ -140,7 +143,14 @@ import {
   getLocalHifzSyllabus,
   hasHifzSyllabusForClass,
 } from "../utils/hifzSyllabus";
-import { HifzSyllabusData } from "../types";
+import { HifzSyllabusData, UsthadAuthMode } from "../types";
+import { GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import {
+  readPortalSnapshotAuthMode,
+  verifyGoogleUsthadMembership,
+  submitUsthadInboxPatchToFirestore,
+  UsthadInboxPatchType,
+} from "../utils/serverlessPortalSync";
 import DateTimeDeadlineInput from "./DateTimeDeadlineInput";
 import LiveCountdownTimer from "./LiveCountdownTimer";
 import { SavingButtonContent } from "./SavingProgressLabel";
@@ -178,6 +188,8 @@ import {
   buildPeriodHistoryTimeline,
   isTarbiyahPeriodPublishLocked,
   isTarbiyahPeriodBackdatedEditable,
+  evaluateDateLockStatus,
+  formatQuestionSpecialSummaryMl,
   PartitionedQuestionItem,
 } from "../utils/tarbiyahCadence";
 import {
@@ -195,16 +207,22 @@ function extractTeacherDraftForCycle(
 ): {
   scores: Record<string, Record<string, number>>;
   bonus: Record<string, Record<string, boolean>>;
+  checklist: Record<string, Record<string, string[]>>;
+  namaz: Record<string, Record<string, TarbiyahNamazDetailRecord>>;
 } {
   const qs = Array.isArray(cycleQuestions) && cycleQuestions.length > 0 ? cycleQuestions : DEFAULT_TARBIYAH_QUESTIONS;
   const activeTeacherQs = qs.filter((q) => q && q.enabled !== false && isTarbiyahTeacherQuestion(q));
 
   const scores: Record<string, Record<string, number>> = {};
   const bonus: Record<string, Record<string, boolean>> = {};
+  const checklist: Record<string, Record<string, string[]>> = {};
+  const namaz: Record<string, Record<string, TarbiyahNamazDetailRecord>> = {};
 
   Object.entries(clsTarbiyah || {}).forEach(([sid, rec]: [string, any]) => {
     const sMap: Record<string, number> = {};
     const bMap: Record<string, boolean> = {};
+    const cMap: Record<string, string[]> = {};
+    const nMap: Record<string, TarbiyahNamazDetailRecord> = {};
     if (activeTeacherQs.length > 0) {
       activeTeacherQs.forEach((q) => {
         const bucket = getQuestionCadenceBucket(q);
@@ -214,6 +232,8 @@ function extractTeacherDraftForCycle(
           if (pEntry) {
             if (typeof pEntry.score === "number") sMap[q.id] = pEntry.score;
             if ((pEntry.bonusScore || 0) > 0) bMap[q.id] = true;
+            if (Array.isArray(pEntry.selectedChecklist)) cMap[q.id] = pEntry.selectedChecklist;
+            if (pEntry.namazDetail) nMap[q.id] = pEntry.namazDetail;
           }
         } else {
           if (typeof rec?.teacherScores?.[q.id] === "number") {
@@ -221,6 +241,12 @@ function extractTeacherDraftForCycle(
           }
           if (Number(rec?.teacherBonusScores?.[q.id] || 0) > 0) {
             bMap[q.id] = true;
+          }
+          if (Array.isArray(rec?.teacherChecklistSelections?.[q.id])) {
+            cMap[q.id] = rec.teacherChecklistSelections[q.id];
+          }
+          if (rec?.teacherNamazDetails?.[q.id]) {
+            nMap[q.id] = rec.teacherNamazDetails[q.id];
           }
         }
       });
@@ -232,9 +258,11 @@ function extractTeacherDraftForCycle(
     }
     scores[sid] = sMap;
     if (Object.keys(bMap).length > 0) bonus[sid] = bMap;
+    if (Object.keys(cMap).length > 0) checklist[sid] = cMap;
+    if (Object.keys(nMap).length > 0) namaz[sid] = nMap;
   });
 
-  return { scores, bonus };
+  return { scores, bonus, checklist, namaz };
 }
 
 function isUsthadBeforeStartTimestamp(val?: string | null, nowMs: number = Date.now()): boolean {
@@ -698,6 +726,22 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
   const [selectedUsthadId, setSelectedUsthadId] = useState<string>(preselectedUsthadId || "");
   const [pinInput, setPinInput] = useState<string>("");
+  const [portalAuthMode, setPortalAuthMode] = useState<UsthadAuthMode>("pin");
+  const [snapshotOwnerUid, setSnapshotOwnerUid] = useState<string>("");
+  const [googleAuthLoading, setGoogleAuthLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!instId || instId === "demo_madrasa") return;
+    void readPortalSnapshotAuthMode(instId).then((res) => {
+      if (!active) return;
+      setPortalAuthMode(res.mode);
+      if (res.ownerUid) setSnapshotOwnerUid(res.ownerUid);
+    });
+    return () => {
+      active = false;
+    };
+  }, [instId]);
   const [loginLoading, setLoginLoading] = useState<boolean>(false);
   const [loginStatusText, setLoginStatusText] = useState<string>("പരിശോധിക്കുന്നു...");
   const [loginError, setLoginError] = useState<string>("");
@@ -940,9 +984,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   const [selectedTarbiyahCycleId, setSelectedTarbiyahCycleId] = useState<string>("");
   const [tarbiyahDraftMap, setTarbiyahDraftMap] = useState<Record<string, Record<string, number>>>({});
   const [tarbiyahBonusDraftMap, setTarbiyahBonusDraftMap] = useState<Record<string, Record<string, boolean>>>({});
+  const [tarbiyahChecklistDraftMap, setTarbiyahChecklistDraftMap] = useState<Record<string, Record<string, string[]>>>({});
+  const [tarbiyahNamazDraftMap, setTarbiyahNamazDraftMap] = useState<Record<string, Record<string, TarbiyahNamazDetailRecord>>>({});
   const [expandedTarbiyahStudentId, setExpandedTarbiyahStudentId] = useState<string | null>(null);
   const [hasUnsavedTarbiyah, setHasUnsavedTarbiyah] = useState<boolean>(false);
   const [tarbiyahRankPngBusy, setTarbiyahRankPngBusy] = useState<"download" | "whatsapp" | null>(null);
+  const [tarbiyahLedgerModalOpen, setTarbiyahLedgerModalOpen] = useState<boolean>(false);
   const [tarbiyahSubTab, setTarbiyahSubTab] = useState<"entry" | "pending_reminders" | "rank_print">("entry");
   const [tarbiyahEntryFilter, setTarbiyahEntryFilter] = useState<"all" | "pending_usthad">("all");
   const [tarbiyahPendingFilter, setTarbiyahPendingFilter] = useState<"parent_pending" | "usthad_pending" | "completed">("parent_pending");
@@ -1133,6 +1180,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         const extracted = extractTeacherDraftForCycle(clsTarbiyah, preferredCycle?.questions, preferredCycle, evalNow);
         setTarbiyahDraftMap(extracted.scores);
         setTarbiyahBonusDraftMap(extracted.bonus);
+        setTarbiyahChecklistDraftMap(extracted.checklist);
+        setTarbiyahNamazDraftMap(extracted.namaz);
       }
     },
     []
@@ -1140,7 +1189,6 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
   // --- LOAD PUBLIC META (+ FIRESTORE FALLBACK + INSTANT DEMO PREVIEW FOR NEW VISITORS) ---
   useEffect(() => {
-    void wakeUpServerInBackground();
     const activateDemoFallback = () => {
       const demo = buildDemoUsthadPortalMeta();
       setIsDemoMode(true);
@@ -1168,26 +1216,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     const loadMeta = async () => {
       setMetaLoading(true);
       setMetaError("");
-      try {
-        const res = await fetchWithWakeupRetry(`/api/usthad-portal/${encodeURIComponent(instId)}/public-meta`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.exists && Array.isArray(data.usthadList)) {
-            if (!cancelled) {
-              setPublicMeta(data);
-              if (preselectedUsthadId && data.usthadList.some((u: any) => u.id === preselectedUsthadId)) {
-                setSelectedUsthadId(preselectedUsthadId);
-              } else if (data.usthadList.length === 1) {
-                setSelectedUsthadId(data.usthadList[0].id);
-              }
-              setMetaLoading(false);
-            }
-            return;
-          }
-        }
-      } catch {}
-
-      // Fallback: Read zero-PII modular portal_snapshots first from Firestore if server snapshot is cold
+      // Zero-server mode: Read zero-PII modular portal_snapshots directly from Firestore
       try {
         if (db) {
           let portalSnapData: any = null;
@@ -1195,7 +1224,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             const modSnap = await fetchModularPortalSnapshotFromFirestore(
               db,
               instId,
-              ["results", "tarbiyah", "seating"]
+              ["results", "tarbiyah"]
             );
             if (modSnap?.data) portalSnapData = modSnap.data;
           } catch {}
@@ -1330,283 +1359,323 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       }
       setIsSyncingState(true);
       try {
-        const etagKey = `${instId}:${ust.id}`;
-        const pendingPreCheck = loadPendingUsthadOutbox(instId, ust.id);
-        const headers: Record<string, string> = {
-          "x-usthad-id": ust.id,
-          "x-usthad-pin": pin,
-        };
-        if (
-          !forceOverwrite &&
-          hasPortalStateRef.current &&
-          pendingPreCheck.length === 0 &&
-          etagByUsthadRef.current[etagKey]
-        ) {
-          headers["If-None-Match"] = etagByUsthadRef.current[etagKey];
+        // Zero-server mode: read modular portal_snapshots directly from Firestore
+        let portalSnapData: any = null;
+        if (db) {
+          try {
+            const modSnap = await fetchModularPortalSnapshotFromFirestore(
+              db,
+              instId,
+              ["results", "tarbiyah", "seating"]
+            );
+            if (modSnap?.data) portalSnapData = modSnap.data;
+          } catch {}
         }
-        const res = await fetchWithWakeupRetry(
-          `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
-          {
-            headers,
-          }
-        );
-        if (res.status === 304) {
-          lastFreshFetchAtRef.current = Date.now();
+
+        let cloudData: any = portalSnapData;
+        if (!cloudData && db && auth?.currentUser?.uid === instId) {
+          try {
+            const snap = await withAsyncTimeout(
+              getDoc(doc(db, "institutions", instId, "data", "examMaster")),
+              10_000,
+              "Firestore read timed out",
+              "timeout"
+            );
+            cloudData = snap.exists() ? snap.data() : null;
+          } catch {}
+        }
+
+        if (!cloudData) {
           setIsSyncingState(false);
           if (manual) {
-            showToast("ഏറ്റവും പുതിയ ക്ലൗഡ് ഡാറ്റ ഇതിനകം ലഭ്യമാണ്!");
+            showToast("ക്ലൗഡ് ഡാറ്റ ലഭ്യമല്ല. ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിക്കുക.", "error");
           }
           return;
         }
-        if (res.status === 401 || res.status === 423) {
-          let errData: any = {};
-          try {
-            errData = await res.json();
-          } catch {}
-          clearStickySession(
-            errData?.error || "സദർ ഉസ്താദ് PIN മാറ്റിയതിനാലോ അക്കൗണ്ട് ലോക്ക് ചെയ്തതിനാലോ ലോഗ് ഔട്ട് ചെയ്തു."
-          );
-          if (res.status === 423) {
-            setLockedUsthadInfo({
-              usthadId: ust.id,
-              usthadName: ust.name,
-              classLevel: normalizeHubClass(ust.classLevel),
-              division: ust.division || "All",
-              sadarWhatsapp: publicMeta?.sadarWhatsapp || "",
-              errorMsg: errData?.error,
-            });
-          }
+
+        const rawUsthads: CentralUsthad[] = Array.isArray(cloudData.usthads) ? cloudData.usthads : [];
+        const matchedUsthad =
+          rawUsthads.find((u) => u?.id === ust.id) || ust;
+
+        if (matchedUsthad.isActive === false) {
+          clearStickySession("ഈ ഉസ്താദ് അക്കൗണ്ട് സദർ ഉസ്താദ് താൽക്കാലികമായി നിർജ്ജീവമാക്കിയിരിക്കുന്നു.");
           setIsSyncingState(false);
           return;
         }
-        if (res.ok) {
-          const respEtag = res.headers.get("etag");
-          if (respEtag) etagByUsthadRef.current[`${instId}:${ust.id}`] = respEtag;
-          lastFreshFetchAtRef.current = Date.now();
-          const data = await res.json();
-          if (data.success && data.state) {
-            if (data.usthad) setLoggedInUsthad(data.usthad);
-            let effectiveState: UsthadPortalScopedState = data.state;
 
-            // Reconcile & Replay Local Outbox if server cold-restarted or missed offline saves
-            const outboxItems = loadPendingUsthadOutbox(instId, ust.id);
-            if (outboxItems.length > 0 && !outboxReplayInFlightRef.current) {
-              outboxReplayInFlightRef.current = true;
-              try {
-                const targetCls = normalizeHubClass((data.usthad || ust).classLevel);
-                const nextOutbox: UsthadOutboxItem[] = [];
-                const toReplay: UsthadOutboxItem[] = [];
+        if (matchedUsthad.isPinLocked) {
+          clearStickySession("അക്കൗണ്ട് സുരക്ഷയ്ക്കായി ലോക്ക് ചെയ്തിരിക്കുന്നു.");
+          setLockedUsthadInfo({
+            usthadId: matchedUsthad.id,
+            usthadName: matchedUsthad.name,
+            classLevel: normalizeHubClass(matchedUsthad.classLevel),
+            division: matchedUsthad.division || "All",
+            lockedAt: matchedUsthad.pinLockedAt || null,
+            sadarWhatsapp: cloudData.madrasaPhone || publicMeta?.sadarWhatsapp || "",
+          });
+          setIsSyncingState(false);
+          return;
+        }
 
-                for (const ob of outboxItems) {
-                  const clsKey = normalizeHubClass(ob.classKey || targetCls);
-                  let isConfirmed = false;
+        const isGoogleSession = Boolean(
+          pin && (pin === matchedUsthad.googleEmail || pin === matchedUsthad.id || pin.includes("@"))
+        );
+        if (
+          !isGoogleSession &&
+          matchedUsthad.pin &&
+          String(matchedUsthad.pin).trim() !== String(pin).trim()
+        ) {
+          clearStickySession("സദർ ഉസ്താദ് PIN മാറ്റിയതിനാൽ വീണ്ടും ലോഗിൻ ചെയ്യുക.");
+          setIsSyncingState(false);
+          return;
+        }
 
-                  if (ob.kind === "tarbiyah_class_save") {
-                    const cycles = Array.isArray(effectiveState.tarbiyahCyclesList) && effectiveState.tarbiyahCyclesList.length > 0
-                      ? effectiveState.tarbiyahCyclesList
-                      : effectiveState.tarbiyahCycle
-                      ? [effectiveState.tarbiyahCycle]
-                      : [];
-                    const srvCycle =
-                      cycles.find((c: any) => c?.id === ob.payload?.cycleId) || effectiveState.tarbiyahCycle;
-                    const srvRecs = srvCycle?.records?.[clsKey] || {};
-                    const obRecs = ob.payload?.records || {};
-                    const evaluatedEntries = Object.entries(obRecs).filter(
-                      ([, r]: [string, any]) => Boolean(r?.teacherEvaluatedAt)
-                    );
-                    if (evaluatedEntries.length === 0) {
-                      isConfirmed = Boolean(srvCycle);
-                    } else {
-                      isConfirmed = evaluatedEntries.every(([sid, r]: [string, any]) => {
-                        const sr = srvRecs[sid];
-                        if (!sr?.teacherEvaluatedAt) return false;
-                        const sTs = new Date(sr.teacherEvaluatedAt).getTime();
-                        const rTs = new Date(r.teacherEvaluatedAt).getTime();
-                        return sTs >= rTs - 2000 && Number(sr.totalTeacherPoints || 0) === Number(r.totalTeacherPoints || 0);
-                      });
-                    }
-                  } else if (ob.kind === "result_class_save") {
-                    const termKey = (ob.payload?.term || effectiveState.examTerm || "quarterly") as ExamTermType;
-                    const srvCls =
-                      effectiveState.resultsByTerm?.[termKey]?.classes?.[clsKey] ||
-                      (termKey === effectiveState.examTerm ? effectiveState.resultsClasses?.[clsKey] : undefined) ||
-                      [];
-                    const obEntries: any[] = Array.isArray(ob.payload?.entries) ? ob.payload.entries : [];
-                    if (obEntries.length === 0) {
-                      isConfirmed = true;
-                    } else {
-                      const srvById = new Map(srvCls.map((e: any) => [e.studentId, e]));
-                      isConfirmed = obEntries.every((oe: any) => {
-                        const se = srvById.get(oe.studentId);
-                        if (!se?.updatedAt || !oe.updatedAt) return false;
-                        return new Date(se.updatedAt).getTime() >= new Date(oe.updatedAt).getTime() - 2000;
-                      });
-                    }
-                  } else if (ob.kind === "class_submit_lock") {
-                    const termKey = (ob.payload?.term || effectiveState.examTerm || "quarterly") as ExamTermType;
-                    const subLock =
-                      effectiveState.resultsByTerm?.[termKey]?.classSubmissions?.[clsKey] ||
-                      (termKey === effectiveState.examTerm ? effectiveState.classSubmissions?.[clsKey] : undefined);
-                    isConfirmed = subLock?.status === "submitted_locked";
-                  } else if (ob.kind === "students_upsert") {
-                    const obStudents: any[] = Array.isArray(ob.payload?.students) ? ob.payload.students : [];
-                    const srvIds = new Set(
-                      (Array.isArray(effectiveState.students) ? effectiveState.students : [])
-                        .map((s: any) => s?.id)
-                        .filter(Boolean)
-                    );
-                    isConfirmed = obStudents.length === 0 || obStudents.every((s: any) => s?.id && srvIds.has(s.id));
-                  } else if (ob.kind === "working_days_update") {
-                    const srvDays = Number(effectiveState.examSettings?.classWorkingDays?.[clsKey]);
-                    const expectedDays = Number(ob.payload?.totalWorkingDays ?? ob.payload?.workingDays);
-                    isConfirmed = Boolean(expectedDays > 0 && srvDays === expectedDays);
-                  } else if (ob.kind === "parent_window_override") {
-                    const cycles = Array.isArray(effectiveState.tarbiyahCyclesList) && effectiveState.tarbiyahCyclesList.length > 0
-                      ? effectiveState.tarbiyahCyclesList
-                      : effectiveState.tarbiyahCycle
-                      ? [effectiveState.tarbiyahCycle]
-                      : [];
-                    const srvCycle =
-                      cycles.find((c: any) => c?.id === ob.payload?.cycleId) || effectiveState.tarbiyahCycle;
-                    const obStuIds: string[] = Array.isArray(ob.payload?.studentIds)
-                      ? ob.payload.studentIds.map((x: any) => String(x)).filter(Boolean)
-                      : ob.payload?.studentId
-                      ? [String(ob.payload.studentId)]
-                      : [];
-                    if (ob.payload?.scope === "class") {
-                      const ov = srvCycle?.classParentOverrides?.[clsKey];
-                      isConfirmed = ob.payload?.isOpen
-                        ? Boolean(ov?.isOpen) &&
-                          (!ob.payload?.targetPeriodKey || ov?.targetPeriodKey === ob.payload.targetPeriodKey)
-                        : !ov?.isOpen;
-                    } else if (obStuIds.length > 0) {
-                      isConfirmed = obStuIds.every((sid) => {
-                        const sov = srvCycle?.unlockedParentStudentIds?.[sid];
-                        return ob.payload?.isOpen
-                          ? Boolean(sov?.unlockedAt) &&
-                              (!ob.payload?.targetPeriodKey || sov?.targetPeriodKey === ob.payload.targetPeriodKey)
-                          : !sov;
-                      });
-                    } else {
-                      isConfirmed = true;
-                    }
-                  } else if (ob.kind === "fee_payment_record") {
-                    const list = Array.isArray(ob.payload?.payments)
-                      ? ob.payload.payments
-                      : ob.payload?.payment
-                      ? [ob.payload.payment]
-                      : [];
-                    const srvIds = new Set((effectiveState.feePayments || []).map((p) => p.id));
-                    isConfirmed = list.length === 0 || list.every((p: any) => p?.id && srvIds.has(p.id));
-                  } else if (ob.kind === "fee_payment_delete") {
-                    isConfirmed = !(effectiveState.feePayments || []).some((p) => p.id === ob.payload?.paymentId);
-                  } else if (ob.kind === "fee_refund_return") {
-                    const rf = (effectiveState.feeRefunds || []).find((r) => r.id === ob.payload?.refundId);
-                    isConfirmed = Boolean(rf && (rf.events || []).some((ev) => ev.id === ob.payload?.event?.id));
-                  } else if (ob.kind === "fee_rule_upsert") {
-                    isConfirmed = (effectiveState.feeRules || []).some((r) => r.id === ob.payload?.rule?.id);
-                  } else if (ob.kind === "fee_rule_delete") {
-                    isConfirmed = !(effectiveState.feeRules || []).some((r) => r.id === ob.payload?.ruleId);
-                  }
+        setFallbackCloudData(cloudData);
+        if (rawUsthads.length > 0) setFallbackUsthads(rawUsthads);
+        setLoggedInUsthad(matchedUsthad);
+        lastFreshFetchAtRef.current = Date.now();
 
-                  if (isConfirmed) {
-                    continue;
-                  }
-                  if (ob.retryPending) {
-                    toReplay.push(ob);
-                  }
+        const allStudents: Student[] = Array.isArray(cloudData.students) ? cloudData.students : [];
+        const scopedStudents = allStudents.filter((s) =>
+          doesStudentBelongToUsthad(s, matchedUsthad)
+        );
+        const activeTerm: ExamTermType =
+          cloudData.activeExamTerm === "quarterly" ||
+          cloudData.activeExamTerm === "half_yearly" ||
+          cloudData.activeExamTerm === "annual" ||
+          cloudData.activeExamTerm === "model"
+            ? cloudData.activeExamTerm
+            : "quarterly";
+
+        let effectiveState: UsthadPortalScopedState = {
+          updatedAt: new Date().toISOString(),
+          madrasaProfile: {
+            madrasaName: cloudData.madrasaName || cloudData.madrasaProfile?.madrasaName || "Madrasa",
+            madrasaRegNo: cloudData.madrasaRegNo || cloudData.madrasaProfile?.madrasaRegNo || "",
+            madrasaPlace: cloudData.madrasaPlace || cloudData.madrasaProfile?.madrasaPlace || "",
+            madrasaWhatsapp: cloudData.madrasaPhone || cloudData.madrasaProfile?.madrasaWhatsapp || "",
+            academicYear: cloudData.academicYear || cloudData.madrasaProfile?.academicYear || "2025-2026",
+            autoCalculateMeeladCategory: cloudData.autoCalculateMeeladCategory ?? true,
+            activeExamTerm: activeTerm,
+          },
+          classDivisionsMap: cloudData.classDivisionsMap || {},
+          classTimetables: cloudData.examTimetable || cloudData.classTimetables || {},
+          examTitle: cloudData.examTitle || "പരീക്ഷാ ഫലം 2026",
+          examTerm: activeTerm,
+          examSettings: cloudData.examSettings || DEFAULT_EXAM_SETTINGS,
+          students: scopedStudents,
+          resultsClasses: cloudData.resultsClasses || {},
+          resultsByTerm: cloudData.resultsByTerm,
+          classSubmissions: cloudData.classSubmissions,
+          tarbiyahCycle: cloudData.tarbiyahCycle || null,
+          tarbiyahCyclesList: Array.isArray(cloudData.tarbiyahCyclesList)
+            ? cloudData.tarbiyahCyclesList
+            : undefined,
+          feePayments: Array.isArray(cloudData.feePayments) ? cloudData.feePayments : undefined,
+          feeRefunds: Array.isArray(cloudData.feeRefunds) ? cloudData.feeRefunds : undefined,
+          feeRules: Array.isArray(cloudData.feeRules) ? cloudData.feeRules : undefined,
+        };
+
+        // Reconcile & Replay Local Outbox directly to Firestore portal_inbox_usthad queue
+        const outboxItems = loadPendingUsthadOutbox(instId, matchedUsthad.id);
+        if (outboxItems.length > 0 && !outboxReplayInFlightRef.current) {
+          outboxReplayInFlightRef.current = true;
+          try {
+            const targetCls = normalizeHubClass(matchedUsthad.classLevel);
+            const nextOutbox: UsthadOutboxItem[] = [];
+            const toReplay: UsthadOutboxItem[] = [];
+
+            for (const ob of outboxItems) {
+              const clsKey = normalizeHubClass(ob.classKey || targetCls);
+              let isConfirmed = false;
+
+              if (ob.kind === "tarbiyah_class_save") {
+                const cycles = Array.isArray(effectiveState.tarbiyahCyclesList) && effectiveState.tarbiyahCyclesList.length > 0
+                  ? effectiveState.tarbiyahCyclesList
+                  : effectiveState.tarbiyahCycle
+                  ? [effectiveState.tarbiyahCycle]
+                  : [];
+                const srvCycle =
+                  cycles.find((c: any) => c?.id === ob.payload?.cycleId) || effectiveState.tarbiyahCycle;
+                const srvRecs = srvCycle?.records?.[clsKey] || {};
+                const obRecs = ob.payload?.records || {};
+                const evaluatedEntries = Object.entries(obRecs).filter(
+                  ([, r]: [string, any]) => Boolean(r?.teacherEvaluatedAt)
+                );
+                if (evaluatedEntries.length === 0) {
+                  isConfirmed = Boolean(srvCycle);
+                } else {
+                  isConfirmed = evaluatedEntries.every(([sid, r]: [string, any]) => {
+                    const sr = srvRecs[sid];
+                    if (!sr?.teacherEvaluatedAt) return false;
+                    const sTs = new Date(sr.teacherEvaluatedAt).getTime();
+                    const rTs = new Date(r.teacherEvaluatedAt).getTime();
+                    return sTs >= rTs - 2000 && Number(sr.totalTeacherPoints || 0) === Number(r.totalTeacherPoints || 0);
+                  });
                 }
-
-                let replayedCount = 0;
-                for (const ob of toReplay) {
-                  try {
-                    const replayRes = await fetchWithWakeupRetry(
-                      `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
-                      {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          usthadId: ust.id,
-                          pin,
-                          kind: ob.kind,
-                          classKey: ob.classKey,
-                          payload: ob.payload,
-                        }),
-                      }
-                    );
-                    let replayErrReason = "";
-                    if (replayRes.ok) {
-                      const rJson = await replayRes.json();
-                      if (rJson.success) {
-                        replayedCount += 1;
-                        continue;
-                      }
-                      replayErrReason = rJson.error || "സിങ്ക് അസാധുവാണ്";
-                    } else {
-                      try {
-                        const rErrJson = await replayRes.json();
-                        replayErrReason = rErrJson.error || (replayRes.status === 404 ? "മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]" : `സെർവർ പിശക് [HTTP ${replayRes.status}]`);
-                      } catch {
-                        replayErrReason = replayRes.status === 404 ? "മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]" : `സെർവർ പിശക് [HTTP ${replayRes.status}]`;
-                      }
-                    }
-                    if (replayErrReason) setLastSyncErrorReason(replayErrReason);
-                    if (replayRes.status >= 400 && replayRes.status < 500 && replayRes.status !== 404) {
-                      continue;
-                    }
-                    nextOutbox.push(ob);
-                  } catch {
-                    setLastSyncErrorReason("സെർവറിലേക്ക് ബന്ധപ്പെടാനായില്ല [server-unreachable]");
-                    nextOutbox.push(ob);
-                  }
+              } else if (ob.kind === "result_class_save") {
+                const termKey = (ob.payload?.term || effectiveState.examTerm || "quarterly") as ExamTermType;
+                const srvCls =
+                  effectiveState.resultsByTerm?.[termKey]?.classes?.[clsKey] ||
+                  (termKey === effectiveState.examTerm ? effectiveState.resultsClasses?.[clsKey] : undefined) ||
+                  [];
+                const obEntries: any[] = Array.isArray(ob.payload?.entries) ? ob.payload.entries : [];
+                if (obEntries.length === 0) {
+                  isConfirmed = true;
+                } else {
+                  const srvById = new Map(srvCls.map((e: any) => [e.studentId, e]));
+                  isConfirmed = obEntries.every((oe: any) => {
+                    const se = srvById.get(oe.studentId);
+                    if (!se?.updatedAt || !oe.updatedAt) return false;
+                    return new Date(se.updatedAt).getTime() >= new Date(oe.updatedAt).getTime() - 2000;
+                  });
                 }
-
-                saveUsthadOutbox(instId, ust.id, nextOutbox);
-                setPendingOutboxItems(nextOutbox);
-                if (replayedCount > 0) {
-                  try {
-                    const refreshRes = await fetchWithWakeupRetry(
-                      `/api/usthad-portal/${encodeURIComponent(instId)}/state`,
-                      {
-                        headers: { "x-usthad-id": ust.id, "x-usthad-pin": pin },
-                      }
-                    );
-                    if (refreshRes.ok) {
-                      const rData = await refreshRes.json();
-                      if (rData.success && rData.state) {
-                        effectiveState = rData.state;
-                      }
-                    }
-                  } catch {}
-                  showToast("ഫോണിൽ സേവ് ചെയ്ത മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് പുനഃസ്ഥാപിച്ചു!");
+              } else if (ob.kind === "class_submit_lock") {
+                const termKey = (ob.payload?.term || effectiveState.examTerm || "quarterly") as ExamTermType;
+                const subLock =
+                  effectiveState.resultsByTerm?.[termKey]?.classSubmissions?.[clsKey] ||
+                  (termKey === effectiveState.examTerm ? effectiveState.classSubmissions?.[clsKey] : undefined);
+                isConfirmed = subLock?.status === "submitted_locked";
+              } else if (ob.kind === "students_upsert") {
+                const obStudents: any[] = Array.isArray(ob.payload?.students) ? ob.payload.students : [];
+                const srvIds = new Set(
+                  (Array.isArray(effectiveState.students) ? effectiveState.students : [])
+                    .map((s: any) => s?.id)
+                    .filter(Boolean)
+                );
+                isConfirmed = obStudents.length === 0 || obStudents.every((s: any) => s?.id && srvIds.has(s.id));
+              } else if (ob.kind === "working_days_update") {
+                const srvDays = Number(effectiveState.examSettings?.classWorkingDays?.[clsKey]);
+                const expectedDays = Number(ob.payload?.totalWorkingDays ?? ob.payload?.workingDays);
+                isConfirmed = Boolean(expectedDays > 0 && srvDays === expectedDays);
+              } else if (ob.kind === "parent_window_override") {
+                const cycles = Array.isArray(effectiveState.tarbiyahCyclesList) && effectiveState.tarbiyahCyclesList.length > 0
+                  ? effectiveState.tarbiyahCyclesList
+                  : effectiveState.tarbiyahCycle
+                  ? [effectiveState.tarbiyahCycle]
+                  : [];
+                const srvCycle =
+                  cycles.find((c: any) => c?.id === ob.payload?.cycleId) || effectiveState.tarbiyahCycle;
+                const obStuIds: string[] = Array.isArray(ob.payload?.studentIds)
+                  ? ob.payload.studentIds.map((x: any) => String(x)).filter(Boolean)
+                  : ob.payload?.studentId
+                  ? [String(ob.payload.studentId)]
+                  : [];
+                if (ob.payload?.scope === "class") {
+                  const ov = srvCycle?.classParentOverrides?.[clsKey];
+                  isConfirmed = ob.payload?.isOpen
+                    ? Boolean(ov?.isOpen) &&
+                      (!ob.payload?.targetPeriodKey || ov?.targetPeriodKey === ob.payload.targetPeriodKey)
+                    : !ov?.isOpen;
+                } else if (obStuIds.length > 0) {
+                  isConfirmed = obStuIds.every((sid) => {
+                    const sov = srvCycle?.unlockedParentStudentIds?.[sid];
+                    return ob.payload?.isOpen
+                      ? Boolean(sov?.unlockedAt) &&
+                          (!ob.payload?.targetPeriodKey || sov?.targetPeriodKey === ob.payload.targetPeriodKey)
+                      : !sov;
+                  });
+                } else {
+                  isConfirmed = true;
                 }
-              } finally {
-                outboxReplayInFlightRef.current = false;
+              } else if (ob.kind === "fee_payment_record") {
+                const list = Array.isArray(ob.payload?.payments)
+                  ? ob.payload.payments
+                  : ob.payload?.payment
+                  ? [ob.payload.payment]
+                  : [];
+                const srvIds = new Set((effectiveState.feePayments || []).map((p) => p.id));
+                isConfirmed = list.length === 0 || list.every((p: any) => p?.id && srvIds.has(p.id));
+              } else if (ob.kind === "fee_payment_delete") {
+                isConfirmed = !(effectiveState.feePayments || []).some((p) => p.id === ob.payload?.paymentId);
+              } else if (ob.kind === "fee_refund_return") {
+                const rf = (effectiveState.feeRefunds || []).find((r) => r.id === ob.payload?.refundId);
+                isConfirmed = Boolean(rf && (rf.events || []).some((ev) => ev.id === ob.payload?.event?.id));
+              } else if (ob.kind === "fee_rule_upsert") {
+                isConfirmed = (effectiveState.feeRules || []).some((r) => r.id === ob.payload?.rule?.id);
+              } else if (ob.kind === "fee_rule_delete") {
+                isConfirmed = !(effectiveState.feeRules || []).some((r) => r.id === ob.payload?.ruleId);
+              }
+
+              if (isConfirmed) continue;
+              if (ob.retryPending) {
+                toReplay.push(ob);
               }
             }
 
-            // Preserve any locally queued unconfirmed edits across polls until server confirms
-            const remainingOutbox = loadPendingUsthadOutbox(instId, ust.id);
-            setPendingOutboxItems(remainingOutbox);
-            if (remainingOutbox.length > 0) {
-              effectiveState = overlayPendingUsthadOutboxOnState(
-                effectiveState,
-                remainingOutbox,
-                normalizeHubClass((data.usthad || ust).classLevel)
-              );
+            let replayedCount = 0;
+            const ownerForInbox = snapshotOwnerUid || instId;
+            for (const ob of toReplay) {
+              try {
+                const kindStr = String(ob.kind || "");
+                const mappedType: UsthadInboxPatchType = kindStr.includes("tarbiyah") || kindStr.includes("window")
+                  ? "tarbiyah"
+                  : kindStr.includes("fee")
+                    ? "fees"
+                    : kindStr.includes("working_days")
+                      ? "attendance"
+                      : kindStr.includes("pin_reset")
+                        ? "pin_reset_approve"
+                        : "marks";
+                const basePayload = typeof ob.payload === "object" && ob.payload ? ob.payload : { value: ob.payload };
+                const replayRes = await submitUsthadInboxPatchToFirestore({
+                  ownerUid: ownerForInbox,
+                  instId,
+                  usthadId: matchedUsthad.id,
+                  usthadName: matchedUsthad.name,
+                  pinOrDigest: pin || matchedUsthad.googleEmail || matchedUsthad.id,
+                  patchType: mappedType,
+                  classKey: ob.classKey || undefined,
+                  payload: {
+                    ...basePayload,
+                    _originalKind: ob.kind,
+                    _classLevel: activeCohortRef.current?.classLevel || ob.classKey || "",
+                    _division: activeCohortRef.current?.division || "All",
+                  },
+                });
+                if (replayRes.ok) {
+                  replayedCount += 1;
+                  continue;
+                }
+                setLastSyncErrorReason(replayRes.error || "സദർ ഇൻബോക്സിലേക്ക് അയക്കാനായില്ല");
+                nextOutbox.push(ob);
+              } catch {
+                setLastSyncErrorReason("ക്ലൗഡ് കണക്ഷൻ ലഭ്യമല്ല");
+                nextOutbox.push(ob);
+              }
             }
 
-            applyScopedStateToDrafts(effectiveState, data.usthad || ust, forceOverwrite);
-            hasPortalStateRef.current = true;
-            if (manual) {
-              showToast("ക്ലൗഡ് ഡാറ്റ പുതുക്കി!");
+            saveUsthadOutbox(instId, matchedUsthad.id, nextOutbox);
+            setPendingOutboxItems(nextOutbox);
+            if (replayedCount > 0) {
+              setLastSyncErrorReason(null);
+              showToast("ഫോണിൽ സേവ് ചെയ്ത മാറ്റങ്ങൾ സദർ ഇൻബോക്സിലേക്ക് (Firestore Queue) അയച്ചു!");
             }
+          } finally {
+            outboxReplayInFlightRef.current = false;
           }
+        }
+
+        // Preserve any locally queued unconfirmed edits across refreshes until Sadar merges them
+        const remainingOutbox = loadPendingUsthadOutbox(instId, matchedUsthad.id);
+        setPendingOutboxItems(remainingOutbox);
+        if (remainingOutbox.length > 0) {
+          effectiveState = overlayPendingUsthadOutboxOnState(
+            effectiveState,
+            remainingOutbox,
+            normalizeHubClass(matchedUsthad.classLevel)
+          );
+        }
+
+        applyScopedStateToDrafts(effectiveState, matchedUsthad, forceOverwrite);
+        hasPortalStateRef.current = true;
+        if (manual) {
+          showToast("ക്ലൗഡ് ഡാറ്റ പുതുക്കി!");
         }
       } catch {}
       setIsSyncingState(false);
     },
-    [instId, isDemoMode, applyScopedStateToDrafts, clearStickySession, publicMeta?.sadarWhatsapp, showToast]
+    [instId, isDemoMode, snapshotOwnerUid, applyScopedStateToDrafts, clearStickySession, publicMeta?.sadarWhatsapp, showToast]
   );
 
   const handleManualSyncOutbox = useCallback(async () => {
@@ -1623,7 +1692,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       if (remaining.length === 0) {
         showToast("എല്ലാ മാറ്റങ്ങളും ക്ലൗഡിൽ സുരക്ഷിതമായി സിങ്ക് ചെയ്തു!");
       } else {
-        showToast("സർവറുമായി ബന്ധപ്പെടാൻ സാധിച്ചില്ല — ഉടൻ വീണ്ടും ശ്രമിക്കുക.", "error");
+        showToast("ക്ലൗഡുമായി ബന്ധപ്പെടാൻ സാധിച്ചില്ല — ഉടൻ വീണ്ടും ശ്രമിക്കുക.", "error");
       }
     } finally {
       setManualOutboxSyncBusy(false);
@@ -1804,85 +1873,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     setLoginLoading(true);
     setLoginError("");
     try {
-      const res = await fetchWithWakeupRetry(
-        `/api/usthad-portal/${encodeURIComponent(instId)}/login`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            usthadId: selectedUsthadId || undefined,
-            pin: cleanPin,
-          }),
-        },
-        (st) => setLoginStatusText(st)
-      );
-      const data = await res.json();
-      if (res.ok && data.success && data.usthad && data.state) {
-        setLoggedInUsthad(data.usthad);
-        setActivePin(cleanPin);
-        setLockedUsthadInfo(null);
-        setCooldownRemainingSec(0);
-        const assignedCohorts = getUsthadAssignedCohorts(data.usthad);
-        const initialCohort = assignedCohorts[0] || { classLevel: "Class 1", division: "All" };
-        activeCohortRef.current = initialCohort;
-        setActiveCohort(initialCohort);
-        if (assignedCohorts.length > 1) {
-          setIsSelectingInitialClass(true);
-        } else {
-          setIsSelectingInitialClass(false);
-          setActiveTab("home");
-        }
-        try {
-          localStorage.setItem(`usthad_portal_active_cohort_${instId}`, JSON.stringify(initialCohort));
-        } catch {}
-        applyScopedStateToDrafts(data.state, data.usthad, true, initialCohort);
-        persistStickySession(data.usthad, cleanPin);
-        setPinInput("");
-        setLoginLoading(false);
-        return;
-      }
-
-      if (res.status === 423 || data?.accountLocked) {
-        const selectedMetaObj = publicMeta?.usthadList?.find((u) => u.id === (data?.usthadId || selectedUsthadId));
-        const lockId = data?.usthadId || selectedUsthadId || "";
-        if (lockId && publicMeta) {
-          setPublicMeta((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  usthadList: prev.usthadList.map((u) =>
-                    u.id === lockId ? { ...u, isPinLocked: true, pinLockedAt: data?.lockedAt || new Date().toISOString() } : u
-                  ),
-                }
-              : prev
-          );
-        }
-        setLockedUsthadInfo({
-          usthadId: lockId,
-          usthadName: data?.usthadName || selectedMetaObj?.name || "ഉസ്താദ്",
-          classLevel: data?.classLevel || selectedMetaObj?.classLevel || "",
-          division: data?.division || selectedMetaObj?.division || "All",
-          lockedAt: data?.lockedAt || null,
-          sadarWhatsapp: data?.sadarWhatsapp || publicMeta?.sadarWhatsapp || "",
-          errorMsg: data?.error,
-        });
-        setPinInput("");
-        setLoginError(data?.error || "അക്കൗണ്ട് ലോക്ക് ചെയ്തിരിക്കുന്നു.");
-        setLoginLoading(false);
-        return;
-      }
-
-      if (res.status === 429) {
-        const waitSec = Math.max(1, Number(data?.retryAfterSeconds || data?.cooldownSeconds || 30));
-        setCooldownRemainingSec(waitSec);
-        setPinInput("");
-        setLoginError(data?.error || `ദയവായി ${waitSec} സെക്കൻഡ് കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.`);
-        setLoginLoading(false);
-        return;
-      }
-
-      // If server returned 404 (cold restart) & fallbackCloudData exists, verify against Firestore snapshot
-      if (res.status === 404 && fallbackCloudData && fallbackUsthads.length > 0) {
+      // Zero-server mode: verify PIN directly against Firestore portal snapshot
+      if (fallbackCloudData && fallbackUsthads.length > 0) {
         const matched = fallbackUsthads.find(
           (u) =>
             u.isActive !== false &&
@@ -1940,33 +1932,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               ? fallbackCloudData.tarbiyahCyclesList
               : undefined,
           };
-          // Warm the server store so subsequent sync-patch and parent-portal directory calls succeed cleanly
-          try {
-            await fetchWithTimeout(
-              `/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  usthadAuth: { usthadId: matched.id, pin: cleanPin },
-                  madrasaProfile: coldState.madrasaProfile,
-                  usthads: fallbackUsthads,
-                  students: allStudents,
-                  deletedStudentIds: fallbackCloudData.deletedStudentIds || [],
-                  classDivisionsMap: coldState.classDivisionsMap,
-                  classTimetables: coldState.classTimetables,
-                  resultsClasses: coldState.resultsClasses,
-                  resultsByTerm: coldState.resultsByTerm,
-                  tarbiyahCycle: coldState.tarbiyahCycle,
-                  tarbiyahCyclesList: coldState.tarbiyahCyclesList,
-                }),
-              },
-              15_000
-            );
-          } catch {}
 
+          setDemoFailCountMap((prev) => ({ ...prev, [selectedUsthadId || "_pin_"]: 0 }));
           setLoggedInUsthad(matched);
           setActivePin(cleanPin);
+          setLockedUsthadInfo(null);
+          setCooldownRemainingSec(0);
           const assignedCohorts = getUsthadAssignedCohorts(matched);
           const initialCohort = assignedCohorts[0] || { classLevel: "Class 1", division: "All" };
           activeCohortRef.current = initialCohort;
@@ -1986,9 +1957,25 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           setLoginLoading(false);
           return;
         }
+        const failKey = selectedUsthadId || "_pin_";
+        const nextFails = (demoFailCountMap[failKey] || 0) + 1;
+        setDemoFailCountMap((prev) => ({ ...prev, [failKey]: nextFails }));
+        if (nextFails >= 5) {
+          setCooldownRemainingSec(120);
+          setLoginError("5 തവണ തെറ്റായ PIN നൽകിയതിനാൽ താൽക്കാലികമായി ലോക്ക് ചെയ്തിരിക്കുന്നു.");
+        } else if (nextFails === 4) {
+          setCooldownRemainingSec(60);
+          setLoginError("4 തവണ PIN തെറ്റിച്ചു! സുരക്ഷയ്ക്കായി 60 സെക്കൻഡ് കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.");
+        } else if (nextFails === 2) {
+          setCooldownRemainingSec(30);
+          setLoginError("2 തവണ PIN തെറ്റിച്ചു! സുരക്ഷയ്ക്കായി 30 സെക്കൻഡ് കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക.");
+        } else {
+          setLoginError("നൽകിയ PIN നമ്പർ ശരിയല്ല.");
+        }
+        return;
       }
 
-      setLoginError(data?.error || "നൽകിയ PIN നമ്പർ ശരിയല്ല.");
+      setLoginError("മദ്റസയുടെ ക്ലൗഡ് ഡാറ്റ കണ്ടെത്താനായില്ല.");
     } catch {
       setLoginError("നെറ്റ്‌വർക്ക് തകരാർ. ദയവായി വീണ്ടും ശ്രമിക്കുക.");
     } finally {
@@ -2023,8 +2010,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               ? {
                   ...st.pinResetRequest,
                   status: approve ? ("approved" as const) : ("rejected" as const),
-                  resolvedAt: nowIso,
-                  resolvedBy: loggedInUsthad.name,
+                  reviewedAt: nowIso,
+                  reviewedBy: loggedInUsthad.name,
                 }
               : undefined,
             updatedAt: nowIso,
@@ -2034,26 +2021,28 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
     });
 
     try {
-      const res = await fetchWithTimeout(
-        `/api/usthad-portal/${encodeURIComponent(instId)}/approve-pin-reset`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-usthad-id": loggedInUsthad.id,
-            "x-usthad-pin": activePin,
-          },
-          body: JSON.stringify({ studentId, approve }),
+      const ownerForInbox = snapshotOwnerUid || instId;
+      const inboxRes = await submitUsthadInboxPatchToFirestore({
+        ownerUid: ownerForInbox,
+        instId,
+        usthadId: loggedInUsthad.id,
+        usthadName: loggedInUsthad.name,
+        pinOrDigest: activePin || loggedInUsthad.googleEmail || loggedInUsthad.id,
+        patchType: "pin_reset_approve",
+        classKey: targetStu?.classLevel || "",
+        payload: {
+          studentId,
+          approve,
+          ...(approve && newPin ? { newCustomPin: newPin } : {}),
+          _originalKind: "parent_pin_reset",
+          _classLevel: targetStu?.classLevel || "",
+          _division: targetStu?.division || "All",
         },
-        15_000
-      );
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(approve ? `✅ പാരന്റ് PIN (${newPin || "പുതിയ PIN"}) അംഗീകരിച്ചു.` : "അഭ്യർത്ഥന നിരസിച്ചു.");
-        fetchFreshState(loggedInUsthad, activePin, false);
+      });
+      if (inboxRes.ok) {
+        showToast(approve ? `✅ പാരന്റ് PIN (${newPin || "പുതിയ PIN"}) സദർ ഇൻബോക്സിലേക്ക് അയച്ചു.` : "അഭ്യർത്ഥന നിരസിച്ചു.");
       } else {
-        showToast(data?.error || "നടപടി പരാജയപ്പെട്ടു.", "error");
-        fetchFreshState(loggedInUsthad, activePin, false);
+        showToast(inboxRes.error || "നടപടി പരാജയപ്പെട്ടു.", "error");
       }
     } catch {
       showToast("നെറ്റ്‌വർക്ക് തകരാർ.", "error");
@@ -2493,6 +2482,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       const extracted = extractTeacherDraftForCycle(clsRecs, cycle?.questions, cycle, nowMs);
       setTarbiyahDraftMap(extracted.scores);
       setTarbiyahBonusDraftMap(extracted.bonus);
+      setTarbiyahChecklistDraftMap(extracted.checklist);
+      setTarbiyahNamazDraftMap(extracted.namaz);
       setHasUnsavedTarbiyah(false);
     },
     [assignedClass, assignedDiv]
@@ -2811,68 +2802,57 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       syncOutboxState(loggedInUsthad.id);
     }
     try {
-      const res = await fetchWithWakeupRetry(
-        `/api/usthad-portal/${encodeURIComponent(instId)}/sync-patch`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            usthadId: loggedInUsthad.id,
-            pin: activePin,
-            kind,
-            classKey,
-            payload,
-          }),
+      // Zero-server mode: submit directly to create-only Firestore portal_inbox_usthad queue
+      const ownerForInbox = snapshotOwnerUid || instId;
+      if (ownerForInbox && !isDemoMode) {
+        const kindStr = String(kind || "");
+        const mappedType: UsthadInboxPatchType = kindStr.includes("tarbiyah") || kindStr.includes("window")
+          ? "tarbiyah"
+          : kindStr.includes("fee")
+            ? "fees"
+            : kindStr.includes("working_days")
+              ? "attendance"
+              : kindStr.includes("pin_reset")
+                ? "pin_reset_approve"
+                : "marks";
+        const basePayload = typeof payload === "object" && payload ? payload : { value: payload };
+        const inboxRes = await submitUsthadInboxPatchToFirestore({
+          ownerUid: ownerForInbox,
+          instId,
+          usthadId: loggedInUsthad.id,
+          usthadName: loggedInUsthad.name,
+          pinOrDigest: activePin || loggedInUsthad.googleEmail || loggedInUsthad.id,
+          patchType: mappedType,
+          classKey: classKey || undefined,
+          payload: {
+            ...basePayload,
+            _originalKind: kind,
+            _classLevel: activeCohortRef.current?.classLevel || classKey || "",
+            _division: activeCohortRef.current?.division || "All",
+          },
+        });
+        if (inboxRes.ok) {
+          if (outboxEntry) {
+            removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
+            syncOutboxState(loggedInUsthad.id);
+          }
+          setLastSyncErrorReason(null);
+          setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+          showToast("സദർ ഇൻബോക്സിലേക്ക് (Firestore Queue) വിജയകരമായി അയച്ചു!", "success");
+          return "synced";
         }
-      );
-      let data: any = {};
-      try {
-        data = await res.json();
-      } catch {}
-      if (res.status === 401 || res.status === 423) {
+        const qErr = inboxRes.error || "സദർ ഇൻബോക്സിലേക്ക് അയക്കാനായില്ല.";
+        setLastSyncErrorReason(qErr);
         if (outboxEntry) {
-          removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
-          syncOutboxState(loggedInUsthad.id);
-        }
-        const authErr = data?.error || "സദർ ഉസ്താദ് PIN മാറ്റിയതിനാലോ അക്കൗണ്ട് ലോക്ക് ചെയ്തതിനാലോ ലോഗിൻ കാലാവധി കഴിഞ്ഞു [login-expired].";
-        setLastSyncErrorReason(authErr);
-        clearStickySession(authErr);
-        return "error";
-      }
-      if (res.status >= 400 && res.status < 500 && res.status !== 404) {
-        if (outboxEntry) {
-          removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
-          syncOutboxState(loggedInUsthad.id);
-        }
-        const clientErr = data?.error || `അനുമതിയില്ല അല്ലെങ്കിൽ തെറ്റായ വിവരങ്ങൾ [HTTP ${res.status}]`;
-        setLastSyncErrorReason(clientErr);
-        showToast(clientErr, "error");
-        return "error";
-      }
-      if (!res.ok || !data.success) {
-        const serverError =
-          data?.error ||
-          data?.message ||
-          (res.status === 404
-            ? "ഈ മദ്റസയുടെ ഡാറ്റ സെർവറിൽ ലഭ്യമല്ല [HTTP 404]"
-            : `സെർവർ പിശക് [HTTP ${res.status}]`);
-        setLastSyncErrorReason(serverError);
-        if (outboxEntry) {
-          showToast(`${serverError} — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.`, "error");
+          showToast(`${qErr} — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു.`, "error");
           return "queued";
         }
-        showToast(serverError, "error");
+        showToast(qErr, "error");
         return "error";
       }
-      if (outboxEntry) {
-        removeUsthadOutboxItem(instId, loggedInUsthad.id, outboxDedupKey);
-        syncOutboxState(loggedInUsthad.id);
-      }
-      setLastSyncErrorReason(null);
-      setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       return "synced";
     } catch {
-      const netMsg = "സെർവറിലേക്ക് ബന്ധപ്പെടാനായില്ല, കണക്ഷൻ പരിശോധിക്കുക [server-unreachable]";
+      const netMsg = "ക്ലൗഡിലേക്ക് ബന്ധപ്പെടാനായില്ല, ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിക്കുക.";
       setLastSyncErrorReason(netMsg);
       if (outboxEntry) {
         showToast(`${netMsg} — മാറ്റങ്ങൾ ഫോണിൽ സൂക്ഷിച്ചു, ക്ലൗഡ് സിങ്ക് ബാക്കി.`, "error");
@@ -3355,6 +3335,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
         side: "teacher",
         periodBaseScores: tScores,
         periodBonusChecked: tBonusFlags,
+        periodChecklistSelections: tarbiyahChecklistDraftMap[st.id],
+        periodNamazDetails: tarbiyahNamazDraftMap[st.id],
         studentMeta: {
           studentId: st.id,
           studentName: st.name || "",
@@ -4145,6 +4127,153 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               onSubmit={handlePinSubmit}
               className="bg-white border border-slate-200 rounded-3xl p-5 space-y-5 shadow-xs"
             >
+              {/* Dual-Mode Indicator & Google Login Option */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <span className="text-[11px] font-bold text-slate-500">
+                  ലോഗിൻ രീതി
+                </span>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                    portalAuthMode === "google"
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
+                  }`}
+                >
+                  {portalAuthMode === "google" ? "Google Login (ഉയർന്ന സുരക്ഷ)" : "PIN Login (Default)"}
+                </span>
+              </div>
+
+              {portalAuthMode === "google" && (
+                <div className="space-y-2.5 pb-4 border-b border-slate-100">
+                  <button
+                    type="button"
+                    disabled={googleAuthLoading}
+                    onClick={async () => {
+                      setGoogleAuthLoading(true);
+                      setLoginError("");
+                      try {
+                        const provider = new GoogleAuthProvider();
+                        const cred = await signInWithPopup(auth, provider);
+                        const email = cred.user?.email || "";
+                        const ownerForCheck = snapshotOwnerUid || instId;
+                        const check = await verifyGoogleUsthadMembership(ownerForCheck, email);
+                        if (!check.allowed || !check.member) {
+                          setLoginError(check.error || "ഈ Google ഇമെയിലിന് അനുമതിയില്ല.");
+                          return;
+                        }
+                        const matched =
+                          fallbackUsthads.find((u) => u.id === check.member?.usthadId) ||
+                          ({
+                            id: check.member.usthadId,
+                            name: check.member.name || email.split("@")[0],
+                            googleEmail: email,
+                            classLevel: check.member.assignedClasses?.[0] || "Class 1",
+                            assignedClasses: check.member.assignedClasses || [],
+                            division: "All",
+                            pin: "",
+                            role: check.member.role,
+                            isActive: true,
+                          } as CentralUsthad);
+                        setSelectedUsthadId(matched.id);
+                        if (fallbackCloudData) {
+                          const allStudents: Student[] = Array.isArray(fallbackCloudData.students)
+                            ? fallbackCloudData.students
+                            : [];
+                          const scopedStudents = allStudents.filter((s) =>
+                            doesStudentBelongToUsthad(s, matched)
+                          );
+                          const googleActiveTerm: ExamTermType =
+                            fallbackCloudData.activeExamTerm === "quarterly" ||
+                            fallbackCloudData.activeExamTerm === "half_yearly" ||
+                            fallbackCloudData.activeExamTerm === "annual" ||
+                            fallbackCloudData.activeExamTerm === "model"
+                              ? fallbackCloudData.activeExamTerm
+                              : "quarterly";
+                          const googleState: UsthadPortalScopedState = {
+                            updatedAt: new Date().toISOString(),
+                            madrasaProfile: {
+                              madrasaName: fallbackCloudData.madrasaName || fallbackCloudData.madrasaProfile?.madrasaName || "Madrasa",
+                              madrasaRegNo: fallbackCloudData.madrasaRegNo || fallbackCloudData.madrasaProfile?.madrasaRegNo || "",
+                              madrasaPlace: fallbackCloudData.madrasaPlace || fallbackCloudData.madrasaProfile?.madrasaPlace || "",
+                              madrasaWhatsapp: fallbackCloudData.madrasaPhone || fallbackCloudData.madrasaProfile?.madrasaWhatsapp || "",
+                              academicYear: fallbackCloudData.academicYear || fallbackCloudData.madrasaProfile?.academicYear || "2025-2026",
+                              autoCalculateMeeladCategory: fallbackCloudData.autoCalculateMeeladCategory ?? true,
+                              activeExamTerm: googleActiveTerm,
+                            },
+                            classDivisionsMap: fallbackCloudData.classDivisionsMap || {},
+                            classTimetables: fallbackCloudData.examTimetable || fallbackCloudData.classTimetables || {},
+                            examTitle: fallbackCloudData.examTitle || "പരീക്ഷാ ഫലം 2026",
+                            examTerm: googleActiveTerm,
+                            examSettings: fallbackCloudData.examSettings || DEFAULT_EXAM_SETTINGS,
+                            students: scopedStudents,
+                            resultsClasses: fallbackCloudData.resultsClasses || {},
+                            resultsByTerm: fallbackCloudData.resultsByTerm,
+                            tarbiyahCycle: fallbackCloudData.tarbiyahCycle || null,
+                            tarbiyahCyclesList: Array.isArray(fallbackCloudData.tarbiyahCyclesList)
+                              ? fallbackCloudData.tarbiyahCyclesList
+                              : undefined,
+                          };
+                          setLoggedInUsthad(matched);
+                          setActivePin(`google:${email.toLowerCase()}`);
+                          setLockedUsthadInfo(null);
+                          setCooldownRemainingSec(0);
+                          const assignedCohorts = getUsthadAssignedCohorts(matched);
+                          const initialCohort = assignedCohorts[0] || { classLevel: "Class 1", division: "All" };
+                          activeCohortRef.current = initialCohort;
+                          setActiveCohort(initialCohort);
+                          if (assignedCohorts.length > 1) {
+                            setIsSelectingInitialClass(true);
+                          } else {
+                            setIsSelectingInitialClass(false);
+                            setActiveTab("home");
+                          }
+                          try {
+                            localStorage.setItem(`usthad_portal_active_cohort_${instId}`, JSON.stringify(initialCohort));
+                          } catch {}
+                          applyScopedStateToDrafts(googleState, matched, true, initialCohort);
+                          persistStickySession(matched, `google:${email.toLowerCase()}`);
+                          showToast(`Google ലോഗിൻ വിജയകരം: ${matched.name}`, "success");
+                        } else {
+                          const googlePinToken = `google:${email.toLowerCase()}`;
+                          setLoggedInUsthad(matched);
+                          setActivePin(googlePinToken);
+                          setLockedUsthadInfo(null);
+                          setCooldownRemainingSec(0);
+                          const assignedCohorts = getUsthadAssignedCohorts(matched);
+                          const initialCohort = assignedCohorts[0] || { classLevel: "Class 1", division: "All" };
+                          activeCohortRef.current = initialCohort;
+                          setActiveCohort(initialCohort);
+                          if (assignedCohorts.length > 1) {
+                            setIsSelectingInitialClass(true);
+                          } else {
+                            setIsSelectingInitialClass(false);
+                            setActiveTab("home");
+                          }
+                          try {
+                            localStorage.setItem(`usthad_portal_active_cohort_${instId}`, JSON.stringify(initialCohort));
+                          } catch {}
+                          persistStickySession(matched, googlePinToken);
+                          showToast(`Google ലോഗിൻ സ്ഥിരീകരിച്ചു: ${matched.name}. ഡാറ്റ ലോഡ് ചെയ്യുന്നു...`, "info");
+                        }
+                      } catch (err: any) {
+                        setLoginError(err?.message || "Google ലോഗിൻ പരാജയപ്പെട്ടു.");
+                      } finally {
+                        setGoogleAuthLoading(false);
+                      }
+                    }}
+                    className="w-full min-h-[48px] px-4 rounded-2xl border-2 border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-sm transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {googleAuthLoading ? "പരിശോധിക്കുന്നു..." : "Google അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക"}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-slate-500 text-center">
+                    സദർ ചേർത്ത Google Email ഉപയോഗിച്ച് നേരിട്ട് കയറുക.
+                  </p>
+                </div>
+              )}
+
               {/* Usthad Selector */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-700">
@@ -4399,7 +4528,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col pb-20 md:pb-8 print:bg-white print:pb-0">
       {/* COMPACT STICKY TOP APP BAR */}
-      <header className="print:hidden sticky top-0 z-30 h-[52px] sm:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2">
+      <header className="print:hidden sticky top-0 z-30 h-[52px] sm:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
         <div className="min-w-0">
           <h1 className="text-sm sm:text-base font-extrabold font-display truncate leading-tight">
             {portalState?.madrasaProfile?.madrasaName || publicMeta?.madrasaName || "മദ്റസ ഉസ്താദ് പോർട്ടൽ"}
@@ -4410,7 +4539,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {assignedCohortsList.length > 1 && (
             <>
               {assignedCohortsList.length <= 4 && (
@@ -4468,13 +4597,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 }
               }}
               disabled={isSavingPatch}
-              className={`min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-75 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap transition ${isSavingPatch ? "btn-saving-active" : ""}`}
+              className={`min-h-[44px] px-2.5 sm:px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-75 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap transition ${isSavingPatch ? "btn-saving-active" : ""}`}
               title="മാറ്റങ്ങൾ സേവ് ചെയ്യുക"
             >
               <SavingButtonContent
                 isSaving={isSavingPatch}
-                savingLabel="സേവ് ചെയ്യുന്നു..."
-                idleLabel="സേവ് ചെയ്യുക"
+                savingLabel="സേവ്..."
+                idleLabel="സേവ്"
                 icon={<Save className="w-4 h-4 shrink-0" />}
               />
             </button>
@@ -5291,7 +5420,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
         {/* ==================== TAB 2: RESULT SUITE (MARKS, PENDING, WITHHELD, TABULATION) ==================== */}
         {activeTab === "marks" && canEnterMarks && (
-          <div className="space-y-3.5">
+          <div className={`space-y-3.5 ${hasUnsavedMarks && !isClassSubmittedLocked && marksSubTab === "entry" ? "pb-16 md:pb-0" : ""}`}>
             <div className="print:hidden space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -5315,15 +5444,18 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   <button
                     type="button"
                     onClick={() => setIsSubmitLockModalOpen(true)}
-                    className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap tabular-nums"
                   >
-                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                    <span>പരിശോധന പൂർത്തിയായി · Submit & Lock</span>
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      സബ്മിറ്റ് &amp; ലോക്ക്
+                      {marksMetrics.pendingSlots > 0 ? ` (${marksMetrics.pendingSlots} ബാക്കി)` : ""}
+                    </span>
                   </button>
                 ) : (
-                  <span className="min-h-[40px] px-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0">
-                    <Lock className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>സദറിന് സബ്മിറ്റ് & ലോക്ക് ചെയ്തു</span>
+                  <span className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0">
+                    <Lock className="w-3.5 h-3.5 text-slate-600" />
+                    <span>സദറിന് സബ്മിറ്റ് &amp; ലോക്ക് ചെയ്തു</span>
                   </span>
                 )}
               </div>
@@ -5343,15 +5475,15 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                         key={t}
                         type="button"
                         onClick={() => handleSwitchExamTerm(t)}
-                        className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${
+                        className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                           isCur
-                            ? "bg-slate-900 text-white shadow-xs"
+                            ? "bg-emerald-600 text-white shadow-xs"
                             : "text-slate-700 hover:bg-white"
                         }`}
                       >
                         <span>{label}</span>
                         {isSadarDefault && (
-                          <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold ${isCur ? "bg-emerald-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>
+                          <span className={`text-[11px] px-1.5 py-0.5 rounded-md font-extrabold ${isCur ? "bg-white/20 text-white" : "bg-emerald-100 text-emerald-800"}`}>
                             സജീവം
                           </span>
                         )}
@@ -5383,7 +5515,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <p className="font-extrabold">
-                        ⚠️ ശ്രദ്ധിക്കുക: സദർ ഉസ്താദ് നിശ്ചയിച്ച നിലവിലെ സജീവ പരീക്ഷ &apos;{getExamTermLabelMlLocal(sadarActiveTerm)}&apos; ആണ്.
+                        ശ്രദ്ധിക്കുക: സദർ ഉസ്താദ് നിശ്ചയിച്ച നിലവിലെ സജീവ പരീക്ഷ &apos;{getExamTermLabelMlLocal(sadarActiveTerm)}&apos; ആണ്.
                       </p>
                       <p className="text-[11px] text-amber-800 mt-0.5">
                         നിങ്ങൾ ഇപ്പോൾ കാണുന്നതും നൽകുന്നതും &apos;{getExamTermLabelMlLocal(activeExamTerm)}&apos; പരീക്ഷയിലെ മാർക്കുകളാണ്. തെറ്റി എൻ്റർ ചെയ്തതാണെങ്കിൽ ഒറ്റ ക്ലിക്കിൽ സജീവ ടേമിലേക്ക് മാറ്റാം.
@@ -5412,28 +5544,28 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
               {/* CLASS SUBMISSION LOCK / UNLOCKED BANNER */}
               {isClassSubmittedLocked ? (
-                <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-start gap-2.5 text-xs text-indigo-950">
-                  <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <div className="p-3.5 rounded-2xl bg-slate-100 border border-slate-300 flex items-start gap-2.5 text-xs text-slate-900">
+                  <Lock className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <p className="font-extrabold">
-                      ഈ ക്ലാസ് സദർ ഉസ്താദിന് സബ്മിറ്റ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നു (Read-Only).
+                      ഈ ക്ലാസ് സദർ ഉസ്താദിന് സബ്മിറ്റ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നു (കാണാൻ മാത്രം).
                     </p>
-                    <p className="text-[11px] text-indigo-800 mt-0.5">
+                    <p className="text-[11px] text-slate-600 mt-0.5">
                       മാർക്ക്, പ്രവർത്തി ദിനങ്ങൾ, വിത്ത്ഹെൽഡ്, തർബിയ്യത്ത് എന്നിവ ഇനി മാറ്റണമെങ്കിൽ സദർ ഉസ്താദിനോട് ക്ലാസ് അൺലോക്ക് ചെയ്യാൻ ആവശ്യപ്പെടുക.
                     </p>
                   </div>
                 </div>
               ) : classSubmissionLock?.status === "unlocked_by_sadar" ? (
-                <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200 flex items-center gap-2.5 text-xs text-sky-950">
-                  <Unlock className="w-4 h-4 text-sky-600 shrink-0" />
+                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-950">
+                  <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span className="font-bold">
-                    സദർ ഉസ്താദ് ഈ ക്ലാസ് തിരുത്തലുകൾക്കായി അൺലോക്ക് ചെയ്തിരിക്കുന്നു. മാറ്റങ്ങൾക്ക് ശേഷം വീണ്ടും Submit & Lock ചെയ്യുക.
+                    സദർ ഉസ്താദ് ഈ ക്ലാസ് തിരുത്തലുകൾക്കായി അൺലോക്ക് ചെയ്തിരിക്കുന്നു. മാറ്റങ്ങൾക്ക് ശേഷം വീണ്ടും സബ്മിറ്റ് &amp; ലോക്ക് ചെയ്യുക.
                   </span>
                 </div>
               ) : null}
 
-              {/* ACTIVE TERM, SYLLABUS BREAKDOWN & CLASS WORKING DAYS BAR */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* ACTIVE TERM, SYLLABUS BREAKDOWN & CLASS WORKING DAYS BAR (collapsed on mobile until details toggled) */}
+              <div className={`${showMarksDetails ? "grid" : "hidden md:grid"} grid-cols-1 md:grid-cols-2 gap-3`}>
                 {/* Active Syllabus & Term Card */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -5490,7 +5622,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     <div>
                       <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{assignedClass} · ആകെ പ്രവർത്തി ദിനങ്ങൾ (Total Worked Days)</span>
+                        <span>{assignedClass} · ആകെ പ്രവർത്തി ദിനങ്ങൾ</span>
                       </span>
                       <p className="text-xs font-bold text-slate-800 mt-0.5 tabular-nums">
                         നിലവിലെ എണ്ണം: {currentClassWorkingDays} ദിനങ്ങൾ
@@ -5528,20 +5660,20 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               </div>
 
               {/* Compact 1-Line Marks Summary Bar + Collapsible Details */}
-              <div className="bg-white border border-slate-200 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-700 min-w-0">
+              <div className="bg-white border border-slate-200 rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold text-slate-700 min-w-0">
                   <span className="text-emerald-700 font-extrabold tabular-nums">
-                    പൂർത്തീകരണം: {marksMetrics.completionPct}% ({marksMetrics.filledSlots}/{marksMetrics.totalSlots})
+                    പൂർത്തി: {marksMetrics.completionPct}% ({marksMetrics.filledSlots}/{marksMetrics.totalSlots})
                   </span>
-                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
                   <span className="text-rose-600 tabular-nums">ബാക്കി: {marksMetrics.pendingSlots}</span>
-                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
                   <span className="text-amber-700 tabular-nums">വിത്ത്ഹെൽഡ്: {marksMetrics.withheldList.length}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowMarksDetails((v) => !v)}
-                  className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <span>{showMarksDetails ? "ചുരുക്കുക" : "വിശദാംശങ്ങൾ"}</span>
                   <span className="font-mono">{showMarksDetails ? "▴" : "▾"}</span>
@@ -5571,7 +5703,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     onClick={() => setMarksSubTab("pending_withheld")}
                     className="bg-white border border-slate-200 hover:border-amber-300 rounded-2xl p-3 text-left cursor-pointer transition"
                   >
-                    <span className="text-[11px] font-semibold text-slate-500 block">വിത്ത്ഹെൽഡ് (Withheld)</span>
+                    <span className="text-[11px] font-semibold text-slate-500 block">വിത്ത്ഹെൽഡ്</span>
                     <span className="text-lg font-extrabold font-mono text-amber-700 tabular-nums">
                       {marksMetrics.withheldList.length} പേർ
                     </span>
@@ -5590,12 +5722,12 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
               )}
 
               {/* Marks Section Sub-Tabs */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="flex w-full sm:w-auto max-w-full overflow-x-auto scrollbar-thin items-center gap-1 p-1 rounded-xl bg-white border border-slate-200">
                   <button
                     type="button"
                     onClick={() => setMarksSubTab("entry")}
-                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap ${
+                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap shrink-0 ${
                       marksSubTab === "entry" ? "bg-emerald-600 text-white" : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
@@ -5604,20 +5736,23 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   <button
                     type="button"
                     onClick={() => setMarksSubTab("pending_withheld")}
-                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap tabular-nums ${
-                      marksSubTab === "pending_withheld" ? "bg-amber-600 text-white" : "text-slate-600 hover:text-slate-900"
+                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap shrink-0 tabular-nums ${
+                      marksSubTab === "pending_withheld" ? "bg-emerald-600 text-white" : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    പെൻഡിംഗ് & വിത്ത്ഹെൽഡ് ({marksMetrics.pendingStudents.length + marksMetrics.withheldList.length})
+                    പെൻഡിംഗ് &amp; വിത്ത്ഹെൽഡ് ({new Set([
+                      ...marksMetrics.pendingStudents.map((x) => x.student.id),
+                      ...marksMetrics.withheldList.map((x) => x.student.id),
+                    ]).size})
                   </button>
                   <button
                     type="button"
                     onClick={() => setMarksSubTab("tabulation")}
-                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap ${
-                      marksSubTab === "tabulation" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                    className={`min-h-[44px] px-3 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap shrink-0 ${
+                      marksSubTab === "tabulation" ? "bg-emerald-600 text-white" : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    ടാബുലേഷൻ & പ്രിന്റ്
+                    ടാബുലേഷൻ &amp; പ്രിന്റ്
                   </button>
                 </div>
 
@@ -5626,13 +5761,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     <button
                       type="button"
                       onClick={() => setShowPendingMarksOnly((v) => !v)}
-                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                      className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
                         showPendingMarksOnly
-                          ? "bg-rose-600 text-white border-rose-600"
+                          ? "bg-amber-600 text-white border-amber-600"
                           : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                       }`}
                     >
-                      <Filter className="w-3.5 h-3.5" />
+                      <Filter className="w-3.5 h-3.5 shrink-0" />
                       <span>ബാക്കിയുള്ളവ മാത്രം</span>
                     </button>
 
@@ -5702,6 +5837,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   const hasSplit = Boolean(resolved?.hasSplit && components.length > 1);
                   const maxForSub = resolved?.maxMark || examSettings.defaultMaxMark || 50;
                   const passForSub = resolved?.passMark || examSettings.defaultPassMark || 18;
+                  const filteredSubjectStudents = scopedStudents.filter((st) => {
+                    if (!showPendingMarksOnly) return true;
+                    const d = marksDraftMap[st.id];
+                    const isAbs = d?.absentSubjects?.includes(selectedSubject);
+                    const mk = d?.subjectMarks?.[selectedSubject];
+                    return !isAbs && (mk === undefined || mk === null);
+                  });
                   return (
                     <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden divide-y divide-slate-100">
                       {resolved && (
@@ -5718,15 +5860,27 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           </span>
                         </div>
                       )}
-                      {scopedStudents
-                        .filter((st) => {
-                          if (!showPendingMarksOnly) return true;
-                          const d = marksDraftMap[st.id];
-                          const isAbs = d?.absentSubjects?.includes(selectedSubject);
-                          const mk = d?.subjectMarks?.[selectedSubject];
-                          return !isAbs && (mk === undefined || mk === null);
-                        })
-                        .map((st, idx) => {
+                      {scopedStudents.length === 0 ? (
+                        <div className="p-8 text-center space-y-2">
+                          <p className="text-xs font-semibold text-slate-500">
+                            ഈ ക്ലാസിൽ വിദ്യാർത്ഥികളെ കണ്ടെത്തിയില്ല.
+                          </p>
+                        </div>
+                      ) : filteredSubjectStudents.length === 0 ? (
+                        <div className="p-8 text-center space-y-3">
+                          <p className="text-xs font-bold text-emerald-700">
+                            ഈ വിഷയത്തിൽ മാർക്ക് ബാക്കിയുള്ള കുട്ടികളില്ല!
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setShowPendingMarksOnly(false)}
+                            className="min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                          >
+                            എല്ലാ കുട്ടികളെയും കാണുക
+                          </button>
+                        </div>
+                      ) : null}
+                      {filteredSubjectStudents.map((st, idx) => {
                         const draft = marksDraftMap[st.id] || {
                           subjectMarks: {},
                           subjectSubMarks: {},
@@ -5737,6 +5891,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                         const isWithheld = existingEntry?.status === "withheld";
                         const currentMark = draft.subjectMarks[selectedSubject];
                         const isAbsent = draft.absentSubjects.includes(selectedSubject);
+                        const isFailed = !isAbsent && typeof currentMark === "number" && currentMark < passForSub;
                         const evalRes = calculateStudentOverallResult(
                           draft.subjectMarks,
                           examSettings,
@@ -5797,17 +5952,29 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           <div
                             key={st.id}
                             style={{ "--stagger-i": idx } as React.CSSProperties}
-                            className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-stagger-item hover:bg-slate-50/70 transition-colors"
+                            className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-stagger-item transition-colors ${
+                              isAbsent
+                                ? "bg-amber-50/50"
+                                : isFailed
+                                ? "bg-rose-50/70"
+                                : "hover:bg-slate-50/70"
+                            }`}
                           >
-                              <div className="min-w-0 flex-1">
+                            <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold text-slate-900 truncate">
                                 <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
                                   {String(st.rollNo || st.rollNumber || idx + 1).padStart(2, "0")}
                                 </span>
                                 {st.name}
                               </p>
-                              <p className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-2">
+                              <p className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span>ആകെ: {evalRes.totalMarks}/{evalRes.maxTotalMarks} · {evalRes.grade}</span>
+                                {isAbsent && (
+                                  <span className="text-amber-700 font-bold">· ഹാജരില്ല</span>
+                                )}
+                                {isFailed && (
+                                  <span className="text-rose-700 font-bold">· തോറ്റു</span>
+                                )}
                                 {isWithheld && (
                                   <span className="text-amber-700 font-bold">· വിത്ത്ഹെൽഡ്</span>
                                 )}
@@ -5853,8 +6020,8 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                 }}
                                 className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-bold cursor-pointer disabled:opacity-50 ${
                                   isAbsent
-                                    ? "bg-rose-600 text-white border-rose-600"
-                                    : "bg-slate-50 text-slate-600 border-slate-200"
+                                    ? "bg-amber-600 text-white border-amber-600"
+                                    : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                                 }`}
                               >
                                 AB
@@ -5866,18 +6033,16 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                     const compVal = getStudentComponentMarkValue(draft, selectedSubject, comp, cIdx);
                                     const compColor =
                                       comp.kind === "ce"
-                                        ? "border-sky-200 bg-sky-50/60"
-                                        : comp.kind === "practical"
-                                        ? "border-violet-200 bg-violet-50/60"
-                                        : comp.kind === "sub_paper"
+                                        ? "border-slate-300 bg-slate-50"
+                                        : comp.kind === "practical" || comp.kind === "sub_paper"
                                         ? "border-amber-200 bg-amber-50/60"
                                         : "border-emerald-200 bg-emerald-50/40";
                                     return (
                                       <React.Fragment key={comp.id}>
-                                        {cIdx > 0 && <span className="text-slate-400 font-bold mt-3">+</span>}
+                                        {cIdx > 0 && <span className="text-slate-400 font-bold mt-4">+</span>}
                                         <div className="flex flex-col items-center">
-                                          <span className="text-[10px] font-bold text-slate-600 leading-none mb-0.5 truncate max-w-[68px]">
-                                            {comp.labelMl} ({comp.max})
+                                          <span className="text-[11px] font-bold text-slate-600 leading-tight mb-0.5 truncate max-w-[74px]">
+                                            {comp.labelMl}
                                           </span>
                                           <input
                                             type="number"
@@ -5888,16 +6053,16 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                             value={compVal === null || compVal === undefined ? "" : compVal}
                                             placeholder={`/${comp.max}`}
                                             onChange={(e) => updateComponentPart(comp, e.target.value)}
-                                            className={`w-14 sm:w-16 min-h-[42px] px-1 rounded-xl border text-center text-sm font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${compColor}`}
+                                            className={`w-14 sm:w-16 min-h-[44px] px-1 rounded-xl border text-center text-sm font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${compColor}`}
                                           />
                                         </div>
                                       </React.Fragment>
                                     );
                                   })}
-                                  <span className="text-slate-400 font-bold mt-3">=</span>
+                                  <span className="text-slate-400 font-bold mt-4">=</span>
                                   <div className="flex flex-col items-center">
-                                    <span className="text-[10px] font-bold text-slate-700 leading-none mb-0.5">
-                                      ആകെ ({maxForSub})
+                                    <span className="text-[11px] font-bold text-slate-700 leading-tight mb-0.5">
+                                      ആകെ
                                     </span>
                                     <input
                                       type="number"
@@ -5933,7 +6098,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                           };
                                         });
                                       }}
-                                      className="w-16 min-h-[42px] px-1.5 rounded-xl border border-slate-300 bg-white text-center text-sm font-mono font-extrabold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40"
+                                      className={`w-16 min-h-[44px] px-1.5 rounded-xl border text-center text-sm font-mono font-extrabold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${
+                                        isFailed
+                                          ? "border-rose-400 bg-white text-rose-700"
+                                          : "border-slate-300 bg-white text-slate-900"
+                                      }`}
                                     />
                                   </div>
                                 </div>
@@ -5966,7 +6135,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                       };
                                     });
                                   }}
-                                  className="w-20 min-h-[44px] px-2 rounded-xl border border-slate-200 bg-slate-50 text-center text-base font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40"
+                                  className={`w-20 min-h-[44px] px-2 rounded-xl border text-center text-base font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${
+                                    isFailed
+                                      ? "border-rose-400 bg-white text-rose-700"
+                                      : "border-slate-200 bg-slate-50 text-slate-900"
+                                  }`}
                                 />
                               )}
                             </div>
@@ -5994,17 +6167,17 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               setQuickEditStudent(null);
                               setIsQuickAddOpen(true);
                             }}
-                            className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"
+                            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"
                           >
                             <Plus className="w-4 h-4" />
-                            <span>+ കുട്ടിയെ ചേർക്കുക</span>
+                            <span>കുട്ടിയെ ചേർക്കുക</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => setIsUsthadSamasthaModalOpen(true)}
-                            className="min-h-[42px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 border border-slate-200 cursor-pointer transition active:scale-95"
+                            className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 border border-slate-200 cursor-pointer transition active:scale-95"
                           >
-                            <Sparkles className="w-4 h-4 text-emerald-600" />
+                            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
                             <span>സമസ്ത CSV ഇംപോർട്ട്</span>
                           </button>
                         </div>
@@ -6172,9 +6345,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                         return (
                           <div
                             key={sub}
-                            className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 transition ${
+                            className={`p-3 rounded-2xl border flex ${
+                              hasSplit ? "flex-col sm:flex-row sm:items-center" : "items-center"
+                            } justify-between gap-2.5 transition ${
                               isAbsent
-                                ? "bg-rose-50/70 border-rose-200"
+                                ? "bg-amber-50/70 border-amber-200"
                                 : isFailed
                                 ? "bg-rose-50 border-rose-300"
                                 : typeof currentMark === "number"
@@ -6184,13 +6359,20 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           >
                             <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold text-slate-900 truncate">{sub}</p>
-                              <p className="text-[11px] font-mono text-slate-500 tabular-nums truncate">
-                                Max: {maxForSub} · Pass: {passForSub}
-                                {hasSplit ? ` · ${components.map((c) => `${c.labelMl}(${c.max})`).join("+")}` : ""}
+                              <p className="text-[11px] font-mono text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2">
+                                <span>
+                                  Max: {maxForSub} · Pass: {passForSub}
+                                </span>
+                                {isAbsent && (
+                                  <span className="font-sans text-amber-700 font-bold">· ഹാജരില്ല</span>
+                                )}
+                                {isFailed && (
+                                  <span className="font-sans text-rose-700 font-bold">· തോറ്റു</span>
+                                )}
                               </p>
                             </div>
 
-                            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                            <div className={`flex flex-wrap items-center ${hasSplit ? "justify-start sm:justify-end" : "justify-end"} gap-1.5 shrink-0`}>
                               <button
                                 type="button"
                                 disabled={isClassSubmittedLocked}
@@ -6229,7 +6411,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                 }}
                                 className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                                   isAbsent
-                                    ? "bg-rose-600 text-white border-rose-600"
+                                    ? "bg-amber-600 text-white border-amber-600"
                                     : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                                 }`}
                               >
@@ -6237,36 +6419,43 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               </button>
 
                               {hasSplit ? (
-                                <div className="flex flex-wrap items-center gap-1">
+                                <div className="flex flex-wrap items-end gap-1.5">
                                   {components.map((comp, cIdx) => {
                                     const compVal = getStudentComponentMarkValue(draft, sub, comp, cIdx);
                                     const compColor =
                                       comp.kind === "ce"
-                                        ? "border-sky-200 bg-sky-50/70"
-                                        : comp.kind === "practical"
-                                        ? "border-violet-200 bg-violet-50/70"
-                                        : comp.kind === "sub_paper"
+                                        ? "border-slate-300 bg-slate-50"
+                                        : comp.kind === "practical" || comp.kind === "sub_paper"
                                         ? "border-amber-200 bg-amber-50/70"
                                         : "border-emerald-200 bg-white";
                                     return (
                                       <React.Fragment key={comp.id}>
-                                        {cIdx > 0 && <span className="text-slate-400 text-xs font-bold">+</span>}
-                                        <input
-                                          type="number"
-                                          inputMode="numeric"
-                                          min={0}
-                                          max={comp.max}
-                                          disabled={isAbsent || isClassSubmittedLocked}
-                                          value={compVal === null || compVal === undefined ? "" : compVal}
-                                          placeholder={`${comp.labelMl.slice(0, 3)}(${comp.max})`}
-                                          title={`${comp.labelMl} (Max ${comp.max})`}
-                                          onChange={(e) => updateStudentSubjectComponent(comp, e.target.value)}
-                                          className={`w-12 sm:w-14 min-h-[44px] px-1 rounded-xl border text-center text-xs sm:text-sm font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${compColor}`}
-                                        />
+                                        {cIdx > 0 && <span className="text-slate-400 text-xs font-bold mb-3">+</span>}
+                                        <div className="flex flex-col items-center">
+                                          <span className="text-[11px] font-bold text-slate-600 leading-tight mb-0.5 truncate max-w-[68px]">
+                                            {comp.labelMl}
+                                          </span>
+                                          <input
+                                            type="number"
+                                            inputMode="numeric"
+                                            min={0}
+                                            max={comp.max}
+                                            disabled={isAbsent || isClassSubmittedLocked}
+                                            value={compVal === null || compVal === undefined ? "" : compVal}
+                                            placeholder={`/${comp.max}`}
+                                            title={`${comp.labelMl} (Max ${comp.max})`}
+                                            onChange={(e) => updateStudentSubjectComponent(comp, e.target.value)}
+                                            className={`w-14 min-h-[44px] px-1 rounded-xl border text-center text-sm font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${compColor}`}
+                                          />
+                                        </div>
                                       </React.Fragment>
                                     );
                                   })}
-                                  <span className="text-slate-400 text-xs font-bold">=</span>
+                                  <span className="text-slate-400 text-xs font-bold mb-3">=</span>
+                                  <div className="flex flex-col items-center">
+                                    <span className="text-[11px] font-bold text-slate-700 leading-tight mb-0.5">
+                                      ആകെ
+                                    </span>
                                   <input
                                     type="number"
                                     inputMode="numeric"
@@ -6301,8 +6490,13 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                         };
                                       });
                                     }}
-                                    className="w-14 min-h-[44px] px-1 rounded-xl border border-slate-300 bg-white text-center text-sm font-mono font-extrabold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40"
-                                  />
+                                      className={`w-14 min-h-[44px] px-1 rounded-xl border text-center text-sm font-mono font-extrabold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${
+                                        isFailed
+                                          ? "border-rose-400 bg-white text-rose-700"
+                                          : "border-slate-300 bg-white text-slate-900"
+                                      }`}
+                                    />
+                                  </div>
                                 </div>
                               ) : (
                                 <input
@@ -6333,7 +6527,11 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                                       };
                                     });
                                   }}
-                                  className="w-20 min-h-[44px] px-2 rounded-xl border border-slate-200 bg-white text-center text-base font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40"
+                                  className={`w-20 min-h-[44px] px-2 rounded-xl border bg-white text-center text-base font-mono font-bold outline-none focus:border-emerald-500 tabular-nums disabled:opacity-40 ${
+                                    isFailed
+                                      ? "border-rose-400 text-rose-700"
+                                      : "border-slate-200 text-slate-900"
+                                  }`}
                                 />
                               )}
                             </div>
@@ -6345,7 +6543,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     {/* Attendance Input Bar for Selected Student */}
                     <div className="bg-white border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
                       <span className="text-xs font-bold text-slate-700">
-                        ഹാജർ നില (Attendance) · {focusedStudent.name}
+                        ഹാജർ നില · {focusedStudent.name}
                       </span>
                       <div className="flex items-center gap-2">
                         <label className="text-[11px] text-slate-500 font-semibold">ഹാജർ ദിനങ്ങൾ</label>
@@ -6368,7 +6566,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               },
                             }));
                           }}
-                          className="w-20 min-h-[40px] px-2 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs font-mono font-bold tabular-nums outline-none focus:border-emerald-500 disabled:opacity-50"
+                          className="w-20 min-h-[44px] px-2 rounded-xl border border-slate-200 bg-slate-50 text-center text-sm font-mono font-bold tabular-nums outline-none focus:border-emerald-500 disabled:opacity-50"
                         />
                         <span className="text-slate-400 font-bold">/</span>
                         <label className="text-[11px] text-slate-500 font-semibold">ആകെ</label>
@@ -6391,7 +6589,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               },
                             }));
                           }}
-                          className="w-20 min-h-[40px] px-2 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs font-mono font-bold tabular-nums outline-none focus:border-emerald-500 disabled:opacity-50"
+                          className="w-20 min-h-[44px] px-2 rounded-xl border border-slate-200 bg-slate-50 text-center text-sm font-mono font-bold tabular-nums outline-none focus:border-emerald-500 disabled:opacity-50"
                         />
                       </div>
                     </div>
@@ -6620,14 +6818,25 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     {canPrintClassReports ? (
                       <button
                         type="button"
-                        onClick={() => window.print()}
-                        className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => {
+                          document.body.classList.add("print-landscape");
+                          const cleanup = () => {
+                            document.body.classList.remove("print-landscape");
+                            window.removeEventListener("afterprint", cleanup);
+                          };
+                          window.addEventListener("afterprint", cleanup);
+                          window.setTimeout(() => {
+                            window.print();
+                            window.setTimeout(cleanup, 1200);
+                          }, 80);
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Printer className="w-4 h-4" />
                         <span>ടാബുലേഷൻ പ്രിന്റ് / PDF</span>
                       </button>
                     ) : (
-                      <span className="min-h-[40px] px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center gap-1.5">
+                      <span className="min-h-[44px] px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5" />
                         <span>പ്രിന്റ് അനുമതി സദർ നിയന്ത്രിച്ചിരിക്കുന്നു</span>
                       </span>
@@ -6651,6 +6860,27 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   examSettings={examSettings}
                   marksDraftMap={marksDraftMap}
                 />
+              </div>
+            )}
+
+            {/* Mobile Floating Save Bar when scrolling with unsaved marks */}
+            {hasUnsavedMarks && !isClassSubmittedLocked && marksSubTab === "entry" && (
+              <div className="print:hidden md:hidden fixed bottom-[76px] left-3 right-3 z-30 flex justify-center pointer-events-none">
+                <button
+                  type="button"
+                  disabled={isSavingPatch}
+                  onClick={handleSaveClassMarks}
+                  className={`pointer-events-auto w-full max-w-sm min-h-[46px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-75 text-white text-xs font-extrabold shadow-xl flex items-center justify-center gap-2 cursor-pointer transition ${
+                    isSavingPatch ? "btn-saving-active" : ""
+                  }`}
+                >
+                  <SavingButtonContent
+                    isSaving={isSavingPatch}
+                    savingLabel="മാർക്കുകൾ സേവ് ചെയ്യുന്നു..."
+                    idleLabel="സേവ് ചെയ്യാത്ത മാറ്റങ്ങൾ · ഇപ്പോൾ സേവ് ചെയ്യുക"
+                    icon={<Save className="w-4 h-4 shrink-0" />}
+                  />
+                </button>
               </div>
             )}
           </div>
@@ -7027,6 +7257,14 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 <span>ഈ തീയതിയിലെ ({selectedTarbiyahDateYmd}) റിസൾട്ട് സദർ ഉസ്താദ് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തിരിക്കുന്നു. മാറ്റങ്ങൾ അനുവദനീയമല്ല.</span>
               </div>
             )}
+            {tarbiyahSubTab === "entry" &&
+              !isSelectedTarbiyahDatePublishLocked &&
+              evaluateDateLockStatus(activeTarbiyahCycle, selectedTarbiyahDateYmd, "teacher").isLocked && (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-center gap-2 text-xs font-bold text-rose-900">
+                  <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>ഈ തീയതി ({selectedTarbiyahDateYmd}) സദർ ഉസ്താദ് ലോക്ക് ചെയ്തിരിക്കുകയാണ്. മാറ്റങ്ങൾ അനുവദനീയമല്ല.</span>
+                </div>
+              )}
             {tarbiyahSubTab === "entry" && !isSelectedTarbiyahDatePublishLocked && isPastTarbiyahDate && !isSelectedTarbiyahDateBackdatedAllowed && (
               <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs font-bold text-amber-950">
                 <Lock className="w-4 h-4 text-amber-600 shrink-0" />
@@ -7109,7 +7347,15 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       qIdx?: number
                     ) => {
                       const isBonusChecked = Boolean(tarbiyahBonusDraftMap[st.id]?.[q.id]);
-                      const qDisabled = isTarbiyahTeacherLocked || !avail.isOpen;
+                      const teacherDateLock = evaluateDateLockStatus(
+                        activeTarbiyahCycle,
+                        selectedTarbiyahDateYmd,
+                        "teacher"
+                      );
+                      const qDisabled = isTarbiyahTeacherLocked || !avail.isOpen || teacherDateLock.isLocked;
+                      const specialWinSummary = q.specialWindow?.enabled
+                        ? formatQuestionSpecialSummaryMl(q)
+                        : "";
                       const slotTag = avail.activeSlot?.labelMl ? ` · ${avail.activeSlot.labelMl}` : "";
                       const qMaxPts = computeTarbiyahQuestionMaxPoints(q);
                       const qBonusPts = q.bonusConfig?.enabled && Number(q.bonusConfig.points) > 0 ? Number(q.bonusConfig.points) : 0;
@@ -7129,15 +7375,22 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <p className="text-xs font-bold text-slate-800">
-                              {typeof qIdx === "number" && (
-                                <span className="font-mono text-[11px] text-slate-400 mr-1.5 tabular-nums">
-                                  {String(qIdx + 1).padStart(2, "0")}.
-                                </span>
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-xs font-bold text-slate-800">
+                                {typeof qIdx === "number" && (
+                                  <span className="font-mono text-[11px] text-slate-400 mr-1.5 tabular-nums">
+                                    {String(qIdx + 1).padStart(2, "0")}.
+                                  </span>
+                                )}
+                                {q.pinned ? "📌 " : ""}
+                                {q.titleMl || q.title}
+                              </p>
+                              {specialWinSummary && (
+                                <p className="text-[11px] font-semibold text-indigo-700 tabular-nums">
+                                  {specialWinSummary}
+                                </p>
                               )}
-                              {q.pinned ? "📌 " : ""}
-                              {q.titleMl || q.title}
-                            </p>
+                            </div>
                             <div className="flex flex-col items-end gap-0.5 shrink-0 tabular-nums">
                               {isGamifiedTarbiyah && (
                                 <div className="flex items-center gap-1">
@@ -7191,6 +7444,28 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                               false,
                               {
                                 widgetKey: `${st.id}_${q.id}`,
+                                selectedChecklist: tarbiyahChecklistDraftMap[st.id]?.[q.id],
+                                onChecklistChange: (keys, totalScore) => {
+                                  if (qDisabled) return;
+                                  setHasUnsavedTarbiyah(true);
+                                  setTarbiyahChecklistDraftMap((prev) => ({
+                                    ...prev,
+                                    [st.id]: { ...(prev[st.id] || {}), [q.id]: keys },
+                                  }));
+                                  setTarbiyahDraftMap((prev) => ({
+                                    ...prev,
+                                    [st.id]: { ...(prev[st.id] || {}), [q.id]: totalScore },
+                                  }));
+                                },
+                                initialNamazDetail: tarbiyahNamazDraftMap[st.id]?.[q.id],
+                                onNamazDetailChange: (detail) => {
+                                  if (qDisabled) return;
+                                  setHasUnsavedTarbiyah(true);
+                                  setTarbiyahNamazDraftMap((prev) => ({
+                                    ...prev,
+                                    [st.id]: { ...(prev[st.id] || {}), [q.id]: detail },
+                                  }));
+                                },
                                 ...(isGamifiedTarbiyah
                                   ? { uiStyle: "gamified", onFeedback: fireGamifiedWidgetFeedback }
                                   : {}),
@@ -7786,6 +8061,15 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                       </button>
                       <button
                         type="button"
+                        onClick={() => setTarbiyahLedgerModalOpen(true)}
+                        className="min-h-[44px] px-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                        title="ക്ലാസ്-ഡിവിഷൻ ആൺ/പെൺ ഡേ-വൈസ് പോയിന്റ് ലെഡ്ജറും പേന കൊണ്ട് എഴുതാനുള്ള A4 പ്രിന്റും"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                        <span>ഡേ-വൈസ് ലെഡ്ജർ (PDF)</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => window.print()}
                         className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
@@ -7835,6 +8119,19 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                   usthadName={loggedInUsthad.name}
                   rankedRows={tarbiyahAnalytics.rankedRows}
                   hasCheckpoints={tarbiyahAnalytics.hasCheckpoints}
+                />
+
+                <TarbiyahDailyLedgerModal
+                  isOpen={tarbiyahLedgerModalOpen}
+                  onClose={() => setTarbiyahLedgerModalOpen(false)}
+                  cycle={activeTarbiyahCycle}
+                  students={classStudents}
+                  madrasaName={portalState?.madrasaProfile?.madrasaName || publicMeta?.madrasaName || "മദ്റസ"}
+                  madrasaPlace={portalState?.madrasaProfile?.madrasaPlace}
+                  madrasaRegNo={portalState?.madrasaProfile?.madrasaRegNo}
+                  isSadarView={false}
+                  lockedClassLevel={assignedClass}
+                  initialDivisionFilter={assignedDiv}
                 />
               </div>
             )}
@@ -7972,7 +8269,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                     key={preset}
                     type="button"
                     onClick={() => setWithholdReasonDraft(preset)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                    className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
                       withholdReasonDraft === preset
                         ? "bg-amber-600 text-white border-amber-600"
                         : "bg-slate-50 text-slate-700 border-slate-200"
@@ -8022,7 +8319,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 <ShieldCheck className="w-5 h-5 text-emerald-600" />
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900">
-                    {activeCohortFull} · പരിശോധന പൂർത്തിയാക്കി Submit & Lock
+                    {activeCohortFull} · പരിശോധന പൂർത്തിയാക്കി സബ്മിറ്റ് &amp; ലോക്ക്
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     സദർ ഉസ്താദിന് ഫലം പ്രസിദ്ധീകരിക്കാനുള്ള അന്തിമ സമർപ്പണം
@@ -8428,7 +8725,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
       {/* 1-CLICK TERM MARK TRANSFER MODAL (MOVE / COPY) */}
       {isTermTransferModalOpen && (
         <div className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-t-2xl sm:rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -8454,7 +8751,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">ഏത് ടേമിൽ നിന്ന് (From)</label>
+                <label className="block font-bold text-slate-700 mb-1">ഏത് ടേമിൽ നിന്ന്</label>
                 <select
                   value={transferSourceTerm}
                   onChange={(e) => setTransferSourceTerm(e.target.value as ExamTermType)}
@@ -8467,7 +8764,7 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
                 </select>
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">ഏത് ടേമിലേക്ക് (To)</label>
+                <label className="block font-bold text-slate-700 mb-1">ഏത് ടേമിലേക്ക്</label>
                 <select
                   value={transferTargetTerm}
                   onChange={(e) => setTransferTargetTerm(e.target.value as ExamTermType)}
@@ -8482,30 +8779,30 @@ export default function UsthadPortal({ instId, preselectedUsthadId, onBackToLand
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-bold text-slate-700">രീതി (Mode)</label>
+              <label className="block font-bold text-slate-700">രീതി</label>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setTransferMode("move")}
-                  className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                  className={`min-h-[44px] p-2.5 rounded-xl border text-left cursor-pointer ${
                     transferMode === "move"
                       ? "bg-amber-50 border-amber-500 text-amber-950"
                       : "bg-slate-50 border-slate-200 text-slate-700"
                   }`}
                 >
-                  <div className="font-extrabold">Move (മാറ്റുക)</div>
+                  <div className="font-extrabold">നീക്കുക (Move)</div>
                   <div className="text-[11px] opacity-80">പഴയ ടേമിൽ നിന്ന് മാറ്റി ഒഴിവാക്കും</div>
                 </button>
                 <button
                   type="button"
                   onClick={() => setTransferMode("copy")}
-                  className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                  className={`min-h-[44px] p-2.5 rounded-xl border text-left cursor-pointer ${
                     transferMode === "copy"
                       ? "bg-emerald-50 border-emerald-500 text-emerald-950"
                       : "bg-slate-50 border-slate-200 text-slate-700"
                   }`}
                 >
-                  <div className="font-extrabold">Copy (കോപ്പി ചെയ്യുക)</div>
+                  <div className="font-extrabold">പകർത്തുക (Copy)</div>
                   <div className="text-[11px] opacity-80">രണ്ടിലും മാർക്കുകൾ നിലനിൽക്കും</div>
                 </button>
               </div>

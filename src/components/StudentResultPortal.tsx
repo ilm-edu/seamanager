@@ -252,19 +252,26 @@ export default function StudentResultPortal({
 
       setIsLoading(true);
       const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
-      const apiPath = timetableId ? `/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(timetableId)}` : `/api/results/${encodeURIComponent(madrasaId)}`;
+      const localCacheKey = `l${cacheKey}`;
+      const RESULT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
       const docPath = timetableId ? `madrasa_results_${madrasaId}_${timetableId}` : `madrasa_results_${madrasaId}`;
 
       try {
-        void wakeUpServerInBackground();
-        // 1. Check sessionStorage first
+        // 1. Check sessionStorage first (instant tab switch, 0 reads)
         try {
           const cachedSession = sessionStorage.getItem(cacheKey);
           if (cachedSession) {
             const parsed = JSON.parse(cachedSession) as MadrasaExamResult;
             if (parsed && parsed.classes && Object.keys(parsed.classes).length > 0) {
+              try {
+                const metaRaw = localStorage.getItem(localCacheKey);
+                if (metaRaw) {
+                  const meta = JSON.parse(metaRaw) as { docId?: string };
+                  if (meta?.docId) setResolvedResultDocId(meta.docId);
+                }
+              } catch {}
               setResultData(parsed);
-              const sorted = sortClassNames(Object.keys(parsed.classes).filter(c => (parsed.classes[c] || []).length > 0));
+              const sorted = sortClassNames(Object.keys(parsed.classes).filter(c => hasClassEntries(parsed, c)));
               if (sorted.length > 0) setSelectedClass(sorted[0]);
               setIsLoading(false);
               return;
@@ -272,27 +279,26 @@ export default function StudentResultPortal({
           }
         } catch {}
 
-        // 2. Check Zero-Cost Server Cache (timetable-scoped first, then madrasa-level fallback)
-        try {
-          const apiCandidates = timetableId
-            ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`]
-            : [apiPath];
-          for (const candidateUrl of apiCandidates) {
-            const apiRes = await fetchWithWakeupRetry(candidateUrl);
-            if (apiRes.ok) {
-              const json = await apiRes.json();
-              if (json.success && json.data && json.data.classes) {
-                const data = json.data as MadrasaExamResult;
-                setResultData(data);
-                try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
-                const sorted = sortClassNames(Object.keys(data.classes || {}).filter(c => (data.classes[c] || []).length > 0));
+        // 2. Check persistent localStorage cache (6-hour TTL so reopening WhatsApp links uses 0 Firestore reads)
+        if (!isAdminPreview) {
+          try {
+            const rawLocalCache = localStorage.getItem(localCacheKey);
+            if (rawLocalCache) {
+              const envelope = JSON.parse(rawLocalCache) as { cachedAt?: number; docId?: string; data?: MadrasaExamResult };
+              const fresh = envelope?.cachedAt && Date.now() - envelope.cachedAt < RESULT_CACHE_TTL_MS;
+              const cachedData = envelope?.data;
+              if (fresh && cachedData && cachedData.classes && Object.keys(cachedData.classes).length > 0) {
+                if (envelope.docId) setResolvedResultDocId(envelope.docId);
+                setResultData(cachedData);
+                try { sessionStorage.setItem(cacheKey, JSON.stringify(cachedData)); } catch {}
+                const sorted = sortClassNames(Object.keys(cachedData.classes).filter(c => hasClassEntries(cachedData, c)));
                 if (sorted.length > 0) setSelectedClass(sorted[0]);
                 setIsLoading(false);
                 return;
               }
             }
-          }
-        } catch {}
+          } catch {}
+        }
 
         // 3. Check localStorage if on same device
         const local = getLocalMadrasaResults(madrasaId, timetableId);
@@ -305,8 +311,7 @@ export default function StudentResultPortal({
           return;
         }
 
-        // 4. Fallback to Firestore only if not in session, server cache, or local storage
-        // Primary path matches ResultManager publish (`madrasa_results/{madrasaId}`), with legacy fallback
+        // 4. Fallback to Firestore only if not in session/local cache or same-device storage
         let snap = await getDoc(doc(db, "madrasa_results", madrasaId));
         if (!snap.exists() && docPath !== madrasaId) {
           snap = await getDoc(doc(db, "madrasa_results", docPath));
@@ -317,14 +322,12 @@ export default function StudentResultPortal({
           setResolvedResultDocId(snap.id);
           setResultData(data);
           try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
-          // Only warm server cache when full payload is present (never overwrite with unhydrated subdoc shell)
-          if (!data.recordsInSubdocs) {
-            fetch(apiPath, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(data)
-            }).catch(() => {});
-          }
+          try {
+            localStorage.setItem(
+              localCacheKey,
+              JSON.stringify({ cachedAt: Date.now(), docId: snap.id, data })
+            );
+          } catch {}
           const sorted = sortClassNames(
             Object.keys(data.classes || {}).filter((c) => hasClassEntries(data, c))
           );
@@ -355,26 +358,12 @@ export default function StudentResultPortal({
     setIsRefreshingSchedule(true);
     setCurrentTime(Date.now());
     const cacheKey = timetableId ? `result_cache_${madrasaId}_${timetableId}` : `result_cache_${madrasaId}`;
-    const apiPath = timetableId ? `/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(timetableId)}` : `/api/results/${encodeURIComponent(madrasaId)}`;
+    const localCacheKey = `l${cacheKey}`;
     const docPath = timetableId ? `madrasa_results_${madrasaId}_${timetableId}` : `madrasa_results_${madrasaId}`;
     try {
       try { sessionStorage.removeItem(cacheKey); } catch {}
-      const apiCandidates = timetableId ? [apiPath, `/api/results/${encodeURIComponent(madrasaId)}`] : [apiPath];
-      for (const candidateUrl of apiCandidates) {
-        try {
-          const apiRes = await fetchWithWakeupRetry(candidateUrl);
-          if (apiRes.ok) {
-            const json = await apiRes.json();
-            if (json.success && json.data && json.data.classes) {
-              const data = json.data as MadrasaExamResult;
-              setResultData(data);
-              try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
-              setCurrentTime(Date.now());
-              return;
-            }
-          }
-        } catch {}
-      }
+      try { localStorage.removeItem(localCacheKey); } catch {}
+      // Zero-server mode: refresh directly from Firestore
       let snap = await getDoc(doc(db, "madrasa_results", madrasaId));
       if (!snap.exists() && docPath !== madrasaId) {
         snap = await getDoc(doc(db, "madrasa_results", docPath));
@@ -385,6 +374,12 @@ export default function StudentResultPortal({
         setResolvedResultDocId(snap.id);
         setResultData(rawData);
         try { sessionStorage.setItem(cacheKey, JSON.stringify(rawData)); } catch {}
+        try {
+          localStorage.setItem(
+            localCacheKey,
+            JSON.stringify({ cachedAt: Date.now(), docId: snap.id, data: rawData })
+          );
+        } catch {}
       }
     } catch {} finally {
       setCurrentTime(Date.now());
@@ -441,12 +436,18 @@ export default function StudentResultPortal({
         );
         loadedSubdocClassesRef.current.add(selectedClass);
         if (!cancelled && subSnap.exists()) {
-          const subData = subSnap.data() as { classKey?: string; entries?: any[]; termEntries?: Record<string, any[]> };
+          const subData = subSnap.data() as {
+            classKey?: string;
+            term?: string;
+            entries?: any[];
+            termEntries?: Record<string, any[]>;
+          };
           const targetKey = subData.classKey || selectedClass;
+          const activeEntries = Array.isArray(subData.entries) ? subData.entries : undefined;
           setResultData(prev => {
             const nextClasses = {
               ...(prev.classes || {}),
-              [targetKey]: Array.isArray(subData.entries) ? subData.entries : (prev.classes?.[targetKey] || []),
+              [targetKey]: activeEntries ?? (prev.classes?.[targetKey] || []),
             };
             const nextByTerm: Record<string, any> = { ...(prev.resultsByTerm || {}) };
             if (subData.termEntries && typeof subData.termEntries === "object") {
@@ -462,12 +463,34 @@ export default function StudentResultPortal({
                 }
               });
             }
+            // Hydrate deduplicated active term from subData.entries when omitted from termEntries
+            const activeTermKey = subData.term || (prev as any).term;
+            if (
+              activeTermKey &&
+              activeEntries &&
+              nextByTerm[activeTermKey] &&
+              !subData.termEntries?.[activeTermKey]
+            ) {
+              nextByTerm[activeTermKey] = {
+                ...nextByTerm[activeTermKey],
+                classes: {
+                  ...(nextByTerm[activeTermKey].classes || {}),
+                  [targetKey]: activeEntries,
+                },
+              };
+            }
             const nextState = {
               ...prev,
               classes: nextClasses,
               resultsByTerm: nextByTerm,
             };
             try { sessionStorage.setItem(cacheKey, JSON.stringify(nextState)); } catch {}
+            try {
+              localStorage.setItem(
+                `l${cacheKey}`,
+                JSON.stringify({ cachedAt: Date.now(), docId: targetDocId, data: nextState })
+              );
+            } catch {}
             return nextState;
           });
         }

@@ -283,38 +283,8 @@ export default function TarbiyahManager({
       };
       setStore(saveTarbiyahV2StoreLocally(canonicalId, nextStore));
 
-      // Pull server v2 cache + pending patches if Sadar signed in
-      if (uid && !hydratedRef.current) {
-        hydratedRef.current = true;
-        try {
-          const headers = await getFirebaseAuthHeaders();
-          const res = await fetchWithWakeupRetry(`/api/tarbiyah/${encodeURIComponent(canonicalId)}`, { headers });
-          if (res.ok && mounted) {
-            const json = await res.json();
-            if (json?.success && json?.data?.schemaVersion === 2 && Array.isArray(json.data.cycles)) {
-              setStore((prev) => {
-                const deletedIdsSet = new Set([...prev.deletedIds, ...(json.data.deletedIds || [])]);
-                const byId = new Map<string, TarbiyahCycle>();
-                prev.cycles.forEach((c) => {
-                  if (!deletedIdsSet.has(c.id)) byId.set(c.id, c);
-                });
-                (json.data.cycles as TarbiyahCycle[]).forEach((srvC) => {
-                  if (!srvC?.id || deletedIdsSet.has(srvC.id)) return;
-                  const locC = byId.get(srvC.id);
-                  byId.set(srvC.id, locC ? mergeTarbiyahCyclesClient(locC, srvC) : srvC);
-                });
-                return saveTarbiyahV2StoreLocally(canonicalId, {
-                  schemaVersion: 2,
-                  activeCycleId: prev.activeCycleId || json.data.activeCycleId || null,
-                  cycles: Array.from(byId.values()),
-                  deletedIds: Array.from(deletedIdsSet),
-                  updatedAt: new Date().toISOString(),
-                });
-              });
-            }
-          }
-        } catch {}
-      }
+      // Zero-server mode: Firestore handles Tarbiyah cloud sync directly
+      hydratedRef.current = true;
     };
     void init();
     return () => {
@@ -417,7 +387,7 @@ export default function TarbiyahManager({
     } catch (err: any) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(err?.message || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return false;
     } finally {
@@ -426,7 +396,7 @@ export default function TarbiyahManager({
     if (!res.success) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(res.error || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return false;
     }
@@ -508,7 +478,7 @@ export default function TarbiyahManager({
       setTarbiyahPendingSyncFlag(true);
       setWorkspaceConfirmOpen(false);
       setValidationErrors([]);
-      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(err?.message || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return false;
     } finally {
@@ -519,7 +489,7 @@ export default function TarbiyahManager({
       setTarbiyahPendingSyncFlag(true);
       setWorkspaceConfirmOpen(false);
       setValidationErrors([]);
-      setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(res.error || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return false;
     } else {
@@ -604,7 +574,7 @@ export default function TarbiyahManager({
     } catch (err: any) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(err?.message || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return;
     } finally {
@@ -613,7 +583,7 @@ export default function TarbiyahManager({
     if (!res.success) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(res.error || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
       return;
     }
@@ -643,7 +613,7 @@ export default function TarbiyahManager({
       if (!res.success) {
         setTarbiyahPendingSyncFlag(true);
         setValidationErrors([]);
-        setServerErrorModalText(res.error || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+        setServerErrorModalText(res.error || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
         setIsErrorModalOpen(true);
       } else {
         setTarbiyahPendingSyncFlag(false);
@@ -651,7 +621,7 @@ export default function TarbiyahManager({
     } catch (err: any) {
       setTarbiyahPendingSyncFlag(true);
       setValidationErrors([]);
-      setServerErrorModalText(err?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
+      setServerErrorModalText(err?.message || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുന്നതിൽ പിശക് സംഭവിച്ചു");
       setIsErrorModalOpen(true);
     } finally {
       setSaving(false);
@@ -841,7 +811,7 @@ export default function TarbiyahManager({
                   </p>
                 ) : (
                   <p className="text-[11px] text-amber-800">
-                    സെർവറിലേക്ക് സിങ്ക് ചെയ്യാൻ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
+                    ക്ലൗഡിലേക്ക് സിങ്ക് ചെയ്യാൻ താഴെയുള്ള ബട്ടൺ അമർത്തുക.
                   </p>
                 )}
               </div>
@@ -906,9 +876,10 @@ export default function TarbiyahManager({
                 cycle={activeCycle}
                 students={workspaceStudents}
                 usthads={effectiveUsthads}
+                madrasaId={canonicalId}
                 madrasaName={madrasaName}
                 madrasaRegNo={madrasaRegNo}
-                onUnlockStudent={(studentId) => {
+                onUnlockStudent={(studentId, targetPeriodKey) => {
                   handleUpdateActiveCycle((prev) => ({
                     ...prev,
                     unlockedParentStudentIds: {
@@ -917,6 +888,7 @@ export default function TarbiyahManager({
                         unlockedAt: new Date().toISOString(),
                         unlockedById: "sadar",
                         unlockedByName: "സദർ ഉസ്താദ്",
+                        ...(targetPeriodKey ? { targetPeriodKey } : {}),
                       },
                     },
                     updatedAt: new Date().toISOString(),
@@ -955,6 +927,7 @@ export default function TarbiyahManager({
                 onUpdateCycle={handleUpdateActiveCycle}
                 onArchiveToggle={handleArchiveToggle}
                 onRequestDelete={executeDeleteCycle}
+                onSyncStudentPinSource={onSyncStudentPinSource}
                 focusedFieldId={focusedFieldId}
                 themeDark={themeDark}
               />

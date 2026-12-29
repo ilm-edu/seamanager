@@ -51,12 +51,12 @@ export async function fetchWithWakeupRetry(
     }
     try {
       if (attempt > 0 && onStatusChange) {
-        onStatusChange(`സെർവർ സജീവമാക്കുന്നു (${attempt}/${maxRetries})... കണക്റ്റിംഗ്...`);
+        onStatusChange(`കണക്ഷൻ വീണ്ടും ശ്രമിക്കുന്നു (${attempt}/${maxRetries})...`);
       }
       const res = await fetchWithTimeout(input, init, timeoutMs);
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
         if (onStatusChange) {
-          onStatusChange("സെർവർ സ്ലീപ്പിലാണ്, ഉണർത്തുന്നു... കണക്റ്റിംഗ്...");
+          onStatusChange("കണക്ഷൻ വീണ്ടും ശ്രമിക്കുന്നു...");
         }
         await new Promise((r) => setTimeout(r, delays[attempt] ?? 4000));
         continue;
@@ -75,42 +75,9 @@ export async function fetchWithWakeupRetry(
   return fetchWithTimeout(input, init, timeoutMs);
 }
 
-let inFlightServerWakeup: Promise<boolean> | null = null;
-let lastServerWakeupAt = 0;
-
 /**
- * Silent, deduplicated background wake-up ping to /api/health (zero Firestore reads).
- * Throttled once per 60s so PWA/cached launches wake the Cloud Run container immediately.
+ * Zero-server mode no-op retained for backward import compatibility.
  */
-export function wakeUpServerInBackground(force = false): Promise<boolean> {
-  if (typeof window === "undefined") return Promise.resolve(false);
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    return Promise.resolve(false);
-  }
-  if (inFlightServerWakeup) return inFlightServerWakeup;
-  const now = Date.now();
-  if (!force && now - lastServerWakeupAt < 60_000) {
-    return Promise.resolve(true);
-  }
-
-  inFlightServerWakeup = (async () => {
-    try {
-      const res = await fetchWithWakeupRetry(
-        "/api/health",
-        { method: "GET", cache: "no-store" },
-        { maxRetries: 4, timeoutMs: 12_000, delaysMs: [1000, 2000, 4000, 6000] }
-      );
-      if (res.ok) {
-        lastServerWakeupAt = Date.now();
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    } finally {
-      inFlightServerWakeup = null;
-    }
-  })();
-
-  return inFlightServerWakeup;
+export function wakeUpServerInBackground(_force = false): Promise<boolean> {
+  return Promise.resolve(false);
 }

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { 
   AlertTriangle, 
   Trash2, 
@@ -6,9 +6,7 @@ import {
   RotateCcw, 
   Upload, 
   HelpCircle,
-  X, 
-  CheckCircle2,
-  ShieldAlert
+  X
 } from "lucide-react";
 import { Language } from "../translations";
 
@@ -27,6 +25,7 @@ export interface ConfirmDialogOptions {
   cancelTextEn?: string;
   type?: ConfirmModalType;
   icon?: "trash" | "sparkles" | "warning" | "restore" | "upload" | "help";
+  requireConfirmText?: string;
   onConfirm: () => void;
   onCancel?: () => void;
 }
@@ -44,6 +43,22 @@ export default function ConfirmModal({
   onClose,
   lang
 }: ConfirmModalProps) {
+  const [typedText, setTypedText] = useState("");
+
+  useEffect(() => {
+    if (!isOpen) {
+      setTypedText("");
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !options) return null;
 
   const {
@@ -59,6 +74,7 @@ export default function ConfirmModal({
     cancelTextEn,
     type = "warning",
     icon = "warning",
+    requireConfirmText,
     onConfirm
   } = options;
 
@@ -72,29 +88,28 @@ export default function ConfirmModal({
     ? (cancelText || "റദ്ദാക്കുക") 
     : (cancelTextEn || cancelText || "Cancel");
 
+  const isConfirmBlocked = Boolean(requireConfirmText && typedText.trim() !== requireConfirmText);
+
   const getThemeStyles = () => {
     switch (type) {
       case "danger":
         return {
-          headerBg: "bg-gradient-to-r from-red-600 to-rose-700",
-          iconBg: "bg-red-50 text-red-600 border-red-200",
-          confirmBtn: "bg-red-600 hover:bg-red-700 text-white shadow-md hover:shadow-lg focus:ring-red-300",
-          border: "border-red-200"
+          iconBg: "bg-rose-50 text-rose-600 border-rose-200",
+          confirmBtn: "bg-rose-600 hover:bg-rose-700 text-white shadow-sm focus:ring-rose-300",
+          border: "border-rose-200"
         };
       case "info":
       case "success":
         return {
-          headerBg: "bg-gradient-to-r from-emerald-600 to-teal-700",
           iconBg: "bg-emerald-50 text-emerald-600 border-emerald-200",
-          confirmBtn: "bg-emerald-600 hover:bg-emerald-700 text-white shadow-md hover:shadow-lg focus:ring-emerald-300",
+          confirmBtn: "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm focus:ring-emerald-300",
           border: "border-emerald-200"
         };
       case "warning":
       default:
         return {
-          headerBg: "bg-gradient-to-r from-amber-600 to-orange-700",
           iconBg: "bg-amber-50 text-amber-600 border-amber-200",
-          confirmBtn: "bg-amber-600 hover:bg-amber-700 text-white shadow-md hover:shadow-lg focus:ring-amber-300",
+          confirmBtn: "bg-amber-600 hover:bg-amber-700 text-white shadow-sm focus:ring-amber-300",
           border: "border-amber-200"
         };
     }
@@ -105,15 +120,15 @@ export default function ConfirmModal({
   const renderIcon = () => {
     switch (icon) {
       case "trash":
-        return <Trash2 className="w-6 h-6 text-red-600" />;
+        return <Trash2 className="w-6 h-6 text-rose-600" />;
       case "sparkles":
         return <Sparkles className="w-6 h-6 text-emerald-600" />;
       case "restore":
         return <RotateCcw className="w-6 h-6 text-amber-600" />;
       case "upload":
-        return <Upload className="w-6 h-6 text-purple-600" />;
+        return <Upload className="w-6 h-6 text-slate-700" />;
       case "help":
-        return <HelpCircle className="w-6 h-6 text-blue-600" />;
+        return <HelpCircle className="w-6 h-6 text-sky-600" />;
       case "warning":
       default:
         return <AlertTriangle className="w-6 h-6 text-amber-600" />;
@@ -121,34 +136,39 @@ export default function ConfirmModal({
   };
 
   const handleConfirmClick = () => {
+    if (isConfirmBlocked) return;
     onConfirm();
+    setTypedText("");
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150 no-print">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in no-print"
+      onClick={onClose}
+    >
       <div 
-        className={`bg-white rounded-3xl shadow-2xl border ${theme.border} max-w-md w-full overflow-hidden text-slate-800 animate-in zoom-in-95 duration-150`}
+        className={`bg-white rounded-3xl shadow-2xl border ${theme.border} max-w-md w-full max-h-[92vh] overflow-y-auto text-slate-800 animate-in zoom-in-95`}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="confirm-modal-title"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="p-5 pb-3 flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center border shrink-0 ${theme.iconBg}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center border shrink-0 ${theme.iconBg}`}>
               {renderIcon()}
             </div>
-            <div>
-              <h3 className="text-base sm:text-lg font-black text-slate-900 leading-tight">
-                {displayTitle}
-              </h3>
-            </div>
+            <h3 id="confirm-modal-title" className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
+              {displayTitle}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700 p-1.5 rounded-full hover:bg-slate-100 transition cursor-pointer"
-            aria-label="Close"
+            className="min-w-[44px] min-h-[44px] -mr-2 -mt-2 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition cursor-pointer shrink-0"
+            aria-label={lang === "ml" ? "അടയ്ക്കുക" : "Close"}
           >
             <X className="w-5 h-5" />
           </button>
@@ -161,25 +181,45 @@ export default function ConfirmModal({
           </p>
 
           {displaySubMessage && (
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 text-2xs sm:text-xs text-slate-600 font-medium">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 font-medium">
               {displaySubMessage}
+            </div>
+          )}
+
+          {requireConfirmText && (
+            <div className="space-y-1.5 pt-1">
+              <label htmlFor="confirm-modal-typed-input" className="block text-xs font-bold text-slate-700">
+                {lang === "ml"
+                  ? <>സ്ഥിരീകരിക്കാൻ <span className="font-mono text-rose-700">{requireConfirmText}</span> എന്ന് ടൈപ്പ് ചെയ്യുക:</>
+                  : <>Type <span className="font-mono text-rose-700">{requireConfirmText}</span> to confirm:</>}
+              </label>
+              <input
+                id="confirm-modal-typed-input"
+                type="text"
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                placeholder={requireConfirmText}
+                autoComplete="off"
+                className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-sm text-slate-900 outline-none focus:ring-2 focus:ring-rose-500"
+              />
             </div>
           )}
         </div>
 
         {/* Footer Actions */}
-        <div className="p-5 pt-3 bg-slate-50/70 border-t border-slate-100 flex items-center justify-end gap-2.5">
+        <div className="p-5 pt-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs sm:text-sm rounded-xl border border-slate-300 transition cursor-pointer"
+            className="min-h-[44px] px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs sm:text-sm rounded-xl border border-slate-300 transition cursor-pointer"
           >
             {displayCancelText}
           </button>
           <button
             type="button"
             onClick={handleConfirmClick}
-            className={`px-5 py-2.5 font-black text-xs sm:text-sm rounded-xl transition cursor-pointer focus:ring-2 outline-none ${theme.confirmBtn}`}
+            disabled={isConfirmBlocked}
+            className={`min-h-[44px] px-5 py-2 font-bold text-xs sm:text-sm rounded-xl transition cursor-pointer focus:ring-2 outline-none disabled:opacity-45 disabled:cursor-not-allowed ${theme.confirmBtn}`}
           >
             {displayConfirmText}
           </button>
@@ -188,3 +228,4 @@ export default function ConfirmModal({
     </div>
   );
 }
+

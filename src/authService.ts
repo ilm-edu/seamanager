@@ -569,25 +569,6 @@ export async function signupInstitution(
     console.error("Firestore setDoc profile warning:", dbErr);
   }
 
-  // Also sync to backend API leads database so SuperAdmin can access all registered users & phone numbers
-  try {
-    fetch("/api/submissions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: sessionUid,
-        name: profile.name,
-        regNo: profile.regNo,
-        place: profile.place,
-        phone: profile.phone,
-        email: profile.email,
-        students: []
-      })
-    }).catch((apiErr) => console.warn("Backend lead sync warning:", apiErr));
-  } catch (e) {
-    // Non-blocking
-  }
-
   localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(userSession));
   localStorage.setItem(LOCAL_INSTITUTION_KEY, JSON.stringify(profile));
 
@@ -597,15 +578,6 @@ export async function signupInstitution(
 
 export async function logoutUser(): Promise<void> {
   try {
-    const devToken = getStoredDeviceSessionToken();
-    const devId = getStoredLocalDeviceId();
-    if (devToken && devId) {
-      const headers = await getFirebaseAuthHeaders(false);
-      await fetch(`/api/auth/devices/${encodeURIComponent(devId)}`, {
-        method: "DELETE",
-        headers,
-      }).catch(() => {});
-    }
     clearStoredDeviceSessionCredentials();
   } catch {}
 
@@ -674,7 +646,7 @@ export function getSavedLocalSession(): { session: AppUserSession | null; profil
 /**
  * Automatically logs user action and syncs WhatsApp & details to SuperAdmin CRM
  */
-export async function trackUserActivity(data: {
+export async function trackUserActivity(_data: {
   id?: string;
   name?: string;
   madrasaName?: string;
@@ -686,109 +658,43 @@ export async function trackUserActivity(data: {
   hallCount?: number;
   action?: string;
 }): Promise<void> {
-  try {
-    const payload = {
-      ...data,
-      name: data.name || data.madrasaName,
-      timestamp: new Date().toISOString()
-    };
-
-    // 1. Post to backend CRM endpoint (0 Firestore writes)
-    fetch("/api/track-activity", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    }).catch(() => {});
-  } catch (e) {
-    // Non-blocking
-  }
+  // Retired in serverless mode: zero server activity-tracking calls.
 }
 
 /**
- * Saves complete user workspace to cloud under their WhatsApp phone number (Data Loss Prevention)
+ * Phone-number cloud backup retired in serverless mode (use Google Login + Firestore sync).
  */
 export async function saveCloudBackupByPhone(
-  phone: string, 
-  madrasaName: string, 
-  regNo: string, 
-  place: string, 
-  payload: any
+  _phone: string,
+  _madrasaName: string,
+  _regNo: string,
+  _place: string,
+  _payload: any
 ): Promise<{ success: boolean; message: string; updatedAt?: string }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetchWithWakeupRetry("/api/cloud-backup", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ phone, madrasaName, regNo, place, payload })
-    });
-    return await res.json();
-  } catch (e: any) {
-    return { success: false, message: e.message || "Failed to save cloud backup" };
-  }
+  return {
+    success: false,
+    message: "ഫോൺ നമ്പർ ക്ലൗഡ് ബാക്കപ്പ് ഒഴിവാക്കിയിരിക്കുന്നു. Google ലോഗിൻ വഴി Firestore sync ഉപയോഗിക്കുക.",
+  };
 }
 
-/**
- * Restores user workspace from cloud using their WhatsApp phone number
- */
 export async function restoreCloudBackupByPhone(
-  phone: string
+  _phone: string
 ): Promise<{ success: boolean; backup?: any; error?: string }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetchWithWakeupRetry(`/api/cloud-backup/${encodeURIComponent(phone)}`, { headers });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      return { success: true, backup: data.backup };
-    }
-    return { success: false, error: data.error || "No backup found" };
-  } catch (e: any) {
-    return { success: false, error: e.message || "Network error" };
-  }
+  return {
+    success: false,
+    error: "ഫോൺ നമ്പർ ക്ലൗഡ് ബാക്കപ്പ് ഒഴിവാക്കിയിരിക്കുന്നു. Google ലോഗിൻ വഴി Firestore sync ഉപയോഗിക്കുക.",
+  };
 }
 
 /**
- * Registers or refreshes the current signed-in browser in Linked Devices registry
+ * QR Login & Linked Devices registry retired in serverless mode.
+ * Signing in with the same Google account across devices syncs automatically via Firestore.
  */
 export async function registerCurrentDeviceSession(
-  session?: AppUserSession | null,
-  profile?: SaaSInstitutionProfile | null
+  _session?: AppUserSession | null,
+  _profile?: SaaSInstitutionProfile | null
 ): Promise<{ success: boolean; deviceId?: string; device?: LinkedDeviceInfo; revoked?: boolean }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    if (!headers["Authorization"] && !headers["x-device-session"]) {
-      return { success: false };
-    }
-    const existingDeviceId = session?.deviceId || getStoredLocalDeviceId();
-    const res = await fetchWithWakeupRetry("/api/auth/devices/register-current", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        deviceId: existingDeviceId || undefined,
-        deviceInfo: detectClientDeviceInfo(),
-        displayName: session?.displayName || profile?.name || "",
-        profileHint: profile
-          ? {
-              name: profile.name,
-              regNo: profile.regNo,
-              place: profile.place,
-              phone: profile.phone,
-            }
-          : undefined,
-      }),
-    });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, revoked: true };
-    }
-    if (res.ok && data?.success && data.deviceId) {
-      saveStoredLocalDeviceId(data.deviceId);
-      return { success: true, deviceId: data.deviceId, device: data.device };
-    }
-    return { success: false };
-  } catch {
-    return { success: false };
-  }
+  return { success: false };
 }
 
 export async function fetchLinkedDevicesList(): Promise<{
@@ -797,45 +703,15 @@ export async function fetchLinkedDevicesList(): Promise<{
   revoked?: boolean;
   error?: string;
 }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(false);
-    if (!headers["Authorization"] && !headers["x-device-session"]) {
-      return { success: false, devices: [], error: "Not authenticated" };
-    }
-    const res = await fetch("/api/auth/devices", { headers });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, devices: [], revoked: true, error: "DEVICE_REVOKED" };
-    }
-    if (res.ok && data?.success) {
-      return { success: true, devices: Array.isArray(data.devices) ? data.devices : [] };
-    }
-    return { success: false, devices: [], error: data?.error || "Failed to load devices" };
-  } catch (e: any) {
-    return { success: false, devices: [], error: e.message || "Network error" };
-  }
+  return { success: true, devices: [] };
 }
 
-export async function revokeLinkedDeviceById(deviceId: string): Promise<{
+export async function revokeLinkedDeviceById(_deviceId: string): Promise<{
   success: boolean;
   devices?: LinkedDeviceInfo[];
   error?: string;
 }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetch(`/api/auth/devices/${encodeURIComponent(deviceId)}`, {
-      method: "DELETE",
-      headers,
-    });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data?.success) {
-      return { success: true, devices: Array.isArray(data.devices) ? data.devices : [] };
-    }
-    return { success: false, error: data?.error || "Failed to revoke device" };
-  } catch (e: any) {
-    return { success: false, error: e.message || "Network error" };
-  }
+  return { success: false, error: "QR / Linked Devices ഒഴിവാക്കിയിരിക്കുന്നു." };
 }
 
 export async function revokeAllOtherDevices(): Promise<{
@@ -844,109 +720,34 @@ export async function revokeAllOtherDevices(): Promise<{
   devices?: LinkedDeviceInfo[];
   error?: string;
 }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetch("/api/auth/devices/revoke-others", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ currentDeviceId: getStoredLocalDeviceId() || undefined }),
-    });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data?.success) {
-      return {
-        success: true,
-        revokedCount: Number(data.revokedCount || 0),
-        devices: Array.isArray(data.devices) ? data.devices : [],
-      };
-    }
-    return { success: false, error: data?.error || "Failed to revoke devices" };
-  } catch (e: any) {
-    return { success: false, error: e.message || "Network error" };
-  }
+  return { success: false, error: "QR / Linked Devices ഒഴിവാക്കിയിരിക്കുന്നു." };
 }
 
 export async function checkDeviceSessionHeartbeat(): Promise<{
   valid: boolean;
   revoked?: boolean;
 }> {
-  try {
-    // Heartbeat is essential when running on a QR-linked session token
-    const devToken = getStoredDeviceSessionToken();
-    if (!devToken) return { valid: true };
-    const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetchWithWakeupRetry("/api/auth/devices/heartbeat", { headers });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { valid: false, revoked: true };
-    }
-    return { valid: Boolean(res.ok && data?.valid) };
-  } catch {
-    return { valid: true };
-  }
+  return { valid: true };
 }
 
-export async function previewQrLoginChallenge(codeOrUrl: string): Promise<QrPreviewResponse> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetchWithWakeupRetry("/api/auth/qr-preview", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ codeOrUrl }),
-    });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, codeName: "DEVICE_REVOKED", error: data?.error };
-    }
-    if (res.ok && data?.success) {
-      return data;
-    }
-    return { success: false, error: data?.error || "Could not verify QR code" };
-  } catch (e: any) {
-    return { success: false, error: e.message || "Network error" };
-  }
+export async function previewQrLoginChallenge(_codeOrUrl: string): Promise<QrPreviewResponse> {
+  return {
+    success: false,
+    error: "QR ലോഗിൻ ഒഴിവാക്കിയിരിക്കുന്നു. ദയവായി Google അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക.",
+  };
 }
 
-export async function authorizeQrLoginChallenge(params: {
+export async function authorizeQrLoginChallenge(_params: {
   code: string;
   action: "approve" | "reject";
   profile?: SaaSInstitutionProfile | null;
   displayName?: string | null;
   workspaceSnapshot?: any;
 }): Promise<{ success: boolean; status?: string; device?: LinkedDeviceInfo; error?: string }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    const res = await fetchWithWakeupRetry("/api/auth/qr-authorize", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        code: params.code,
-        action: params.action,
-        profileHint: params.profile
-          ? {
-              name: params.profile.name,
-              regNo: params.profile.regNo,
-              place: params.profile.place,
-              phone: params.profile.phone,
-              displayName: params.displayName || params.profile.name,
-            }
-          : undefined,
-        workspaceSnapshot: params.workspaceSnapshot,
-      }),
-    });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, error: "DEVICE_REVOKED" };
-    }
-    if (res.ok && data?.success) {
-      return data;
-    }
-    return { success: false, error: data?.error || "Authorization failed" };
-  } catch (e: any) {
-    return { success: false, error: e.message || "Network error" };
-  }
+  return {
+    success: false,
+    error: "QR ലോഗിൻ ഒഴിവാക്കിയിരിക്കുന്നു. ദയവായി Google അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്യുക.",
+  };
 }
 
 export async function fetchSyncedWorkspaceSnapshot(): Promise<{
@@ -956,65 +757,14 @@ export async function fetchSyncedWorkspaceSnapshot(): Promise<{
   updatedAt?: string | null;
   revoked?: boolean;
 }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(false);
-    if (!headers["Authorization"] && !headers["x-device-session"]) {
-      return { success: false };
-    }
-    const res = await fetchWithWakeupRetry("/api/device-sync/workspace", { headers });
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, revoked: true };
-    }
-    if (res.ok && data?.success) {
-      return {
-        success: true,
-        workspace: data.workspace || null,
-        revision: Number(data.revision || 0),
-        updatedAt: data.updatedAt || null,
-      };
-    }
-    return { success: false };
-  } catch {
-    return { success: false };
-  }
+  return { success: false };
 }
 
-export async function pushSyncedWorkspaceSnapshot(payload: Record<string, any>): Promise<{
+export async function pushSyncedWorkspaceSnapshot(_payload: Record<string, any>): Promise<{
   success: boolean;
   revision?: number;
   updatedAt?: string;
   revoked?: boolean;
 }> {
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    if (!headers["Authorization"] && !headers["x-device-session"]) {
-      return { success: false };
-    }
-    const res = await fetchWithWakeupRetry(
-      "/api/device-sync/workspace",
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-      },
-      { timeoutMs: 15_000, maxRetries: 3 }
-    );
-    const data = await res.json().catch(() => null);
-    if (res.status === 401 && data?.code === "DEVICE_REVOKED") {
-      dispatchDeviceRevokedSignal();
-      return { success: false, revoked: true };
-    }
-    if (res.ok && data?.success) {
-      return {
-        success: true,
-        revision: Number(data.revision || 0),
-        updatedAt: data.updatedAt,
-      };
-    }
-    return { success: false };
-  } catch {
-    return { success: false };
-  }
+  return { success: false };
 }

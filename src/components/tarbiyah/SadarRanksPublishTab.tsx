@@ -1,15 +1,19 @@
 import React, { useMemo, useState } from "react";
 import {
   Award,
-  CalendarRange,
+  Calendar,
+  Calculator,
   CheckCircle2,
   Eye,
   EyeOff,
   Flag,
   Layers,
   Lock,
+  Plus,
   Printer,
   Sparkles,
+  Table2,
+  Trash2,
   Trophy,
   Unlock,
 } from "lucide-react";
@@ -22,15 +26,15 @@ import {
 } from "../../types";
 import {
   computeBestStudentStandings,
-  computeBestStudentStandingsForDateRange,
   computeMasterTermSummary,
   computeQuestionChampions,
   stampTarbiyahClassRanksInCycle,
 } from "../../utils/tarbiyahEngine";
 import {
+  computeStudentPeriodMarksBetweenDates,
   computeStudentPublishBreakdown,
-  getIstWallDate,
-  getLocalPeriodKey,
+  applyDateLockCutoffToCycle,
+  formatYmdShortMl,
 } from "../../utils/tarbiyahCadence";
 import {
   computeTarbiyahTeamStandings,
@@ -39,6 +43,13 @@ import {
 } from "../../utils/meeladTeamEngine";
 import TeamSpiritScoreboard from "../TeamSpiritScoreboard";
 import TarbiyahPrintSheetModal from "./TarbiyahPrintSheetModal";
+import TarbiyahDailyLedgerModal from "./TarbiyahDailyLedgerModal";
+import {
+  PublishConfirmModal,
+  CheckpointCreateModal,
+  CheckpointDetailModal,
+  CalculationAuditModal,
+} from "./TarbiyahPublishModals";
 
 interface SadarRanksPublishTabProps {
   cycle: TarbiyahCycle;
@@ -65,21 +76,18 @@ export default function SadarRanksPublishTab({
   onUpdateCycle,
   themeDark = false,
 }: SadarRanksPublishTabProps) {
-  const todayYmd = useMemo(() => getLocalPeriodKey("daily", getIstWallDate()), []);
   const [viewMode, setViewMode] = useState<"cycle_ranks" | "master_summary">(initialViewMode);
   const [classFilter, setClassFilter] = useState<string>("ALL");
-  const [checkpointLabel, setCheckpointLabel] = useState("");
-  const [pubFromDate, setPubFromDate] = useState<string>(
-    () => String(cycle.startDate || todayYmd).slice(0, 10)
-  );
-  const [pubToDate, setPubToDate] = useState<string>(() => {
-    const cEnd = String(cycle.endDate || "").slice(0, 10);
-    return cEnd && cEnd < todayYmd ? cEnd : todayYmd;
-  });
-  const [includeTermInRange, setIncludeTermInRange] = useState(false);
-  const [rangePreviewMode, setRangePreviewMode] = useState<"full" | "range">("full");
   const [checkpointSavedMsg, setCheckpointSavedMsg] = useState(false);
   const [printSheetOpen, setPrintSheetOpen] = useState(false);
+  const [ledgerModalOpen, setLedgerModalOpen] = useState(false);
+
+  // Modals state
+  const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
+  const [checkpointModalOpen, setCheckpointModalOpen] = useState(false);
+  const [selectedCheckpointForDetail, setSelectedCheckpointForDetail] =
+    useState<TarbiyahPublishCheckpoint | null>(null);
+  const [calcAuditOpen, setCalcAuditOpen] = useState(false);
 
   const classesList = useMemo(() => {
     const set = new Set<string>();
@@ -101,19 +109,6 @@ export default function SadarRanksPublishTab({
         classFilter,
       }),
     [cycle, students, madrasaKey, classFilter]
-  );
-
-  const rangeStandings = useMemo(
-    () =>
-      computeBestStudentStandingsForDateRange({
-        cycle,
-        students,
-        fromDate: pubFromDate,
-        toDate: pubToDate,
-        classFilter,
-        includeTermQuestions: includeTermInRange,
-      }),
-    [cycle, students, pubFromDate, pubToDate, classFilter, includeTermInRange]
   );
 
   const champions = useMemo(
@@ -138,33 +133,75 @@ export default function SadarRanksPublishTab({
     );
   }, [cycle, students, teamConfig.enableInTarbiyah, teamConfig.separateGenderTeams]);
 
-  const handleTogglePublish = () => {
+  // Date Lock Info in cycle
+  const dailySched = cycle.cadenceSchedules?.daily;
+  const lockedDatesMap = dailySched?.lockedDates || {};
+  const lockedCount = Object.keys(lockedDatesMap).length;
+  const cutoffInfo = dailySched?.dateLockCutoff;
+
+  const handleConfirmPublish = (options: {
+    lockDates: boolean;
+    cutoffYmd: string;
+    role: "parent" | "both";
+  }) => {
     onUpdateCycle((prev) => {
-      const nextPub = !prev.isPublishedBySadar;
-      const base = {
+      let next: TarbiyahCycle = {
         ...prev,
-        isPublishedBySadar: nextPub,
+        isPublishedBySadar: true,
         updatedAt: new Date().toISOString(),
       };
-      return nextPub ? stampTarbiyahClassRanksInCycle(base) : base;
+      if (options.lockDates && options.cutoffYmd) {
+        next = applyDateLockCutoffToCycle(next, options.cutoffYmd, options.role);
+      }
+      return stampTarbiyahClassRanksInCycle(next, { students, madrasaKey });
     });
   };
 
-  const handleSaveCheckpoint = () => {
-    const normFrom = pubFromDate && pubToDate && pubFromDate <= pubToDate ? pubFromDate : pubToDate || pubFromDate;
-    const normTo = pubFromDate && pubToDate && pubFromDate <= pubToDate ? pubToDate : pubFromDate || pubToDate;
-    const effectiveFrom = normFrom || String(cycle.startDate || todayYmd).slice(0, 10);
-    const effectiveTo = normTo || todayYmd;
+  const handleConfirmUnpublish = (options: { clearLocks: boolean }) => {
+    onUpdateCycle((prev) => {
+      let next: TarbiyahCycle = {
+        ...prev,
+        isPublishedBySadar: false,
+        updatedAt: new Date().toISOString(),
+      };
+      if (options.clearLocks) {
+        const prevDaily = { ...(prev.cadenceSchedules?.daily || {}) };
+        delete prevDaily.dateLockCutoff;
+        prevDaily.lockedDates = {};
+        next.cadenceSchedules = {
+          ...(next.cadenceSchedules || {}),
+          daily: prevDaily,
+        };
+      }
+      return next;
+    });
+  };
 
-    const label =
-      checkpointLabel.trim() ||
-      `${effectiveFrom} – ${effectiveTo}`;
+  const handleCreateCheckpoint = (options: {
+    label: string;
+    classLevel: string;
+    fromDate: string;
+    toDate: string;
+    lockDates: boolean;
+    lockRole: "parent" | "both";
+  }) => {
+    const existingHistory = (cycle.publishHistory || [])
+      .filter((cp) => cp && (cp.classLevel === "ALL" || cp.classLevel === options.classLevel))
+      .slice()
+      .sort((a, b) => new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime());
+    const prevCp = existingHistory.length > 0 ? existingHistory[existingHistory.length - 1] : null;
 
     const studentTotals: TarbiyahPublishCheckpoint["studentTotals"] = {};
     const periodTotals: NonNullable<TarbiyahPublishCheckpoint["periodTotals"]> = {};
-    const rangeMap = new Map<string, (typeof rangeStandings)[number]>(rangeStandings.map((r) => [r.studentId, r]));
 
-    standings.forEach((row) => {
+    const checkpointStandings = computeBestStudentStandings({
+      cycle,
+      students,
+      madrasaKey,
+      classFilter: options.classLevel,
+    });
+
+    checkpointStandings.forEach((row) => {
       const cumBonus = row.record?.bonusPointsTotal || 0;
       studentTotals[row.studentId] = {
         parentPoints: row.parentPoints,
@@ -173,52 +210,77 @@ export default function SadarRanksPublishTab({
         totalScore: row.tarbiyahScore,
         maxTotalScore: row.tarbiyahMaxScore,
       };
-      const rRow = rangeMap.get(row.studentId);
-      if (rRow) {
-        periodTotals[row.studentId] = {
-          parentPoints: rRow.parentPoints,
-          teacherPoints: rRow.teacherPoints,
-          bonusPoints: rRow.bonusPoints,
-          totalScore: rRow.tarbiyahScore,
-          maxTotalScore: rRow.tarbiyahMaxScore,
-        };
-      }
+
+      const periodCalc = computeStudentPeriodMarksBetweenDates(
+        row.record,
+        cycle.questions || [],
+        cycle,
+        options.fromDate,
+        options.toDate,
+        prevCp?.studentTotals?.[row.studentId]
+      );
+
+      periodTotals[row.studentId] = {
+        parentPoints: periodCalc.parentPoints,
+        teacherPoints: periodCalc.teacherPoints,
+        bonusPoints: periodCalc.bonusPoints,
+        totalScore: periodCalc.totalScore,
+        maxTotalScore: periodCalc.maxTotalScore,
+      };
     });
 
     const nowIso = new Date().toISOString();
     const cp: TarbiyahPublishCheckpoint = {
       id: `cp_${Date.now().toString(36)}`,
-      classLevel: classFilter === "ALL" ? "ALL" : classFilter,
-      label,
+      classLevel: options.classLevel === "ALL" ? "ALL" : options.classLevel,
+      label: options.label,
       publishedAt: nowIso,
-      fromDate: effectiveFrom,
-      toDate: effectiveTo,
-      isLocked: true,
+      fromDate: options.fromDate,
+      toDate: options.toDate,
+      isDateLocked: options.lockDates,
+      dateLockRole: options.lockDates ? options.lockRole : undefined,
       studentTotals,
       periodTotals,
     };
 
-    onUpdateCycle((prev) =>
-      stampTarbiyahClassRanksInCycle({
+    onUpdateCycle((prev) => {
+      let next: TarbiyahCycle = {
         ...prev,
         isPublishedBySadar: true,
         publishHistory: [...(prev.publishHistory || []), cp].slice(-30),
         updatedAt: nowIso,
-      })
-    );
-    setCheckpointLabel("");
+      };
+      if (options.lockDates && options.toDate) {
+        next = applyDateLockCutoffToCycle(next, options.toDate, options.lockRole);
+      }
+      return stampTarbiyahClassRanksInCycle(next, { students, madrasaKey });
+    });
+
     setCheckpointSavedMsg(true);
     setTimeout(() => setCheckpointSavedMsg(false), 3000);
   };
 
-  const handleToggleCheckpointLock = (cpId: string) => {
+  const handleDeleteCheckpoint = (cpId: string) => {
     onUpdateCycle((prev) => ({
       ...prev,
-      publishHistory: (prev.publishHistory || []).map((cp) =>
-        cp.id === cpId ? { ...cp, isLocked: cp.isLocked === false ? true : false } : cp
-      ),
+      publishHistory: (prev.publishHistory || []).filter((cp) => cp.id !== cpId),
       updatedAt: new Date().toISOString(),
     }));
+  };
+
+  const handleApplyDateLockRetroactive = (cp: TarbiyahPublishCheckpoint) => {
+    if (!cp.toDate) return;
+    onUpdateCycle((prev) => {
+      const next = applyDateLockCutoffToCycle(prev, cp.toDate!, cp.dateLockRole || "parent");
+      const updatedHistory = (next.publishHistory || []).map((item) =>
+        item.id === cp.id ? { ...item, isDateLocked: true, dateLockRole: cp.dateLockRole || "parent" } : item
+      );
+      return {
+        ...next,
+        publishHistory: updatedHistory,
+        updatedAt: new Date().toISOString(),
+      };
+    });
   };
 
   const surfaceCls = themeDark
@@ -234,9 +296,17 @@ export default function SadarRanksPublishTab({
       <div className={`p-4 sm:p-5 rounded-2xl border space-y-4 print:hidden ${surfaceCls}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-base sm:text-lg font-black">
-              {pubEval.isPublished ? "ഫലം രക്ഷിതാക്കൾക്കായി പ്രസിദ്ധീകരിച്ചു" : "ഫലം ഇതുവരെ പ്രസിദ്ധീകരിച്ചിട്ടില്ല"}
-            </h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-base sm:text-lg font-black">
+                {pubEval.isPublished ? "ഫലം രക്ഷിതാക്കൾക്കായി പ്രസിദ്ധീകരിച്ചു" : "ഫലം ഇതുവരെ പ്രസിദ്ധീകരിച്ചിട്ടില്ല"}
+              </h3>
+              {pubEval.isPublished && (
+                <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  Published
+                </span>
+              )}
+            </div>
+
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
               {pubEval.reason === "manual"
                 ? "സദർ നേരിട്ട് പബ്ലിഷ് ചെയ്തു"
@@ -244,14 +314,46 @@ export default function SadarRanksPublishTab({
                   ? "ഷെഡ്യൂൾ ചെയ്ത സമയത്ത് പബ്ലിഷ് ആയി"
                   : pubEval.reason === "auto_after_deadline"
                     ? "സമയപരിധിക്ക് ശേഷം സ്വയം പബ്ലിഷ് ആയി"
-                    : "പ്രസിദ്ധീകരിക്കുന്നതുവരെ രക്ഷിതാക്കൾക്ക് ഉസ്താദിന്റെ മാർക്കും റാങ്കും കാണില്ല."}
+                    : "പ്രസിദ്ധീകരിക്കുന്നതുവരെ രക്ഷിതാക്കൾക്ക് കുട്ടികളുടെ മാർക്കുകളും റാങ്കും കാണില്ല."}
             </p>
+
+            {/* Date Lock Status Banner */}
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              {cutoffInfo?.untilYmd && lockedCount > 0 ? (
+                <div className="text-xs text-rose-700 dark:text-rose-400 font-bold flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/40">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Date Lock സജീവം: {formatYmdShortMl(cutoffInfo.untilYmd)} വരെയുള്ള {lockedCount} ദിവസങ്ങൾ ലോക്ക് ചെയ്തു
+                    ({cutoffInfo.role === "both" ? "രക്ഷിതാക്കൾ + അധ്യാപകർ" : "രക്ഷിതാക്കൾ"})
+                  </span>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Unlock className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Date Lock ബാധകമാക്കിയിട്ടില്ല (മുൻ തീയതികളിൽ മാറ്റം വരുത്താം)</span>
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Action buttons */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleTogglePublish}
-              className={`min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+              onClick={() => setCalcAuditOpen(true)}
+              className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                themeDark ? "border-slate-700 text-slate-300 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+              title="മാർക്ക് കണക്കുകൂട്ടൽ രീതിയും ഓഡിറ്റ് സമവാക്യങ്ങളും പരിശോധിക്കുക"
+            >
+              <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>കണക്കുകൂട്ടൽ ഓഡിറ്റ്</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPublishConfirmOpen(true)}
+              className={`min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer transition shadow-xs ${
                 cycle.isPublishedBySadar
                   ? "bg-amber-600 hover:bg-amber-700 text-white"
                   : "bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -260,6 +362,21 @@ export default function SadarRanksPublishTab({
               {cycle.isPublishedBySadar ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               <span>{cycle.isPublishedBySadar ? "ഫലം പിൻവലിക്കുക" : "ഫലം ഇപ്പോൾ പബ്ലിഷ് ചെയ്യുക"}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setLedgerModalOpen(true)}
+              className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+                themeDark
+                  ? "border-emerald-700/70 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/50"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+              }`}
+              title="ക്ലാസ്-ഡിവിഷൻ ആൺ/പെൺ ഡേ-വൈസ് പോയിന്റ് ലെഡ്ജറും പേന കൊണ്ട് എഴുതാനുള്ള A4 പ്രിന്റും"
+            >
+              <Table2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>ഡേ-വൈസ് ലെഡ്ജർ (PDF)</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setPrintSheetOpen(true)}
@@ -273,133 +390,110 @@ export default function SadarRanksPublishTab({
           </div>
         </div>
 
-        {/* Date-Range Result Publish & Lock Bar */}
+        {/* Checkpoints & Period Results Section */}
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-extrabold flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
-              <CalendarRange className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>നിശ്ചിത തീയതികളിലെ റിസൾട്ട് പബ്ലിഷ് &amp; ലോക്ക് (From – To)</span>
-            </div>
-            <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeTermInRange}
-                onChange={(e) => setIncludeTermInRange(e.target.checked)}
-                className="w-3.5 h-3.5 accent-emerald-600"
-              />
-              <span>ടേം ചോദ്യങ്ങൾ കൂടി ഉൾപ്പെടുത്തുക</span>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-500">From തീയതി</label>
-              <input
-                type="date"
-                value={pubFromDate}
-                min={String(cycle.startDate || "").slice(0, 10) || undefined}
-                max={String(cycle.endDate || "").slice(0, 10) || undefined}
-                onChange={(e) => setPubFromDate(e.target.value)}
-                className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-500">To തീയതി</label>
-              <input
-                type="date"
-                value={pubToDate}
-                min={String(cycle.startDate || "").slice(0, 10) || undefined}
-                max={String(cycle.endDate || "").slice(0, 10) || undefined}
-                onChange={(e) => setPubToDate(e.target.value)}
-                className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-500">ചെക്ക്പോയിന്റ് പേര്</label>
-              <input
-                type="text"
-                value={checkpointLabel}
-                onChange={(e) => setCheckpointLabel(e.target.value)}
-                placeholder="ഉദാ: ആഴ്ച 1 / പകുതി ടേം"
-                className={`w-full min-h-[42px] px-3 rounded-xl border text-xs outline-none ${inputCls}`}
-              />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs sm:text-sm font-black flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>ഇടക്കാല ചെക്ക്പോയിന്റുകൾ & തീയതി പരിധി (Date Between)</span>
+              </h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                ആഴ്ചവട്ടങ്ങളിലോ നിശ്ചിത തീയതികൾക്കിടയിലോ ഉള്ള പുരോഗതി രക്ഷിതാക്കൾക്കായി രേഖപ്പെടുത്താം.
+              </p>
             </div>
             <button
               type="button"
-              onClick={handleSaveCheckpoint}
-              className="min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              onClick={() => setCheckpointModalOpen(true)}
+              className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-xs self-start sm:self-auto"
             >
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>ഈ തീയതികൾ പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്യുക</span>
+              <Plus className="w-4 h-4" />
+              <span>പുതിയ ചെക്ക്പോയിന്റ് പ്രസിദ്ധീകരിക്കുക</span>
             </button>
           </div>
 
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            തിരഞ്ഞെടുത്ത തീയതികളിലെ ({pubFromDate || "—"} → {pubToDate || "—"}) പോയിന്റുകൾ മാത്രം കണക്കാക്കി പ്രസിദ്ധീകരിക്കുകയും ആ തീയതികളിൽ രക്ഷിതാക്കൾക്കും ക്ലാസ് ഉസ്താദുമാർക്കും മാറ്റം വരുത്താനാകാത്തവിധം ലോക്ക് ചെയ്യുകയും ചെയ്യും. സദറിന് എപ്പോൾ വേണമെങ്കിലും ലോക്ക് തുറക്കാം.
-          </p>
-        </div>
+          {checkpointSavedMsg && (
+            <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
+              ⏳ ചെക്ക്പോയിന്റ് തയ്യാറായി — മാറ്റങ്ങൾ ക്ലൗഡിലേക്ക് ഉറപ്പിക്കാൻ താഴെയുള്ള &ldquo;ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക&rdquo; അമർത്തുക.
+            </p>
+          )}
 
-        {checkpointSavedMsg && (
-          <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
-            🔒 തിരഞ്ഞെടുത്ത തീയതികളിലെ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്തു — ക്ലൗഡിലേക്ക് ഉറപ്പിക്കാൻ താഴെയുള്ള &ldquo;ക്ലൗഡിലേക്ക് സേവ് ചെയ്യുക&rdquo; അമർത്തുക.
-          </p>
-        )}
-
-        {(cycle.publishHistory?.length || 0) > 0 && (
-          <div className="pt-2 space-y-2">
-            <div className="text-xs font-extrabold text-slate-600 dark:text-slate-300">
-              പ്രസിദ്ധീകരിച്ച ചെക്ക്പോയിന്റുകളും ലോക്ക് നിയന്ത്രണവും:
-            </div>
-            <div className="space-y-1.5">
-              {cycle.publishHistory!.slice().reverse().map((cp) => {
-                const isCpLocked = cp.isLocked !== false && Boolean(cp.fromDate && cp.toDate);
-                const fromStr = String(cp.fromDate || "").slice(0, 10);
-                const toStr = String(cp.toDate || "").slice(0, 10);
-                return (
-                  <div
-                    key={cp.id}
-                    className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums ${inputCls}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-extrabold flex flex-wrap items-center gap-1.5">
-                        <span>{cp.label}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          {cp.classLevel === "ALL" ? "എല്ലാ ക്ലാസുകളും" : cp.classLevel}
-                        </span>
-                        <span
-                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded flex items-center gap-1 ${
-                            isCpLocked
-                              ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
-                              : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                          }`}
-                        >
-                          {isCpLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                          <span>{isCpLocked ? "ലോക്കാണ്" : "തുറന്നിരിക്കുന്നു"}</span>
+          {/* Checkpoint Cards List */}
+          {(cycle.publishHistory || []).length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+              {cycle.publishHistory!.map((cp) => (
+                <div
+                  key={cp.id}
+                  className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                    themeDark ? "bg-slate-950/60 border-slate-800" : "bg-slate-50 border-slate-200"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-extrabold text-xs text-slate-900 dark:text-white">{cp.label}</span>
+                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {cp.classLevel}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                        {fromStr && toStr ? `${fromStr} → ${toStr} · ` : ""}
-                        പബ്ലിഷ്: {new Date(cp.publishedAt).toLocaleDateString("ml-IN")}
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
+                        {cp.fromDate ? formatYmdShortMl(cp.fromDate) : "—"} മുതൽ {cp.toDate ? formatYmdShortMl(cp.toDate) : "—"} വരെ
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleCheckpointLock(cp.id)}
-                      className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition ${
-                        isCpLocked
-                          ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
-                          : "border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300"
-                      }`}
-                    >
-                      {isCpLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                      <span>{isCpLocked ? "ലോക്ക് തുറക്കുക" : "വീണ്ടും ലോക്ക് ചെയ്യുക"}</span>
-                    </button>
+                    {cp.isDateLocked ? (
+                      <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-0.5 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-900/40">
+                        <Lock className="w-3 h-3" />
+                        <span>Locked</span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-slate-500 flex items-center gap-0.5">
+                        <Unlock className="w-3 h-3 text-slate-400" />
+                        <span>No Lock</span>
+                      </span>
+                    )}
                   </div>
-                );
-              })}
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800/60 text-xs">
+                    <span className="text-[10px] text-slate-400 font-mono tabular-nums">
+                      {new Date(cp.publishedAt).toLocaleDateString("ml-IN")}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCheckpointForDetail(cp)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        വിശദാംശങ്ങൾ
+                      </button>
+                      {!cp.isDateLocked && cp.toDate && (
+                        <button
+                          type="button"
+                          onClick={() => handleApplyDateLockRetroactive(cp)}
+                          title="ഈ ചെക്ക്പോയിന്റിലെ തീയതികൾ Date Lock ചെയ്യുക"
+                          className="p-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCheckpoint(cp.id)}
+                        title="ചെക്ക്പോയിന്റ് ഒഴിവാക്കുക"
+                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
-        )}
+          ) : (
+            <p className="text-xs text-slate-500 py-1">
+              ഇടക്കാല ചെക്ക്പോയിന്റുകൾ ഇതുവരെ പ്രസിദ്ധീകരിച്ചിട്ടില്ല. പ്രത്യേക തീയതികൾ നിശ്ചയിച്ച് ഫലം പ്രസിദ്ധീകരിക്കാൻ മുകളിലെ ബട്ടൺ ഉപയോഗിക്കുക.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* Mode Switch & Filters */}
@@ -493,110 +587,87 @@ export default function SadarRanksPublishTab({
       {viewMode === "cycle_ranks" ? (
         <div className={`space-y-4 ${printSheetOpen ? "print:hidden" : ""}`}>
           <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${surfaceCls}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center justify-between">
               <h4 className="text-base font-black flex items-center gap-2">
                 <Trophy className="w-4 h-4 text-amber-500" />
-                <span>
-                  {rangePreviewMode === "range"
-                    ? `തിരഞ്ഞെടുത്ത തീയതികളിലെ പട്ടിക (${pubFromDate} → ${pubToDate})`
-                    : "മികച്ച വിദ്യാർത്ഥികളുടെ പട്ടിക"}
-                </span>
+                <span>മികച്ച വിദ്യാർത്ഥികളുടെ പട്ടിക</span>
               </h4>
-              <div className="flex items-center gap-2">
-                <div className={`inline-flex p-0.5 rounded-xl border text-[11px] font-bold ${inputCls}`}>
-                  <button
-                    type="button"
-                    onClick={() => setRangePreviewMode("full")}
-                    className={`min-h-[30px] px-2.5 rounded-lg cursor-pointer ${
-                      rangePreviewMode === "full" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
-                    }`}
-                  >
-                    ടേം ആകെ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRangePreviewMode("range")}
-                    className={`min-h-[30px] px-2.5 rounded-lg cursor-pointer ${
-                      rangePreviewMode === "range" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
-                    }`}
-                  >
-                    From–To പ്രിവ്യൂ
-                  </button>
-                </div>
-                <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  {(rangePreviewMode === "range" ? rangeStandings : standings).length} കുട്ടികൾ
-                </span>
-              </div>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">{standings.length} കുട്ടികൾ</span>
             </div>
 
-            {(rangePreviewMode === "range" ? rangeStandings : standings).length === 0 ? (
+            {standings.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 text-center">ഈ ഫിൽറ്ററിൽ കുട്ടികളില്ല.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs sm:text-sm">
+              <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+                <table className="w-full text-left text-xs sm:text-sm border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 text-xs">
-                      <th className="py-2 pr-3">റാങ്ക്</th>
-                      <th className="py-2 pr-3">വിദ്യാർത്ഥി</th>
-                      <th className="py-2 pr-3 text-right">രക്ഷിതാവ്</th>
-                      <th className="py-2 pr-3 text-right">ഉസ്താദ്</th>
-                      {rangePreviewMode === "full" && (cycle.publishHistory?.length || 0) > 0 && (
-                        <th className="py-2 pr-3 text-right">ഈ പിരീഡ്</th>
-                      )}
-                      <th className="py-2 pr-3 text-right">
-                        {rangePreviewMode === "range" ? "കാലയളവ് ആകെ" : "ഇതുവരെ ആകെ"}
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 text-xs whitespace-nowrap">
+                      <th className="py-2.5 pr-3">റാങ്ക്</th>
+                      <th
+                        className={`py-2.5 pr-3 sticky left-0 z-10 ${
+                          themeDark ? "bg-slate-900" : "bg-white"
+                        }`}
+                      >
+                        വിദ്യാർത്ഥി
                       </th>
-                      {rangePreviewMode === "full" && cycle.includeExamMarksInBestStudent && (
-                        <th className="py-2 pr-3 text-right">പരീക്ഷ %</th>
+                      <th className="py-2.5 pr-3 text-right">രക്ഷിതാവ്</th>
+                      <th className="py-2.5 pr-3 text-right">ഉസ്താദ്</th>
+                      {(cycle.publishHistory?.length || 0) > 0 && (
+                        <th className="py-2.5 pr-3 text-right">ഈ പിരീഡ്</th>
                       )}
-                      <th className="py-2 text-right">സ്കോർ %</th>
+                      <th className="py-2.5 pr-3 text-right">ഇതുവരെ ആകെ</th>
+                      {cycle.includeExamMarksInBestStudent && <th className="py-2.5 pr-3 text-right">പരീക്ഷ %</th>}
+                      <th className="py-2.5 text-right">സ്കോർ %</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                    {(rangePreviewMode === "range" ? rangeStandings : standings).map((row) => {
-                      const pubBk =
-                        rangePreviewMode === "full" && (cycle.publishHistory?.length || 0) > 0
-                          ? computeStudentPublishBreakdown(
-                              cycle.publishHistory,
-                              row.classLevel,
-                              row.studentId,
-                              row.tarbiyahScore,
-                              row.tarbiyahMaxScore
-                            )
-                          : null;
+                    {standings.map((row) => {
+                      const pubBk = (cycle.publishHistory?.length || 0) > 0
+                        ? computeStudentPublishBreakdown(
+                            cycle.publishHistory,
+                            row.classLevel,
+                            row.studentId,
+                            row.tarbiyahScore,
+                            row.tarbiyahMaxScore
+                          )
+                        : null;
                       return (
                         <tr key={row.studentId}>
-                          <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400">
+                          <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                             #{row.rank}
                           </td>
-                          <td className="py-2.5 pr-3">
-                            <div className="font-bold">{row.studentName}</div>
-                            <div className="text-[11px] text-slate-500">{row.classLevel} {row.division}</div>
+                          <td
+                            className={`py-2.5 pr-3 sticky left-0 z-10 min-w-[130px] max-w-[180px] ${
+                              themeDark ? "bg-slate-900" : "bg-white"
+                            }`}
+                          >
+                            <div className="font-bold truncate">{row.studentName}</div>
+                            <div className="text-[11px] text-slate-500 truncate">{row.classLevel} {row.division}</div>
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono">
+                          <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">
                             {row.parentPoints}/{row.maxParentPoints}
                           </td>
-                          <td className="py-2.5 pr-3 text-right font-mono">
+                          <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">
                             {row.teacherPoints}/{row.maxTeacherPoints}
                           </td>
-                          {rangePreviewMode === "full" && (cycle.publishHistory?.length || 0) > 0 && (
-                            <td className="py-2.5 pr-3 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                          {(cycle.publishHistory?.length || 0) > 0 && (
+                            <td className="py-2.5 pr-3 text-right font-mono text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                               {pubBk
-                                ? pubBk.unPublishedDeltaScore > 0 || pubBk.unPublishedDeltaMaxScore > 0
-                                  ? `${pubBk.unPublishedDeltaScore}/${pubBk.unPublishedDeltaMaxScore}`
+                                ? pubBk.unPublishedDeltaScore !== 0 || pubBk.unPublishedDeltaMaxScore !== 0
+                                  ? `${pubBk.unPublishedDeltaScore > 0 ? "+" : ""}${pubBk.unPublishedDeltaScore}/${pubBk.unPublishedDeltaMaxScore}`
                                   : `${pubBk.latestDeltaScore}/${pubBk.latestDeltaMaxScore}`
                                 : "—"}
                             </td>
                           )}
-                          <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                          <td className="py-2.5 pr-3 text-right font-mono font-bold whitespace-nowrap">
                             {row.tarbiyahScore}/{row.tarbiyahMaxScore}
                           </td>
-                          {rangePreviewMode === "full" && cycle.includeExamMarksInBestStudent && (
-                            <td className="py-2.5 pr-3 text-right font-mono">
+                          {cycle.includeExamMarksInBestStudent && (
+                            <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">
                               {row.examPct !== null ? `${row.examPct}%` : "—"}
                             </td>
                           )}
-                          <td className="py-2.5 text-right font-mono font-black">
+                          <td className="py-2.5 text-right font-mono font-black whitespace-nowrap">
                             {row.compositeScore}%
                           </td>
                         </tr>
@@ -630,6 +701,11 @@ export default function SadarRanksPublishTab({
                       {ch.topStudents.map((ts) => (
                         <div key={ts.studentId} className="truncate font-medium">
                           ★ {ts.studentName} ({ts.classLevel})
+                          {typeof ts.daysLogged === "number" && ts.daysLogged > 1 ? (
+                            <span className="text-[11px] font-mono text-slate-500 ml-1 tabular-nums">
+                              · {ts.daysLogged} ദി.
+                            </span>
+                          ) : null}
                         </div>
                       ))}
                     </div>
@@ -648,32 +724,42 @@ export default function SadarRanksPublishTab({
             </h4>
             <span className="text-xs font-mono text-slate-500 tabular-nums">{masterRows.length} കുട്ടികൾ</span>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs sm:text-sm">
+          <div className="overflow-x-auto -mx-2 px-2 sm:mx-0 sm:px-0">
+            <table className="w-full text-left text-xs sm:text-sm border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 text-xs">
-                  <th className="py-2 pr-3">റാങ്ക്</th>
-                  <th className="py-2 pr-3">വിദ്യാർത്ഥി</th>
-                  <th className="py-2 pr-3 text-right">ടേമുകൾ</th>
-                  <th className="py-2 pr-3 text-right">ആകെ പോയിന്റ്</th>
-                  <th className="py-2 text-right">ശതമാനം</th>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 text-xs whitespace-nowrap">
+                  <th className="py-2.5 pr-3">റാങ്ക്</th>
+                  <th
+                    className={`py-2.5 pr-3 sticky left-0 z-10 ${
+                      themeDark ? "bg-slate-900" : "bg-white"
+                    }`}
+                  >
+                    വിദ്യാർത്ഥി
+                  </th>
+                  <th className="py-2.5 pr-3 text-right">ടേമുകൾ</th>
+                  <th className="py-2.5 pr-3 text-right">ആകെ പോയിന്റ്</th>
+                  <th className="py-2.5 text-right">ശതമാനം</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
                 {masterRows.map((row) => (
                   <tr key={row.studentId}>
-                    <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400">
+                    <td className="py-2.5 pr-3 font-mono font-black text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                       #{row.rank}
                     </td>
-                    <td className="py-2.5 pr-3">
-                      <div className="font-bold">{row.studentName}</div>
-                      <div className="text-[11px] text-slate-500">{row.classLevel} {row.division}</div>
+                    <td
+                      className={`py-2.5 pr-3 sticky left-0 z-10 min-w-[130px] max-w-[180px] ${
+                        themeDark ? "bg-slate-900" : "bg-white"
+                      }`}
+                    >
+                      <div className="font-bold truncate">{row.studentName}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{row.classLevel} {row.division}</div>
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono">{row.termsParticipated}</td>
-                    <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                    <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">{row.termsParticipated}</td>
+                    <td className="py-2.5 pr-3 text-right font-mono font-bold whitespace-nowrap">
                       {row.totalScore}/{row.maxScore}
                     </td>
-                    <td className="py-2.5 text-right font-mono font-black">{row.percentage}%</td>
+                    <td className="py-2.5 text-right font-mono font-black whitespace-nowrap">{row.percentage}%</td>
                   </tr>
                 ))}
               </tbody>
@@ -694,6 +780,54 @@ export default function SadarRanksPublishTab({
         standings={standings}
         masterRows={masterRows}
         allCyclesCount={allCycles.filter((c) => !c.isArchived).length}
+      />
+
+      <TarbiyahDailyLedgerModal
+        isOpen={ledgerModalOpen}
+        onClose={() => setLedgerModalOpen(false)}
+        cycle={cycle}
+        students={students}
+        madrasaName={madrasaName}
+        madrasaPlace={madrasaPlace}
+        madrasaRegNo={madrasaRegNo}
+        isSadarView={true}
+        initialClassFilter={classFilter}
+      />
+
+      <PublishConfirmModal
+        isOpen={publishConfirmOpen}
+        onClose={() => setPublishConfirmOpen(false)}
+        onConfirmPublish={handleConfirmPublish}
+        onConfirmUnpublish={handleConfirmUnpublish}
+        isCurrentlyPublished={Boolean(cycle.isPublishedBySadar)}
+        cycle={cycle}
+        standingsCount={standings.length}
+        themeDark={themeDark}
+      />
+
+      <CheckpointCreateModal
+        isOpen={checkpointModalOpen}
+        onClose={() => setCheckpointModalOpen(false)}
+        onSave={handleCreateCheckpoint}
+        cycle={cycle}
+        classesList={classesList}
+        initialClassFilter={classFilter}
+        themeDark={themeDark}
+      />
+
+      <CheckpointDetailModal
+        checkpoint={selectedCheckpointForDetail}
+        onClose={() => setSelectedCheckpointForDetail(null)}
+        students={students}
+        onApplyDateLock={handleApplyDateLockRetroactive}
+        themeDark={themeDark}
+      />
+
+      <CalculationAuditModal
+        isOpen={calcAuditOpen}
+        onClose={() => setCalcAuditOpen(false)}
+        cycle={cycle}
+        themeDark={themeDark}
       />
     </div>
   );

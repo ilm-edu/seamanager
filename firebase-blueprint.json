@@ -221,6 +221,7 @@
         "dailySeatingSummary": { "type": "object" },
         "meeladData": { "type": "object" },
         "feeRules": { "type": "array" },
+        "usthadAuthMode": { "type": "string", "enum": ["pin", "google"] },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "ownerUid", "targetInstId", "updatedAt"]
@@ -259,6 +260,56 @@
         "status": { "type": "string" },
         "createdAt": { "type": "string" }
       }
+    },
+    "InstitutionStaffMember": {
+      "title": "InstitutionStaffMember",
+      "description": "Authorized Google Sign-In Usthad allowlist entry scoped to an institution",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "usthadId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "assignedClasses": { "type": "array" },
+        "role": { "type": "string", "enum": ["sadar", "class_usthad", "staff"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["email", "usthadId", "ownerUid", "active", "updatedAt"]
+    },
+    "UsthadInboxPatch": {
+      "title": "UsthadInboxPatch",
+      "description": "Create-only queued mark/attendance/tarbiyah patch submitted in PIN mode for Sadar review and merge",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "instId": { "type": "string", "maxLength": 200 },
+        "usthadId": { "type": "string", "maxLength": 120 },
+        "usthadName": { "type": "string", "maxLength": 160 },
+        "pinDigest": { "type": "string", "maxLength": 128 },
+        "patchType": { "type": "string", "enum": ["marks", "attendance", "tarbiyah", "fees", "pin_reset_approve"] },
+        "classKey": { "type": "string", "maxLength": 80 },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "instId", "usthadId", "pinDigest", "patchType", "payload", "createdAt"]
+    },
+    "ParentInboxEntry": {
+      "title": "ParentInboxEntry",
+      "description": "Create-only parent home Tarbiyah tick or PIN reset request for Sadar/Usthad merge",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 160 },
+        "instId": { "type": "string", "maxLength": 200 },
+        "studentId": { "type": "string", "maxLength": 120 },
+        "pinDigest": { "type": "string", "maxLength": 128 },
+        "entryType": { "type": "string", "enum": ["tarbiyah_tick", "pin_reset_request"] },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "instId", "studentId", "entryType", "payload", "createdAt"]
     }
   },
   "firestore": {
@@ -301,6 +352,18 @@
     "/portal_snapshots/{snapshotId}": {
       "schema": "PortalSnapshot",
       "description": "Zero-PII cold-start portal snapshots and regNo/slug alias pointers for instant Parent & Usthad portal recovery"
+    },
+    "/institution_staff/{instId}/members/{emailKey}": {
+      "schema": "InstitutionStaffMember",
+      "description": "Authorized Google Login Usthad allowlist for an institution"
+    },
+    "/portal_inbox_usthad/{patchId}": {
+      "schema": "UsthadInboxPatch",
+      "description": "Create-only PIN-mode Usthad patch inbox awaiting Sadar/Google-Usthad merge"
+    },
+    "/portal_inbox_parent/{entryId}": {
+      "schema": "ParentInboxEntry",
+      "description": "Create-only parent submission drop-box for Tarbiyah ticks and PIN reset requests"
     },
     "/suggestions/{docId}": {
       "schema": "Suggestion",

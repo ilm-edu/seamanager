@@ -43,8 +43,13 @@ import {
   UserPlus,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   User,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Smartphone,
+  Monitor,
+  Mail
 } from "lucide-react";
 import { 
   Student,
@@ -80,7 +85,7 @@ import {
 import ConfirmModal, { ConfirmDialogOptions } from "./ConfirmModal";
 import LiveCountdownTimer from "./LiveCountdownTimer";
 import { SavingButtonContent } from "./SavingProgressLabel";
-import { fetchWithWakeupRetry } from "../utils/adminAuthHeaders";
+import { fetchWithWakeupRetry, getFirebaseAuthHeaders } from "../utils/adminAuthHeaders";
 import {
   toLocalDateTimeInputValue,
   fromLocalDateTimeInputValue,
@@ -135,6 +140,7 @@ import {
   sanitizeStudentRecord,
   dispatchHubSyncEvent,
 } from "../utils/centralHubSync";
+import { syncStaffAllowlistToFirestore } from "../utils/serverlessPortalSync";
 
 interface ResultManagerProps {
   madrasaName: string;
@@ -373,13 +379,50 @@ export default function ResultManager({
   const [newUsthadClass, setNewUsthadClass] = useState("Class 5");
   const [newUsthadDivision, setNewUsthadDivision] = useState("All");
   const [newUsthadPin, setNewUsthadPin] = useState("");
+  const [newUsthadEmail, setNewUsthadEmail] = useState("");
+  const [editingEmailUsthadId, setEditingEmailUsthadId] = useState<string | null>(null);
+  const [editingEmailValue, setEditingEmailValue] = useState("");
+  const [confirmDeleteUsthadId, setConfirmDeleteUsthadId] = useState<string | null>(null);
+  const [showMobileSummary, setShowMobileSummary] = useState(false);
+  const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
   const [isCard2Expanded, setIsCard2Expanded] = useState(false);
   const [settingsSubTab, setSettingsSubTab] = useState<"general" | "marks_rules" | "scheduling" | "portal_security" | "attendance" | "staff_pins" | "all">("general");
+
+  const handlePrintActiveClass = () => {
+    document.body.classList.remove("printing-all-marklists");
+    document.body.classList.add("print-landscape");
+    const cleanup = () => {
+      document.body.classList.remove("print-landscape");
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    setTimeout(() => {
+      window.print();
+      setTimeout(cleanup, 1200);
+    }, 40);
+  };
+
+  const handlePrintAllClasses = () => {
+    document.body.classList.add("printing-all-marklists", "print-landscape");
+    const cleanup = () => {
+      document.body.classList.remove("printing-all-marklists", "print-landscape");
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    setTimeout(() => {
+      window.print();
+      setTimeout(cleanup, 1200);
+    }, 60);
+  };
 
   const handleSaveUsthads = (newList: CentralUsthad[]) => {
     const saved = saveCentralUsthads(newList, madrasaId);
     setLocalUsthads(saved);
     propOnSaveUsthads?.(saved);
+    const currentUid = auth?.currentUser?.uid;
+    if (currentUid) {
+      void syncStaffAllowlistToFirestore(currentUid, saved);
+    }
   };
 
   const handleUsthadLogout = () => {
@@ -2109,7 +2152,7 @@ ${usthadPortalUrl}
   };
 
   // Save to Remote Firebase Firestore
-  const executePublishToCloud = async () => {
+  const executePublishToCloud = async (): Promise<boolean> => {
     setIsSaving(true);
     setFeedback(null);
 
@@ -2160,42 +2203,27 @@ ${usthadPortalUrl}
       setIsSaving(false);
       setFeedback("⏳ ഓഫ്‌ലൈൻ ആണ് — റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
       setTimeout(() => setFeedback(null), 4500);
-      return;
+      return false;
     }
 
-    // 1. Sync to Zero-Cost Server Cache and verify real HTTP confirmation
-    let serverCacheOk = false;
+    // Zero-server mode: Firestore is the sole cloud store for published results
     try {
-      const serverPosts: Promise<Response>[] = [
-        fetchWithWakeupRetry(`/api/results/${encodeURIComponent(madrasaId)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        }),
-      ];
-      if (activeTimetableId) {
-        serverPosts.push(
-          fetchWithWakeupRetry(`/api/results/${encodeURIComponent(madrasaId)}/${encodeURIComponent(activeTimetableId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          })
-        );
-      }
-      const responses = await Promise.all(serverPosts);
-      serverCacheOk = responses.every((r) => r.ok);
-    } catch {
-      serverCacheOk = false;
-    }
-
-    try {
+      const nowCached = Date.now();
       sessionStorage.setItem(`result_cache_${madrasaId}`, JSON.stringify(payload));
+      localStorage.setItem(
+        `lresult_cache_${madrasaId}`,
+        JSON.stringify({ cachedAt: nowCached, docId: madrasaId, data: payload })
+      );
       if (activeTimetableId) {
         sessionStorage.setItem(`result_cache_${madrasaId}_${activeTimetableId}`, JSON.stringify(payload));
+        localStorage.setItem(
+          `lresult_cache_${madrasaId}_${activeTimetableId}`,
+          JSON.stringify({ cachedAt: nowCached, docId: madrasaId, data: payload })
+        );
       }
     } catch {}
 
-    // 2. Deduplicate Firestore writes independently of Express server cache state
+    // 2. Deduplicate Firestore writes
     const contentFingerprint = JSON.stringify({
       classes: payload.classes,
       resultsByTerm: payload.resultsByTerm,
@@ -2206,43 +2234,30 @@ ${usthadPortalUrl}
       isPubliclyPublished: payload.isPubliclyPublished,
     });
     const contentDigest = computeFastDigest(contentFingerprint);
-    const hashKey = `last_published_result_fp_${madrasaId}`;
     const fsHashKey = `last_published_result_fs_fp_${madrasaId}`;
     const fsOkKey = `last_published_result_fs_ok_${madrasaId}`;
 
     try {
       const fsAlreadyMatches =
-        (localStorage.getItem(fsHashKey) === contentDigest && localStorage.getItem(fsOkKey) === "1") ||
-        (localStorage.getItem(hashKey) === contentDigest && serverCacheOk);
+        localStorage.getItem(fsHashKey) === contentDigest && localStorage.getItem(fsOkKey) === "1";
       if (fsAlreadyMatches) {
         lastSavedResultFpRef.current = contentFingerprint;
         setHasPendingChanges(false);
         setResultPendingSyncFlag(false);
-        setFeedback(
-          serverCacheOk
-            ? "✅ റിസൾട്ടുകൾ തത്സമയം അപ്‌ഡേറ്റ് ആയിട്ടുണ്ട്!"
-            : "✅ റിസൾട്ടുകൾ ക്ലൗഡിൽ ഇതിനകം സുരക്ഷിതമായി സേവ് ആണ്!"
-        );
+        setFeedback("✅ റിസൾട്ടുകൾ ക്ലൗഡിൽ ഇതിനകം സുരക്ഷിതമായി സേവ് ആണ്!");
         setTimeout(() => setFeedback(null), 4000);
         setIsSaving(false);
-        return;
+        return true;
       }
     } catch {}
 
     if (isFirestoreWritesPaused()) {
-      if (serverCacheOk) {
-        lastSavedResultFpRef.current = contentFingerprint;
-        setHasPendingChanges(false);
-        setResultPendingSyncFlag(false);
-        setFeedback("✅ റിസൾട്ടുകൾ പോർട്ടൽ സെർവറിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.");
-      } else {
-        setResultPendingSyncFlag(true);
-        setHasPendingChanges(true);
-        setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
-      }
+      setResultPendingSyncFlag(true);
+      setHasPendingChanges(true);
+      setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
       setTimeout(() => setFeedback(null), 4500);
       setIsSaving(false);
-      return;
+      return false;
     }
 
     try {
@@ -2253,8 +2268,6 @@ ${usthadPortalUrl}
         : payload;
 
       const payloadBytes = measureUtf8ByteLength(firestorePayload);
-      const payloadKb = (payloadBytes / 1024).toFixed(1);
-      console.log(`[Firestore Payload] madrasa_results/${madrasaId} size: ${payloadKb} KB`);
 
       const isLarge = payloadBytes > 25_000 && Boolean(currentUid);
 
@@ -2330,6 +2343,7 @@ ${usthadPortalUrl}
           const safeClsId = encodeURIComponent(clsKey);
           const termEntries: Record<string, any[]> = {};
           Object.entries(payload.resultsByTerm || {}).forEach(([tk, tVal]: [string, any]) => {
+            if (tk === payload.term) return;
             if (Array.isArray(tVal?.classes?.[clsKey])) {
               termEntries[tk] = tVal.classes[clsKey];
             }
@@ -2384,7 +2398,6 @@ ${usthadPortalUrl}
         await setDoc(docRef, firestorePayload, { merge: true });
       }
       try {
-        localStorage.setItem(hashKey, contentDigest);
         localStorage.setItem(fsHashKey, contentDigest);
         localStorage.setItem(fsOkKey, "1");
       } catch {}
@@ -2393,33 +2406,28 @@ ${usthadPortalUrl}
       setResultPendingSyncFlag(false);
       setFeedback("✅ റിസൾട്ടുകൾ തത്സമയം പബ്ലിഷ് ചെയ്തു! രക്ഷിതാക്കൾക്ക് ഇപ്പോൾ ഓൺലൈനായി കാണാം.");
       setTimeout(() => setFeedback(null), 4000);
+      return true;
     } catch (e: any) {
       if (isFirestoreQuotaError(e)) {
         tripFirestoreQuotaCircuitBreaker(e);
       }
       console.warn("Firestore error:", e);
-      if (isFirestoreQuotaError(e) && serverCacheOk) {
-        lastSavedResultFpRef.current = contentFingerprint;
-        setHasPendingChanges(false);
-        setResultPendingSyncFlag(false);
-        setFeedback("✅ റിസൾട്ടുകൾ പോർട്ടൽ സെർവറിൽ സുരക്ഷിതമായി സേവ് ചെയ്തു.");
-      } else {
-        const errCode = e?.code || "";
-        const isQuota = isFirestoreQuotaError(e);
-        const isPerm = errCode === "permission-denied" || String(e?.message).includes("permission");
-        const isLarge = errCode === "document-too-large" || String(e?.message).includes("too large");
-        const reasonMsg = isQuota
-          ? "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു [quota-exceeded]"
-          : isPerm
-          ? "അനുമതി നിഷേധിക്കപ്പെട്ടു [permission-denied]"
-          : isLarge
-          ? "വിവരങ്ങളുടെ വലുപ്പം 1MB പരിധി കവിഞ്ഞു [document-too-large]"
-          : e?.message || "സെർവറിലേക്ക് സേവ് ചെയ്യാനായില്ല [sync-failed]";
-        setResultPendingSyncFlag(true, reasonMsg);
-        setHasPendingChanges(true);
-        setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
-      }
+      const errCode = e?.code || "";
+      const isQuota = isFirestoreQuotaError(e);
+      const isPerm = errCode === "permission-denied" || String(e?.message).includes("permission");
+      const isLarge = errCode === "document-too-large" || String(e?.message).includes("too large");
+      const reasonMsg = isQuota
+        ? "ഫയർസ്റ്റോർ ക്വാട്ട താൽക്കാലികമായി കഴിഞ്ഞിരിക്കുന്നു [quota-exceeded]"
+        : isPerm
+        ? "അനുമതി നിഷേധിക്കപ്പെട്ടു [permission-denied]"
+        : isLarge
+        ? "വിവരങ്ങളുടെ വലുപ്പം 1MB പരിധി കവിഞ്ഞു [document-too-large]"
+        : e?.message || "ക്ലൗഡിലേക്ക് സേവ് ചെയ്യാനായില്ല [sync-failed]";
+      setResultPendingSyncFlag(true, reasonMsg);
+      setHasPendingChanges(true);
+      setFeedback("⏳ റിസൾട്ടുകൾ ഫോണിൽ സൂക്ഷിച്ചു · ക്ലൗഡ് സിങ്ക് ബാക്കി.");
       setTimeout(() => setFeedback(null), 4500);
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -2451,12 +2459,12 @@ ${usthadPortalUrl}
     setHasPendingChanges(lastSavedResultFpRef.current !== fp);
   }, [resultsData.classes, examSettings, examTitle, examTerm, madrasaName]);
 
-  const handleSaveToCloud = async () => {
+  const handleSaveToCloud = async (): Promise<boolean> => {
     if (markCompletionSummary.globalPending > 0) {
       setShowPublishPendingConfirmModal(true);
-    } else {
-      await executePublishToCloud();
+      return false;
     }
+    return await executePublishToCloud();
   };
 
   // WhatsApp Share Message & Link Generator
@@ -2718,7 +2726,7 @@ ${portalUrl}
 
   return (
     <div className={`min-h-screen font-sans p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 space-y-4 sm:space-y-6 transition-colors ${
-      isDark ? "bg-slate-950 text-slate-100 selection:bg-purple-500" : "bg-slate-50 text-slate-900 selection:bg-emerald-500"
+      isDark ? "bg-slate-950 text-slate-100 selection:bg-emerald-500" : "bg-slate-50 text-slate-900 selection:bg-emerald-500"
     }`}>
       
       {/* MOBILE APPLICATION APP-BAR (CLEAN HEADER WITH BACK & PENDING-ONLY SAVE) */}
@@ -2733,7 +2741,7 @@ ${portalUrl}
               else if (onBackToLanding) onBackToLanding();
               else onBackToWorkspace();
             }}
-            className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition ${
+            className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition ${
               isDark
                 ? "border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
                 : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
@@ -2757,7 +2765,7 @@ ${portalUrl}
             type="button"
             onClick={handleSaveToCloud}
             disabled={isSaving}
-            className={`min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-80 ${
+            className={`min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-80 ${
               isSaving ? "btn-saving-active" : ""
             }`}
             title="ക്ലൗഡ് പബ്ലിഷ് / സേവ്"
@@ -2890,75 +2898,51 @@ ${portalUrl}
       })()}
 
       {/* RESULT APPLICATION MAIN NAVIGATION TABS (DESKTOP) */}
-      <div className={`hidden md:flex flex-wrap items-center gap-2 border-b pb-2 ${
+      <div className={`hidden md:flex items-center gap-2 border-b pb-2.5 overflow-x-auto ${
         isDark ? "border-slate-800" : "border-slate-200"
       }`}>
-        <button
-          type="button"
-          onClick={() => setActiveTab("mark_entry")}
-          className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer border ${
-            activeTab === "mark_entry"
-              ? "bg-emerald-600 text-white border-emerald-500 shadow-md"
-              : isDark
-              ? "bg-slate-900/80 text-slate-400 hover:text-white border-slate-800"
-              : "bg-white text-slate-600 hover:text-slate-900 border-slate-200 shadow-xs"
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          <span>1. മാർക്ക് എൻട്രി & ലിസ്റ്റ് (Mark Entry)</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("tabulation")}
-          className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer border ${
-            activeTab === "tabulation"
-              ? "bg-emerald-600 text-white border-emerald-500 shadow-md"
-              : isDark
-              ? "bg-slate-900/80 text-slate-400 hover:text-white border-slate-800"
-              : "bg-white text-slate-600 hover:text-slate-900 border-slate-200 shadow-xs"
-          }`}
-        >
-          <Printer className="w-4 h-4" />
-          <span>2. ഗ്രാൻഡ് ടാബുലേഷൻ ഷീറ്റ് (Tabulation Sheet)</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("settings")}
-          className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer border ${
-            activeTab === "settings"
-              ? "bg-emerald-600 text-white border-emerald-500 shadow-md"
-              : isDark
-              ? "bg-slate-900/80 text-slate-400 hover:text-white border-slate-800"
-              : "bg-white text-slate-600 hover:text-slate-900 border-slate-200 shadow-xs"
-          }`}
-        >
-          <Settings className="w-4 h-4" />
-          <span>3. പരീക്ഷാ & പാസ്സ് ക്രമീകരണങ്ങൾ (Exam Settings)</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("portal_preview")}
-          className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold transition flex items-center gap-2 cursor-pointer border ${
-            activeTab === "portal_preview"
-              ? "bg-emerald-600 text-white border-emerald-500 shadow-md"
-              : isDark
-              ? "bg-slate-900/80 text-slate-400 hover:text-white border-slate-800"
-              : "bg-white text-slate-600 hover:text-slate-900 border-slate-200 shadow-xs"
-          }`}
-        >
-          <Eye className="w-4 h-4" />
-          <span>4. രക്ഷിതാക്കളുടെ വ്യൂ പ്രിവ്യൂ (Parent Portal Preview)</span>
-        </button>
+        {[
+          { id: "mark_entry" as const, label: "മാർക്ക് എൻട്രി", icon: FileText },
+          ...(!loggedInUsthad
+            ? [
+                { id: "tabulation" as const, label: "ടാബുലേഷൻ", icon: Printer },
+                { id: "settings" as const, label: "ക്രമീകരണങ്ങൾ", icon: Settings },
+                { id: "portal_preview" as const, label: "പ്രിവ്യൂ", icon: Eye },
+              ]
+            : []),
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer border whitespace-nowrap shrink-0 ${
+                isActive
+                  ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                  : isDark
+                  ? "bg-slate-900/80 text-slate-300 hover:text-white hover:bg-slate-800 border-slate-800"
+                  : "bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 border-slate-200"
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
 
         {loggedInUsthad ? (
-          <div className="ml-auto flex items-center gap-2 bg-amber-500/20 border border-amber-400 text-amber-900 px-3 py-1.5 rounded-2xl text-xs font-bold">
+          <div className={`ml-auto flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold border whitespace-nowrap shrink-0 ${
+            isDark
+              ? "bg-amber-950/50 border-amber-700/60 text-amber-200"
+              : "bg-amber-50 border-amber-300 text-amber-900"
+          }`}>
             <span>പ്രിവ്യൂ: {loggedInUsthad.name} ({activeScopeLabel})</span>
             <button 
+              type="button"
               onClick={handleUsthadLogout}
-              className="px-2 py-0.5 bg-amber-600 text-white rounded-lg text-[11px] font-bold hover:bg-amber-700 ml-1 cursor-pointer"
+              className="px-2.5 py-1 bg-amber-600 text-white rounded-lg text-[11px] font-bold hover:bg-amber-700 ml-1 cursor-pointer whitespace-nowrap"
             >
               സദർ മോഡ്
             </button>
@@ -2967,9 +2951,14 @@ ${portalUrl}
           <button
             type="button"
             onClick={() => setShowUsthadLoginModal(true)}
-            className="ml-auto px-4 py-2.5 rounded-2xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition shadow-sm flex items-center gap-1.5 cursor-pointer"
+            className={`ml-auto min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              isDark
+                ? "bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800"
+                : "bg-white border-slate-300 text-slate-800 hover:bg-slate-50"
+            }`}
           >
-            🔑 <span>ഉസ്താദ് പിൻ ലോഗിൻ (Usthad PIN)</span>
+            <KeyRound className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <span>ഉസ്താദ് ലോഗിൻ</span>
           </button>
         )}
       </div>
@@ -3037,32 +3026,81 @@ ${portalUrl}
             </div>
           ) : (
             /* SADAR COMPLETION PROGRESS SUMMARY DASHBOARD */
-            <div className={`border p-5 rounded-3xl space-y-4 transition-colors ${
-              isDark ? "bg-slate-900/80 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-sm"
-            }`}>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="p-1.5 bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold">📊 Sadar Dashboard</span>
-                    <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white">മാർക്ക് എൻട്രി പ്രോഗ്രസ് സംഗ്രഹം (Class Completion Matrix)</h3>
+            <div className="space-y-2.5">
+              {/* Mobile Compact Summary + Quick Class Picker (keeps students immediately visible) */}
+              <div className={`md:hidden border p-3 rounded-2xl space-y-2.5 ${
+                isDark ? "bg-slate-900/90 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-xs"
+              }`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold truncate">
+                      {activeScopeLabel} · {classStats.total} വിദ്യാർത്ഥികൾ
+                    </div>
+                    <div className={`text-[11px] font-mono tabular-nums ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                      {markCompletionSummary.globalCompleted}/{markCompletionSummary.globalTotal} പൂർണ്ണം · {classStats.passPct}% വിജയം
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    ഓരോ ക്ലാസിലെയും മാർക്ക് എൻട്രി പൂർത്തിയായ വിവരങ്ങൾ: ആകെ {markCompletionSummary.globalTotal} കുട്ടികളിൽ {markCompletionSummary.globalCompleted} പേരുടെ മാർക്ക് എൻട്രി പൂർത്തിയായി ({markCompletionSummary.globalPending} പേർ ബാക്കി).
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileSummary((prev) => !prev)}
+                    className={`min-h-[44px] px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition ${
+                      isDark
+                        ? "bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700"
+                        : "bg-slate-50 border-slate-200 text-emerald-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span>{showMobileSummary ? "ചുരുക്കുക" : "ക്ലാസ് & സംഗ്രഹം"}</span>
+                    {showMobileSummary ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="mobile-class-select" className={`text-[11px] font-bold shrink-0 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                    ക്ലാസ്സ്:
+                  </label>
+                  <select
+                    id="mobile-class-select"
+                    value={selectedClass}
+                    onChange={(e) => {
+                      setSelectedClass(e.target.value);
+                      setSelectedDivision("All");
+                      setSelectedStudentIds([]);
+                    }}
+                    className={`flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 ${
+                      isDark ? "bg-slate-950 border-slate-700 text-white" : "bg-slate-50 border-slate-300 text-slate-900"
+                    }`}
+                  >
+                    {availableClasses.map((cls) => {
+                      const info = markCompletionSummary.summaryByClass[cls];
+                      return (
+                        <option key={cls} value={cls}>
+                          {cls}{info && info.total > 0 ? ` (${info.completed}/${info.total})` : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
+              <div className={`${showMobileSummary ? "block" : "hidden"} md:block border p-4 sm:p-5 rounded-3xl space-y-4 transition-colors ${
+                isDark ? "bg-slate-900/80 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-sm"
+              }`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b pb-3 border-slate-200 dark:border-slate-800">
+                <div>
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
+                    മാർക്ക് എൻട്രി പ്രോഗ്രസ് സംഗ്രഹം
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    ആകെ {markCompletionSummary.globalTotal} കുട്ടികളിൽ {markCompletionSummary.globalCompleted} പേർ പൂർത്തിയായി · {markCompletionSummary.globalPending} പേർ ബാക്കി
                   </p>
                 </div>
-                <div className="flex items-center gap-2 font-mono text-xs shrink-0">
-                  <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-xl font-bold">
-                    ✓ {markCompletionSummary.globalCompleted} Complete
+                <div className="flex items-center gap-2 font-mono text-xs font-bold tabular-nums shrink-0">
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {markCompletionSummary.globalCompleted} പൂർണ്ണം
                   </span>
-                  {markCompletionSummary.globalPending > 0 ? (
-                    <span className="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-xl font-bold tabular-nums">
-                      ⚠️ {markCompletionSummary.globalPending} Pending
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-1 bg-emerald-600 text-white rounded-xl font-bold">
-                      100% Completed
-                    </span>
-                  )}
+                  <span className="text-slate-400" aria-hidden="true">·</span>
+                  <span className={markCompletionSummary.globalPending > 0 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}>
+                    {markCompletionSummary.globalPending > 0 ? `${markCompletionSummary.globalPending} ബാക്കി` : "100%"}
+                  </span>
                 </div>
               </div>
 
@@ -3159,9 +3197,9 @@ ${portalUrl}
                               />
                             )}
                           </svg>
-                          <span className={`absolute text-[9px] font-extrabold font-mono ${
+                          <span className={`absolute text-[11px] font-bold font-mono tabular-nums ${
                             info.total === 0
-                              ? (isDark ? "text-slate-600" : "text-slate-400")
+                              ? (isDark ? "text-slate-500" : "text-slate-400")
                               : isAllDone
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-amber-600 dark:text-amber-400"
@@ -3187,11 +3225,11 @@ ${portalUrl}
                                   setSelectedDivision(divKey);
                                   setSelectedStudentIds([]);
                                 }}
-                                className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold font-mono cursor-pointer border transition ${
+                                className={`min-h-[30px] px-2 py-0.5 rounded-md text-[11px] font-bold font-mono cursor-pointer border transition ${
                                   isDivSelected
                                     ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
                                     : divDone
-                                    ? isDark ? "bg-emerald-950/60 text-emerald-300 border-emerald-800/50 hover:border-emerald-500" : "bg-emerald-100/80 text-emerald-900 border-emerald-300 hover:bg-emerald-200"
+                                    ? isDark ? "bg-emerald-950/60 text-emerald-300 border-emerald-800/50 hover:border-emerald-500" : "bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100"
                                     : isDark ? "bg-slate-800 text-slate-300 border-slate-700 hover:border-emerald-500" : "bg-slate-100 text-slate-700 border-slate-200 hover:border-emerald-400"
                                 }`}
                                 title={`${getShortClassDivLabel(cls, divKey)} (${divStats.total} വിദ്യാർത്ഥികൾ)`}
@@ -3203,38 +3241,39 @@ ${portalUrl}
                         </div>
                       )}
 
-                      {/* BOTTOM ROW: STUDENT COUNT & MALAYALAM STATUS BADGE */}
-                      <div className="flex items-center justify-between w-full pt-1.5 border-t border-slate-100 dark:border-slate-800/80 text-[10px]">
+                      {/* BOTTOM ROW: UNBOXED STUDENT COUNT & STATUS TEXT */}
+                      <div className="flex items-center justify-between gap-1 w-full pt-1.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] tabular-nums">
                         {info.total > 0 ? (
                           <>
                             <span className={`font-bold font-mono ${
-                              isDark ? "text-slate-400" : "text-slate-500"
+                              isDark ? "text-slate-400" : "text-slate-600"
                             }`}>
                               {info.completed}/{info.total}
                             </span>
-                            <span className={`font-extrabold px-1.5 py-0.5 rounded-md text-[9px] ${
+                            <span className={`font-bold truncate ${
                               resultsData.classSubmissions?.[cls]?.status === "submitted_locked"
-                                ? (isDark ? "bg-indigo-950/90 text-indigo-300 border border-indigo-800/60" : "bg-indigo-100 text-indigo-900")
+                                ? (isDark ? "text-slate-300" : "text-slate-700")
                                 : isAllDone
-                                ? (isDark ? "bg-emerald-950/90 text-emerald-300 border border-emerald-800/60" : "bg-emerald-100 text-emerald-900")
-                                : (isDark ? "bg-amber-950/90 text-amber-300 border border-amber-800/60" : "bg-amber-100 text-amber-950")
+                                ? (isDark ? "text-emerald-400" : "text-emerald-700")
+                                : (isDark ? "text-amber-400" : "text-amber-700")
                             }`}>
                               {resultsData.classSubmissions?.[cls]?.status === "submitted_locked"
-                                ? "🔒 സബ്മിറ്റ് ലോക്ക്"
+                                ? "ലോക്ക്"
                                 : isAllDone
-                                ? "✓ പൂർണ്ണം"
+                                ? "പൂർണ്ണം"
                                 : `${info.pending} ബാക്കി`}
                             </span>
                           </>
                         ) : (
-                          <span className={`text-[9px] italic ${isDark ? "text-slate-600" : "text-slate-400"}`}>
-                            ഡാറ്റ ലഭ്യമല്ല
+                          <span className={`text-[11px] italic ${isDark ? "text-slate-500" : "text-slate-400"}`}>
+                            ഡാറ്റ ഇല്ല
                           </span>
                         )}
                       </div>
                     </div>
                   );
                 })}
+              </div>
               </div>
             </div>
           )}
@@ -3260,7 +3299,7 @@ ${portalUrl}
                         key={t}
                         type="button"
                         onClick={() => handleExamTermChange(t)}
-                        className={`px-3 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 ${
+                        className={`min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                           isCur
                             ? "bg-emerald-600 text-white shadow-xs"
                             : isDark
@@ -3270,13 +3309,13 @@ ${portalUrl}
                       >
                         <span>{label}</span>
                         {isSadarDefault && (
-                          <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-black ${isCur ? "bg-emerald-800 text-emerald-100" : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"}`}>
-                            സജീവം
+                          <span className={`text-[11px] font-bold ${isCur ? "text-emerald-100" : "text-emerald-700 dark:text-emerald-400"}`}>
+                            · സജീവം
                           </span>
                         )}
                         {count > 0 && (
-                          <span className={`text-[10px] font-mono px-1 rounded-full ${isCur ? "bg-emerald-700 text-white" : "bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-300"}`}>
-                            {count}
+                          <span className={`text-[11px] font-mono tabular-nums ${isCur ? "text-emerald-100" : "text-slate-500 dark:text-slate-400"}`}>
+                            ({count})
                           </span>
                         )}
                       </button>
@@ -3287,15 +3326,19 @@ ${portalUrl}
 
               <div className="flex flex-wrap items-center gap-2 font-bold shrink-0 self-end lg:self-auto">
                 <span className="font-extrabold text-slate-900 dark:text-white truncate max-w-xs">{examTitle || "പരീക്ഷാ ഫലം 2026"}</span>
-                <span className="text-slate-400">•</span>
-                <span className="font-mono text-emerald-700 dark:text-emerald-400">{academicYear || "2025-2026"}</span>
+                <span className="text-slate-400" aria-hidden="true">·</span>
+                <span className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{academicYear || "2025-2026"}</span>
                 <button
                   type="button"
                   onClick={() => openTermTransferModal(examTerm)}
-                  className="px-2.5 py-1 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition"
+                  className={`min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                    isDark
+                      ? "border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
+                      : "border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
+                  }`}
                   title="തെറ്റായ ടേമിൽ മാർക്ക് എൻ്റർ ചെയ്തെങ്കിൽ മറ്റൊരു ടേമിലേക്ക് മാറ്റാം"
                 >
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-amber-700" />
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
                   <span>ടേം മാറ്റുക</span>
                 </button>
                 {!loggedInUsthad && (
@@ -3305,9 +3348,9 @@ ${portalUrl}
                       setSettingsSubTab("general");
                       setActiveTab("settings");
                     }}
-                    className="text-2xs text-purple-700 dark:text-purple-400 hover:underline font-bold shrink-0 cursor-pointer ml-1"
+                    className="min-h-[44px] sm:min-h-0 px-1 text-xs text-emerald-700 dark:text-emerald-400 hover:underline font-bold shrink-0 cursor-pointer"
                   >
-                    ⚙️ ക്രമീകരണങ്ങൾ
+                    ക്രമീകരണങ്ങൾ
                   </button>
                 )}
               </div>
@@ -3414,8 +3457,8 @@ ${portalUrl}
                 className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
                   isLocked
                     ? isDark
-                      ? "bg-indigo-950/40 border-indigo-800 text-indigo-200"
-                      : "bg-indigo-50 border-indigo-200 text-indigo-950"
+                      ? "bg-emerald-950/40 border-emerald-800 text-emerald-200"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-950"
                     : isDark
                     ? "bg-sky-950/30 border-sky-800 text-sky-200"
                     : "bg-sky-50 border-sky-200 text-sky-950"
@@ -3423,7 +3466,7 @@ ${portalUrl}
               >
                 <div className="flex items-start gap-2.5 min-w-0">
                   {isLocked ? (
-                    <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                    <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   ) : (
                     <Unlock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                   )}
@@ -3472,7 +3515,7 @@ ${portalUrl}
                       setSelectedDivision("All");
                       setSelectedStudentIds([]);
                     }}
-                    className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border ${
+                    className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border ${
                       activeDivision === "All"
                         ? "bg-emerald-600 text-white border-emerald-500 shadow-xs font-black"
                         : isDark ? "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700" : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
@@ -3492,7 +3535,7 @@ ${portalUrl}
                         setSelectedDivision(div);
                         setSelectedStudentIds([]);
                       }}
-                      className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border font-mono ${
+                      className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border font-mono ${
                         isDivActive
                           ? "bg-emerald-600 text-white border-emerald-500 shadow-xs font-black"
                           : isDark ? "bg-slate-950 text-emerald-300 border-emerald-900/60 hover:bg-slate-800" : "bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100"
@@ -3532,102 +3575,82 @@ ${portalUrl}
           </div>
 
           {/* ACTIVE CLASS & DIVISION SUMMARY KPI CARDS */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3 text-xs">
+          <div className={`${showMobileSummary ? "grid" : "hidden"} md:grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3 text-xs tabular-nums`}>
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-slate-900/90 border-slate-800/90 text-white shadow-xs" : "bg-white border-slate-200/90 text-slate-900 shadow-xs"
+              isDark ? "bg-slate-900/90 border-slate-800/90 text-white" : "bg-white border-slate-200/90 text-slate-900"
             }`}>
-              <span className={`block text-[10px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>ആകെ കുട്ടികൾ ({activeScopeLabel})</span>
-              <span className={`text-2xl font-black font-mono tabular-nums ${isDark ? "text-white" : "text-slate-900"}`}>{classStats.total}</span>
-              <span className={`block text-[10px] font-bold font-mono mt-0.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>ആകെ കുട്ടികൾ</span>
+              <span className={`text-2xl font-black font-mono ${isDark ? "text-white" : "text-slate-900"}`}>{classStats.total}</span>
+              <span className={`block text-[11px] font-medium mt-0.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
                 {classStats.boys} ആൺ · {classStats.girls} പെൺ
               </span>
             </div>
 
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-sky-950/50 border-sky-800/60 text-sky-300 shadow-xs" : "bg-sky-50/80 border-sky-200 text-sky-900 shadow-xs"
+              isDark ? "bg-slate-900/90 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
             }`}>
-              <span className={`block text-[10px] font-bold ${isDark ? "text-sky-400" : "text-sky-700"}`}>പരീക്ഷ എഴുതിയവർ</span>
-              <span className="text-2xl font-black text-sky-600 dark:text-sky-400 font-mono tabular-nums">{classStats.appeared}</span>
+              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>പരീക്ഷ എഴുതിയവർ</span>
+              <span className={`text-2xl font-black font-mono ${isDark ? "text-white" : "text-slate-900"}`}>{classStats.appeared}</span>
             </div>
 
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-emerald-950/50 border-emerald-800/60 text-emerald-300 shadow-xs" : "bg-emerald-50/80 border-emerald-200 text-emerald-900 shadow-xs"
+              isDark ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300" : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
             }`}>
-              <span className="text-emerald-700 dark:text-emerald-400 block text-[10px] font-bold">വിജയിച്ചവർ</span>
-              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-300 font-mono tabular-nums">{classStats.passed}</span>
+              <span className="text-emerald-700 dark:text-emerald-400 block text-[11px] font-bold">വിജയിച്ചവർ</span>
+              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-300 font-mono">{classStats.passed}</span>
             </div>
 
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-rose-950/50 border-rose-800/60 text-rose-300 shadow-xs" : "bg-rose-50/80 border-rose-200 text-rose-900 shadow-xs"
+              isDark ? "bg-rose-950/40 border-rose-800/60 text-rose-300" : "bg-rose-50/70 border-rose-200 text-rose-900"
             }`}>
-              <span className="text-rose-700 dark:text-rose-400 block text-[10px] font-bold">തോറ്റവർ</span>
-              <span className="text-2xl font-black text-rose-600 dark:text-rose-300 font-mono tabular-nums">{classStats.failed}</span>
+              <span className="text-rose-700 dark:text-rose-400 block text-[11px] font-bold">തോറ്റവർ</span>
+              <span className="text-2xl font-black text-rose-600 dark:text-rose-300 font-mono">{classStats.failed}</span>
             </div>
 
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-purple-950/50 border-purple-800/60 text-purple-300 shadow-xs" : "bg-indigo-50/80 border-indigo-200 text-indigo-900 shadow-xs"
+              isDark ? "bg-slate-900/90 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
             }`}>
-              <span className="text-indigo-700 dark:text-purple-400 block text-[10px] font-bold">വിജയ ശതമാനം %</span>
-              <span className="text-2xl font-black text-indigo-700 dark:text-purple-300 font-mono tabular-nums">{classStats.passPct}%</span>
+              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>വിജയ ശതമാനം</span>
+              <span className={`text-2xl font-black font-mono ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>{classStats.passPct}%</span>
             </div>
 
             <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-amber-950/50 border-amber-800/60 text-amber-300 shadow-xs" : "bg-amber-50/80 border-amber-200 text-amber-900 shadow-xs"
+              isDark ? "bg-amber-950/40 border-amber-800/60 text-amber-300" : "bg-amber-50/70 border-amber-200 text-amber-900"
             }`}>
-              <span className="text-amber-700 dark:text-amber-400 block text-[10px] font-bold">തടഞ്ഞുവെച്ചവ (Withheld)</span>
-              <span className="text-2xl font-black text-amber-700 dark:text-amber-300 font-mono tabular-nums">{classStats.withheld}</span>
+              <span className="text-amber-700 dark:text-amber-400 block text-[11px] font-bold">തടഞ്ഞുവെച്ചവ</span>
+              <span className="text-2xl font-black text-amber-700 dark:text-amber-300 font-mono">{classStats.withheld}</span>
             </div>
           </div>
 
-          {/* ACTIVE PASS & GRADING RULES CHIP & MODE SWITCHER */}
-          <div className={`flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl text-xs transition-colors border ${
+          {/* ACTIVE PASS & GRADING RULES LINE & MODE SWITCHER */}
+          <div className={`flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-2xl text-xs transition-colors border ${
             isDark ? "bg-slate-900/40 border-slate-800 text-slate-300" : "bg-white border-slate-200 text-slate-700 shadow-xs"
           }`}>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className={`flex items-center gap-1 font-bold ${isDark ? "text-purple-400" : "text-emerald-700"}`}>
-                <Settings className="w-3.5 h-3.5" />
-                <span>മോഡ്:</span>
-              </span>
-
-              {/* ACTIVE MODE BADGE INDICATOR */}
-              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-black border ${
-                examSettings.displayMode === "marks_and_grades"
-                  ? (isDark ? "bg-emerald-950/60 text-emerald-300 border-emerald-800" : "bg-emerald-100 text-emerald-800 border-emerald-300")
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+              <span className={`font-bold ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>
+                {examSettings.displayMode === "marks_and_grades"
+                  ? "മാർക്കും ഗ്രേഡും"
                   : examSettings.displayMode === "pass_fail_only"
-                  ? (isDark ? "bg-amber-950/60 text-amber-300 border-amber-800" : "bg-amber-100 text-amber-900 border-amber-300")
-                  : (isDark ? "bg-sky-950/60 text-sky-300 border-sky-800" : "bg-sky-100 text-sky-900 border-sky-300")
-              }`}>
-                {examSettings.displayMode === "marks_and_grades" && <BarChart3 className="w-3.5 h-3.5" />}
-                {examSettings.displayMode === "pass_fail_only" && <Check className="w-3.5 h-3.5" />}
-                {examSettings.displayMode === "grades_only" && <Award className="w-3.5 h-3.5" />}
-                <span>
-                  {examSettings.displayMode === "marks_and_grades"
-                    ? "മുഴുവൻ മാർക്കും (Marks & Grades)"
-                    : examSettings.displayMode === "pass_fail_only"
-                    ? "പാസ്സ്/തോൽവി മാത്രം (Pass/Fail Only)"
-                    : "ഗ്രേഡ് മാത്രം (Grades Only)"}
-                </span>
+                  ? "പാസ്സ്/തോൽവി മാത്രം"
+                  : "ഗ്രേഡ് മാത്രം"}
               </span>
-
-              <span>•</span>
-              <span>പരമാവധി: <strong className={`font-mono ${isDark ? "text-white" : "text-slate-900 font-bold"}`}>{examSettings.defaultMaxMark}</strong></span>
-              <span>•</span>
-              <span>പാസ്സ്: <strong className={`font-mono ${isDark ? "text-emerald-400" : "text-emerald-700 font-bold"}`}>{examSettings.defaultPassMark}</strong></span>
-              <span>•</span>
-              <span>ഖുർആൻ: <strong className={`font-mono ${isDark ? "text-amber-300" : "text-amber-700 font-bold"}`}>{examSettings.subjectRules?.["ഖുർആൻ"]?.passMark || 20}</strong></span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span>പരമാവധി: <strong className={`font-mono ${isDark ? "text-white" : "text-slate-900"}`}>{examSettings.defaultMaxMark}</strong></span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span>പാസ്സ്: <strong className={`font-mono ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>{examSettings.defaultPassMark}</strong></span>
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span>ഖുർആൻ: <strong className={`font-mono ${isDark ? "text-amber-300" : "text-amber-700"}`}>{examSettings.subjectRules?.["ഖുർആൻ"]?.passMark || 20}</strong></span>
               {examSettings.useLocalMaxOverride && (
-                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
-                  isDark ? "bg-amber-950/60 text-amber-300 border-amber-700" : "bg-amber-100 text-amber-900 border-amber-300"
-                }`}>
-                  ലോക്കൽ പ്രീസെറ്റ്: Max {examSettings.defaultMaxMark}
-                </span>
+                <>
+                  <span className="text-slate-400" aria-hidden="true">·</span>
+                  <span className="font-bold text-amber-700 dark:text-amber-400">ലോക്കൽ Max {examSettings.defaultMaxMark}</span>
+                </>
               )}
               {examSettings.ignoreCePracticalSplits && (
-                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
-                  isDark ? "bg-sky-950/60 text-sky-300 border-sky-700" : "bg-sky-100 text-sky-900 border-sky-300"
-                }`}>
-                  Full TE മോഡ് ON
-                </span>
+                <>
+                  <span className="text-slate-400" aria-hidden="true">·</span>
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400">Full TE</span>
+                </>
               )}
             </div>
 
@@ -3672,7 +3695,7 @@ ${portalUrl}
                     setActiveTab("settings");
                   }}
                   className={`font-bold flex items-center gap-1 underline cursor-pointer ${
-                    isDark ? "text-purple-400 hover:text-purple-300" : "text-emerald-700 hover:text-emerald-800"
+                    isDark ? "text-emerald-400 hover:text-emerald-300" : "text-emerald-700 hover:text-emerald-800"
                   }`}
                 >
                   <span>നിയമങ്ങൾ മാറ്റുക (Settings)</span>
@@ -3724,8 +3747,8 @@ ${portalUrl}
                 onClick={handleImportStudentsFromWorkspace}
                 className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer border ${
                   isDark
-                    ? "bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 border-indigo-600/40"
-                    : "bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200"
+                    ? "bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border-emerald-600/40"
+                    : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
                 }`}
                 title="സെൻട്രൽ ഹബ് / സീറ്റിംഗ് പ്ലാനറിലെ കുട്ടികളെ ഈ ക്ലാസിലേക്ക് സിങ്ക് ചെയ്യുക"
               >
@@ -3754,13 +3777,13 @@ ${portalUrl}
                 <div className={`flex items-center gap-1 p-1 rounded-xl border ${
                   isDark ? "bg-slate-950 border-slate-800" : "bg-slate-100 border-slate-200"
                 }`}>
-                  <span className={`text-[10px] font-bold px-1.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>ബൾക്ക് ഗ്രേഡ്:</span>
+                  <span className={`text-[11px] font-bold px-1.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>ബൾക്ക് ഗ്രേഡ്:</span>
                   {["A+", "A", "B", "C"].map(gr => (
                     <button
                       key={gr}
                       type="button"
                       onClick={() => handleBulkAllGrade(gr)}
-                      className={`px-2 py-0.5 text-[10px] font-black rounded cursor-pointer ${
+                      className={`px-2 py-0.5 text-[11px] font-black rounded cursor-pointer ${
                         isDark ? "bg-slate-800 hover:bg-blue-900 text-slate-300 hover:text-blue-200" : "bg-white hover:bg-sky-50 text-slate-700 hover:text-sky-800 border border-slate-200"
                       }`}
                     >
@@ -3829,10 +3852,10 @@ ${portalUrl}
                 <button
                   type="button"
                   onClick={handleBulkFullAttendance}
-                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer border ${
+                  className={`min-h-[44px] sm:min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer border ${
                     isDark
-                      ? "bg-sky-950 hover:bg-sky-900 text-sky-300 border-sky-700/50"
-                      : "bg-sky-100 hover:bg-sky-200 text-sky-900 border-sky-300"
+                      ? "bg-slate-800 hover:bg-slate-700 text-emerald-300 border-slate-700"
+                      : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
                   }`}
                   title="ഈ ക്ലാസ്സിലെ എല്ലാ കുട്ടികൾക്കും മുഴുവൻ ഹാജർ നൽകുക"
                 >
@@ -3852,7 +3875,7 @@ ${portalUrl}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="വിദ്യാർത്ഥിയെ തിരയുക..."
                   className={`pl-8 pr-3 py-1.5 rounded-xl text-xs outline-none border w-40 sm:w-44 ${
-                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-slate-50 border-slate-300 text-slate-900 focus:border-emerald-500"
+                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-slate-50 border-slate-300 text-slate-900 focus:border-emerald-500"
                   }`}
                 />
               </div>
@@ -3906,9 +3929,9 @@ ${portalUrl}
 
               {selectedStudentIds.length > 0 && (
                 <div className={`flex flex-wrap items-center gap-1.5 p-1 rounded-xl border animate-in fade-in ${
-                  isDark ? "bg-slate-950 border-purple-500/40" : "bg-emerald-50 border-emerald-300"
+                  isDark ? "bg-slate-950 border-emerald-500/40" : "bg-emerald-50 border-emerald-300"
                 }`}>
-                  <span className={`text-[10px] font-bold px-2 ${isDark ? "text-purple-300" : "text-emerald-900"}`}>
+                  <span className={`text-[11px] font-bold px-2 ${isDark ? "text-emerald-300" : "text-emerald-900"}`}>
                     {selectedStudentIds.length} പേർ സെലക്ട് ചെയ്തു:
                   </span>
 
@@ -3980,7 +4003,7 @@ ${portalUrl}
                     <button
                       type="button"
                       onClick={handleImportStudentsFromWorkspace}
-                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition inline-flex items-center gap-1.5 cursor-pointer shadow-md"
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition inline-flex items-center gap-1.5 cursor-pointer shadow-md"
                     >
                       <Users className="w-4 h-4" />
                       <span>ഹബ്ബിൽ നിന്നും സിങ്ക് ചെയ്യുക</span>
@@ -4027,8 +4050,8 @@ ${portalUrl}
                           <h4 className={`font-black text-sm leading-tight truncate ${isDark ? "text-white" : "text-slate-900"}`}>
                             {student.name}
                           </h4>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
-                            <span className={`px-1.5 py-0.2 rounded-md font-bold text-[9px] ${classColor.pill}`}>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px]">
+                            <span className={`px-1.5 py-0.2 rounded-md font-bold text-[11px] ${classColor.pill}`}>
                               {getShortClassDivLabel(student.classLevel || selectedClass, stDiv)}
                             </span>
                             <span className={isDark ? "text-slate-400" : "text-slate-500"}>
@@ -4060,23 +4083,23 @@ ${portalUrl}
                           </button>
                         )}
                         {isWithheld ? (
-                          <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300">
                             തടഞ്ഞു
                           </span>
                         ) : isPassed ? (
-                          <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300">
                             ✓ {studentEval.grade || "PASS"}
                           </span>
                         ) : studentEval.isPending ? (
-                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300">
                             മാർക്ക് നൽകുക
                           </span>
                         ) : studentEval.hasAnyAbsent && studentEval.scoredSubjectsCount === 0 ? (
-                          <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300">
                             ✕ ഹാജരായില്ല
                           </span>
                         ) : (
-                          <span className="px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-300 border border-rose-300">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-300 border border-rose-300">
                             ✕ {studentEval.grade || "FAIL"}
                           </span>
                         )}
@@ -4141,7 +4164,7 @@ ${portalUrl}
                                 <span className={`block font-bold text-xs truncate ${isDark ? "text-white" : "text-slate-900"}`}>
                                   {sub}
                                 </span>
-                                <span className={`text-[9px] font-mono block truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                                <span className={`text-[11px] font-mono block truncate tabular-nums ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                                   Max: {maxMark} | Pass: <strong className={passMark === 20 ? "text-amber-500 font-bold" : "text-emerald-500 font-bold"}>{passMark}</strong>
                                   {hasSplit ? ` · ${components.map(c => `${c.labelMl}(${c.max})`).join("+")}` : ""}
                                 </span>
@@ -4155,10 +4178,10 @@ ${portalUrl}
                                   <button
                                     type="button"
                                     onClick={() => handleDirectPassFailChange(student.studentId, sub, "pass")}
-                                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                    className={`min-h-[44px] min-w-[38px] px-2 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
                                       student.subjectPassStatus?.[sub] === "pass" || (!isAbsent && typeof markVal === "number" && markVal >= passMark)
                                         ? "bg-emerald-600 text-white"
-                                        : "text-slate-400 hover:text-slate-700"
+                                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
                                     }`}
                                   >
                                     P
@@ -4166,10 +4189,10 @@ ${portalUrl}
                                   <button
                                     type="button"
                                     onClick={() => handleDirectPassFailChange(student.studentId, sub, "fail")}
-                                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                    className={`min-h-[44px] min-w-[38px] px-2 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
                                       student.subjectPassStatus?.[sub] === "fail" || (!isAbsent && typeof markVal === "number" && markVal < passMark && markVal > 0)
                                         ? "bg-rose-600 text-white"
-                                        : "text-slate-400 hover:text-slate-700"
+                                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
                                     }`}
                                   >
                                     F
@@ -4177,10 +4200,10 @@ ${portalUrl}
                                   <button
                                     type="button"
                                     onClick={() => handleDirectPassFailChange(student.studentId, sub, "absent")}
-                                    className={`px-1.5 py-1 rounded-lg text-[9px] font-bold transition cursor-pointer ${
+                                    className={`min-h-[44px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                       student.subjectPassStatus?.[sub] === "absent" || isAbsent
                                         ? "bg-amber-600 text-white"
-                                        : "text-slate-400 hover:text-slate-700"
+                                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
                                     }`}
                                     title="ഹാജരില്ല (Absent)"
                                   >
@@ -4220,7 +4243,7 @@ ${portalUrl}
                                             : isDark ? "bg-slate-900 border-emerald-700/70 text-emerald-200" : "bg-emerald-50/70 border-emerald-300 text-slate-900";
                                         return (
                                           <React.Fragment key={comp.id}>
-                                            {cIdx > 0 && <span className="text-[10px] font-bold text-slate-400">+</span>}
+                                            {cIdx > 0 && <span className="text-[11px] font-bold text-slate-400">+</span>}
                                             <input
                                               type="number"
                                               inputMode="numeric"
@@ -4235,7 +4258,7 @@ ${portalUrl}
                                           </React.Fragment>
                                         );
                                       })}
-                                      <span className="text-[10px] font-bold text-slate-400">=</span>
+                                      <span className="text-[11px] font-bold text-slate-400">=</span>
                                     </div>
                                   )}
                                   <div className="relative">
@@ -4258,8 +4281,8 @@ ${portalUrl}
                                       }`}
                                     />
                                     {isFailed && (
-                                      <span className="absolute -top-1.5 -right-1.5 px-1 py-0.2 bg-rose-600 text-white text-[8px] font-black rounded-full" title={`പാസ്സ് മാർക്ക്: ${passMark}`}>
-                                        F
+                                      <span className="block text-center text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5 leading-none" title={`പാസ്സ് മാർക്ക്: ${passMark}`}>
+                                        തോറ്റു
                                       </span>
                                     )}
                                   </div>
@@ -4336,7 +4359,7 @@ ${portalUrl}
                     {/* ATTENDANCE COLUMN */}
                     <th className={`p-3 text-center min-w-[105px] border-l ${isDark ? "border-slate-800/60" : "border-slate-200"}`} title="ഹാജർ നില">
                       <span className={`block font-bold ${isDark ? "text-white" : "text-slate-900"}`}>ഹാജർ</span>
-                      <span className={`text-[9px] font-mono block ${isDark ? "text-sky-400" : "text-sky-700 font-bold"}`}>/{currentClassWorkingDays} ദിനം</span>
+                      <span className={`text-[11px] font-mono block tabular-nums ${isDark ? "text-emerald-400" : "text-emerald-700 font-bold"}`}>/{currentClassWorkingDays} ദിനം</span>
                     </th>
 
                     {/* DYNAMIC SUBJECT COLUMNS WITH MAX & PASS MARKS OR P/F OR GRADES */}
@@ -4347,12 +4370,12 @@ ${portalUrl}
                         <th key={sub} className={`p-3 text-center min-w-[105px] border-l ${isDark ? "border-slate-800/60" : "border-slate-200"}`}>
                           <span className={`block font-bold truncate ${isDark ? "text-white" : "text-slate-900"}`}>{sub}</span>
                           {examSettings.displayMode === "pass_fail_only" ? (
-                            <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold block">P / F / Abs</span>
+                            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold block">P / F / Abs</span>
                           ) : examSettings.displayMode === "grades_only" ? (
-                            <span className="text-[9px] text-sky-600 dark:text-sky-400 font-bold block">ഗ്രേഡ്</span>
+                            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold block">ഗ്രേഡ്</span>
                           ) : (
-                            <span className={`text-[9px] font-mono block ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                              Max: {maxMark}{hasSplit ? ` (${components.map(c => c.max).join("+")})` : ""} | Pass: <span className={passMark === 20 ? "text-amber-600 dark:text-amber-400 font-bold" : "text-emerald-600 dark:text-emerald-400 font-bold"}>{passMark}</span>
+                            <span className={`text-[11px] font-mono block tabular-nums ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                              {maxMark}{hasSplit ? ` (${components.map(c => c.max).join("+")})` : ""} · P:{passMark}
                             </span>
                           )}
                         </th>
@@ -4407,7 +4430,7 @@ ${portalUrl}
                             <button
                               type="button"
                               onClick={handleImportStudentsFromWorkspace}
-                              className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs transition inline-flex items-center gap-1.5 cursor-pointer shadow-md"
+                              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition inline-flex items-center gap-1.5 cursor-pointer shadow-md"
                             >
                               <Users className="w-4 h-4" />
                               <span>ഹബ് / സീറ്റിംഗ് സിങ്ക്</span>
@@ -4434,7 +4457,7 @@ ${portalUrl}
                           key={`${student.studentId}-${student.admissionNumber}`}
                           className={`transition border-b ${
                             isDark
-                              ? `border-slate-800/60 hover:bg-slate-800/40 ${isWithheld ? "bg-red-950/20" : isSelected ? "bg-purple-950/20" : ""}`
+                              ? `border-slate-800/60 hover:bg-slate-800/40 ${isWithheld ? "bg-red-950/20" : isSelected ? "bg-emerald-950/20" : ""}`
                               : `border-slate-200 hover:bg-slate-50 ${isWithheld ? "bg-red-50/60" : isSelected ? "bg-emerald-50/60" : ""}`
                           }`}
                         >
@@ -4458,7 +4481,7 @@ ${portalUrl}
                             <div className={`font-extrabold text-xs ${isDark ? "text-white" : "text-slate-900"}`}>
                               {student.name}
                             </div>
-                            <div className={`text-[10px] font-medium mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                            <div className={`text-[11px] font-medium mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                               {getShortClassDivLabel(student.classLevel || selectedClass, stDiv)}
                               {stGender ? ` · ${stGender === "Male" ? "ആൺ" : "പെൺ"}` : ""}
                             </div>
@@ -4467,7 +4490,7 @@ ${portalUrl}
                               const pinInfo = getEffectiveStudentPinInfo(student, propStudentPinSource || examSettings.studentPinSource || "dob");
                               return (
                                 <div className="flex items-center gap-1 mt-1">
-                                  <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${
+                                  <span className={`text-[11px] font-bold px-1.5 py-0.2 rounded border ${
                                     pinInfo.isCustom
                                       ? isDark ? "bg-amber-950/60 text-amber-300 border-amber-700" : "bg-amber-50 text-amber-800 border-amber-300"
                                       : pinInfo.isFallback
@@ -4482,17 +4505,17 @@ ${portalUrl}
                                     placeholder={pinInfo.pinValue}
                                     onChange={(e) => handleStudentCustomPinChange(student.studentId, e.target.value)}
                                     title="ഇവിടെ ടൈപ്പ് ചെയ്ത് ഈ കുട്ടിക്ക് മാത്രമായി ഒരു കസ്റ്റം PIN നൽകാം (ഒഴിവാക്കിയാൽ ഓട്ടോമാറ്റിക് PIN പ്രവർത്തിക്കും)"
-                                    className={`w-20 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold outline-none border transition ${
+                                    className={`w-20 px-1.5 py-0.5 rounded text-[11px] font-mono font-bold outline-none border transition ${
                                       student.customPin
                                         ? isDark ? "bg-amber-950/40 border-amber-500 text-amber-200" : "bg-amber-50 border-amber-400 text-amber-950"
-                                        : isDark ? "bg-slate-950 border-slate-800 text-slate-300 placeholder:text-slate-400 focus:border-purple-500" : "bg-white border-slate-200 text-slate-800 placeholder:text-slate-600 focus:border-emerald-500"
+                                        : isDark ? "bg-slate-950 border-slate-800 text-slate-300 placeholder:text-slate-400 focus:border-emerald-500" : "bg-white border-slate-200 text-slate-800 placeholder:text-slate-600 focus:border-emerald-500"
                                     }`}
                                   />
                                 </div>
                               );
                             })()}
                             {isWithheld && (
-                              <div className="text-[10px] text-red-500 font-bold flex items-center gap-1 pt-0.5">
+                              <div className="text-[11px] text-red-500 font-bold flex items-center gap-1 pt-0.5">
                                 <Lock className="w-2.5 h-2.5 shrink-0" />
                                 <span>തടഞ്ഞുവെച്ചു: {student.withheldReason || "ഫീസ് കുടിശ്ശിക"}</span>
                               </div>
@@ -4515,10 +4538,10 @@ ${portalUrl}
                                   }`}
                                   title={`ഹാജരായ ദിനം (ആകെ: ${currentClassWorkingDays})`}
                                 />
-                                <span className={`text-[10px] font-mono ${isDark ? "text-slate-500" : "text-slate-500"}`}>/{currentClassWorkingDays}</span>
+                                <span className={`text-[11px] font-mono ${isDark ? "text-slate-500" : "text-slate-500"}`}>/{currentClassWorkingDays}</span>
                               </div>
                               {student.daysPresent !== undefined && currentClassWorkingDays > 0 && (
-                                <span className={`text-[9px] font-mono font-bold ${isDark ? "text-sky-400" : "text-sky-700"}`}>
+                                <span className={`text-[11px] font-mono font-bold ${isDark ? "text-sky-400" : "text-sky-700"}`}>
                                   {((student.daysPresent / currentClassWorkingDays) * 100).toFixed(0)}%
                                 </span>
                               )}
@@ -4548,10 +4571,10 @@ ${portalUrl}
                                     <button
                                       type="button"
                                       onClick={() => handleDirectPassFailChange(student.studentId, sub, "pass")}
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
                                         currentPassStatus === "pass"
                                           ? "bg-emerald-600 text-white shadow-xs"
-                                          : isDark ? "text-slate-500 hover:text-slate-300" : "text-slate-500 hover:text-slate-800"
+                                          : isDark ? "text-slate-400 hover:text-slate-200" : "text-slate-600 hover:text-slate-900"
                                       }`}
                                       title="പാസ്സ് (Pass)"
                                     >
@@ -4560,10 +4583,10 @@ ${portalUrl}
                                     <button
                                       type="button"
                                       onClick={() => handleDirectPassFailChange(student.studentId, sub, "fail")}
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
                                         currentPassStatus === "fail"
                                           ? "bg-rose-600 text-white shadow-xs"
-                                          : isDark ? "text-slate-500 hover:text-slate-300" : "text-slate-500 hover:text-slate-800"
+                                          : isDark ? "text-slate-400 hover:text-slate-200" : "text-slate-600 hover:text-slate-900"
                                       }`}
                                       title="തോറ്റു (Fail)"
                                     >
@@ -4572,10 +4595,10 @@ ${portalUrl}
                                     <button
                                       type="button"
                                       onClick={() => handleDirectPassFailChange(student.studentId, sub, "absent")}
-                                      className={`px-1.5 py-1 rounded-lg text-[9px] font-bold transition cursor-pointer ${
+                                      className={`min-h-[34px] px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                         currentPassStatus === "absent"
                                           ? "bg-amber-600 text-white shadow-xs"
-                                          : isDark ? "text-slate-600 hover:text-slate-400" : "text-slate-500 hover:text-slate-700"
+                                          : isDark ? "text-slate-400 hover:text-slate-200" : "text-slate-600 hover:text-slate-900"
                                       }`}
                                       title="ഹാജരില്ല (Absent)"
                                     >
@@ -4640,7 +4663,7 @@ ${portalUrl}
                                             : isDark ? "bg-slate-950 border-emerald-700/70 text-emerald-200" : "bg-emerald-50 border-emerald-300 text-slate-900";
                                         return (
                                           <React.Fragment key={comp.id}>
-                                            {cIdx > 0 && <span className="text-[9px] font-bold text-slate-400">+</span>}
+                                            {cIdx > 0 && <span className="text-[11px] font-bold text-slate-400">+</span>}
                                             <input
                                               type="number"
                                               min="0"
@@ -4649,7 +4672,7 @@ ${portalUrl}
                                               onChange={(e) => handleComponentMarkChange(student.studentId, sub, comp, e.target.value, components)}
                                               placeholder={`${comp.labelMl.slice(0, 3)}(${comp.max})`}
                                               title={`${comp.labelMl} (Max ${comp.max})`}
-                                              className={`w-10 px-0.5 py-0.5 rounded text-center font-mono font-bold text-[10px] outline-none border tabular-nums ${colorCls}`}
+                                              className={`w-10 px-0.5 py-0.5 rounded text-center font-mono font-bold text-[11px] outline-none border tabular-nums ${colorCls}`}
                                             />
                                           </React.Fragment>
                                         );
@@ -4671,11 +4694,11 @@ ${portalUrl}
                                             ? (isDark ? "bg-amber-950/40 border border-amber-600/70 text-amber-300 placeholder:text-amber-400 font-black cursor-not-allowed" : "bg-amber-100 border border-amber-300 text-amber-900 placeholder:text-amber-800 font-black cursor-not-allowed")
                                             : isFail 
                                             ? (isDark ? "bg-rose-950/60 border border-rose-500/80 text-rose-200 focus:ring-2 focus:ring-rose-500" : "bg-rose-50 border border-rose-300 text-rose-800 focus:ring-2 focus:ring-rose-400")
-                                            : (isDark ? "bg-slate-950 border border-slate-700 text-white focus:border-purple-500 focus:ring-1 focus:ring-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400")
+                                            : (isDark ? "bg-slate-950 border border-slate-700 text-white focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400")
                                         }`}
                                       />
                                       {isFail && (
-                                        <span className="absolute -top-1.5 -right-1.5 px-1 py-0.2 bg-rose-600 text-white text-[8px] font-black rounded-full" title={`പാസ്സ് മാർക്ക്: ${passMark}`}>
+                                        <span className="block text-center text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5 leading-none" title={`പാസ്സ് മാർക്ക്: ${passMark}`}>
                                           F
                                         </span>
                                       )}
@@ -4684,7 +4707,7 @@ ${portalUrl}
                                     <button
                                       type="button"
                                       onClick={() => handleToggleAbsent(student.studentId, sub)}
-                                      className={`px-1.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase transition cursor-pointer border ${
+                                      className={`min-h-[34px] px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase transition cursor-pointer border ${
                                         isAbsent
                                           ? "bg-amber-600 hover:bg-amber-700 text-white border-amber-600 shadow-xs"
                                           : (isDark ? "bg-slate-900 hover:bg-amber-950/60 text-slate-400 hover:text-amber-300 border-slate-800" : "bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200")
@@ -4704,7 +4727,7 @@ ${portalUrl}
                             <>
                               <td className={`p-3 border-l text-center font-mono font-extrabold ${isDark ? "border-slate-800 text-white" : "border-slate-200 text-slate-900"}`}>
                                 <span>{studentEval.totalMarks}</span>
-                                <span className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>/{studentEval.maxTotalMarks}</span>
+                                <span className={`text-[11px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>/{studentEval.maxTotalMarks}</span>
                               </td>
 
                               <td className={`p-3 text-center font-mono font-bold ${isDark ? "text-sky-400" : "text-sky-700"}`}>
@@ -4730,16 +4753,16 @@ ${portalUrl}
                               </button>
                             ) : (
                               studentEval.scoredSubjectsCount === 0 ? (
-                                <span className="text-slate-400 text-[10px] font-bold">-</span>
+                                <span className="text-slate-400 text-[11px] font-bold">-</span>
                               ) : isPassed ? (
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border inline-flex items-center gap-1 ${
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold border inline-flex items-center gap-1 ${
                                   isDark ? "bg-emerald-950 text-emerald-300 border-emerald-500/40" : "bg-emerald-100 text-emerald-800 border-emerald-300"
                                 }`}>
                                   <CheckCircle2 className={`w-2.5 h-2.5 ${isDark ? "text-emerald-400" : "text-emerald-600"}`} />
                                   <span>വിജയിച്ചു</span>
                                 </span>
                               ) : (
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border inline-flex items-center gap-1 ${
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold border inline-flex items-center gap-1 ${
                                   isDark ? "bg-rose-950 text-rose-300 border-rose-500/40" : "bg-rose-100 text-rose-800 border-rose-300"
                                 }`} title={`തോറ്റ വിഷയങ്ങൾ: ${studentEval.failedSubjects.join(", ")}`}>
                                   <AlertTriangle className={`w-2.5 h-2.5 ${isDark ? "text-rose-400" : "text-rose-600"}`} />
@@ -4752,7 +4775,7 @@ ${portalUrl}
                           {/* GRADE */}
                           {examSettings.displayMode !== "pass_fail_only" && (
                             <td className="p-3 text-center">
-                              <span className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${
+                              <span className={`px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${
                                 (student.grade || studentEval.grade)?.includes("A+")
                                   ? (isDark ? "bg-emerald-950/80 text-emerald-300 border-emerald-600/40" : "bg-emerald-100 text-emerald-800 border-emerald-300")
                                   : (student.grade || studentEval.grade)?.includes("A")
@@ -4778,14 +4801,14 @@ ${portalUrl}
                           {/* STATUS BADGE */}
                           <td className="p-3 text-center">
                             {isWithheld ? (
-                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border inline-flex items-center gap-1 ${
+                              <span className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border inline-flex items-center gap-1 ${
                                 isDark ? "bg-red-950 text-red-300 border-red-500/50" : "bg-rose-100 text-rose-800 border-rose-300"
                               }`}>
                                 <Lock className={`w-2.5 h-2.5 ${isDark ? "text-red-400" : "text-rose-600"}`} />
                                 <span>തടഞ്ഞുവെച്ചു</span>
                               </span>
                             ) : (
-                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border inline-flex items-center gap-1 ${
+                              <span className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border inline-flex items-center gap-1 ${
                                 isDark ? "bg-emerald-950 text-emerald-300 border-emerald-500/50" : "bg-emerald-100 text-emerald-800 border-emerald-300"
                               }`}>
                                 <CheckCircle2 className={`w-2.5 h-2.5 ${isDark ? "text-emerald-400" : "text-emerald-600"}`} />
@@ -4964,7 +4987,7 @@ ${portalUrl}
                       <div className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
                         isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
                       }`}>
-                        <span className="text-[10px] font-bold text-slate-500">PIN:</span>
+                        <span className="text-[11px] font-bold text-slate-500">PIN:</span>
                         <input
                           type="text"
                           value={student.customPin !== undefined && student.customPin !== "" ? student.customPin : ""}
@@ -5037,7 +5060,7 @@ ${portalUrl}
                           <span className={`block font-bold text-xs sm:text-sm truncate ${isDark ? "text-white" : "text-slate-900"}`}>
                             {sub}
                           </span>
-                          <span className={`text-[10px] font-mono tabular-nums block truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                          <span className={`text-[11px] font-mono tabular-nums block truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                             Max: {maxMark} · Pass: <strong className={passMark === 20 ? "text-amber-500" : "text-emerald-600"}>{passMark}</strong>
                             {hasSplit ? ` · ${components.map(c => `${c.labelMl}(${c.max})`).join("+")}` : ""}
                           </span>
@@ -5114,7 +5137,7 @@ ${portalUrl}
                                       : isDark ? "bg-slate-900 border-emerald-700/70 text-emerald-200" : "bg-emerald-50/70 border-emerald-300 text-slate-900";
                                   return (
                                     <React.Fragment key={comp.id}>
-                                      {cIdx > 0 && <span className="text-[10px] font-bold text-slate-400">+</span>}
+                                      {cIdx > 0 && <span className="text-[11px] font-bold text-slate-400">+</span>}
                                       <input
                                         type="number"
                                         inputMode="numeric"
@@ -5129,7 +5152,7 @@ ${portalUrl}
                                     </React.Fragment>
                                   );
                                 })}
-                                <span className="text-[10px] font-bold text-slate-400">=</span>
+                                <span className="text-[11px] font-bold text-slate-400">=</span>
                               </div>
                             )}
                             <div className="relative">
@@ -5152,8 +5175,8 @@ ${portalUrl}
                                 }`}
                               />
                               {isFailed && (
-                                <span className="absolute -top-1.5 -right-1.5 px-1 bg-rose-600 text-white text-[8px] font-black rounded-full">
-                                  F
+                                <span className="block text-center text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5 leading-none">
+                                  തോറ്റു
                                 </span>
                               )}
                             </div>
@@ -5226,21 +5249,28 @@ ${portalUrl}
         <div className="space-y-4">
           
           {/* ACTION BAR */}
-          <div className="no-print bg-slate-900/90 border border-slate-800 p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className={`no-print border p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs transition-colors ${
+            isDark
+              ? "bg-slate-900/90 border-slate-800 text-slate-100"
+              : "bg-white border-slate-200 text-slate-900 shadow-xs"
+          }`}>
             <div className="flex flex-wrap items-center gap-2">
-              <Printer className="w-4 h-4 text-purple-400" />
-              <span className="font-extrabold text-white">ക്ലാസ്സ് ടാബുലേഷൻ ഷീറ്റ് (A4 Landscape Print Sheet)</span>
-              <span className="text-purple-400 font-bold">• {activeScopeLabel}</span>
+              <Printer className={`w-4 h-4 shrink-0 ${isDark ? "text-emerald-400" : "text-emerald-700"}`} />
+              <span className="font-extrabold">ക്ലാസ്സ് ടാബുലേഷൻ ഷീറ്റ് (A4 Landscape)</span>
+              <span className={isDark ? "text-slate-500" : "text-slate-400"} aria-hidden="true">·</span>
+              <span className={`font-bold ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>{activeScopeLabel}</span>
 
               {!loggedInUsthad && availableDivisionsForClass.length > 1 && (
-                <div className="flex items-center gap-1 ml-2">
+                <div className="flex flex-wrap items-center gap-1 ml-1">
                   <button
                     type="button"
                     onClick={() => setSelectedDivision("All")}
-                    className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                    className={`min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer border transition ${
                       activeDivision === "All"
-                        ? "bg-purple-600 text-white border-purple-500"
-                        : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : isDark
+                        ? "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                        : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
                     }`}
                   >
                     All
@@ -5250,10 +5280,12 @@ ${portalUrl}
                       key={div}
                       type="button"
                       onClick={() => setSelectedDivision(div)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-bold font-mono cursor-pointer border ${
+                      className={`min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
                         activeDivision === div
-                          ? "bg-purple-600 text-white border-purple-500"
-                          : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                          ? "bg-emerald-600 text-white border-emerald-600"
+                          : isDark
+                          ? "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                          : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
                       }`}
                     >
                       {getShortClassDivLabel(selectedClass, div)}
@@ -5264,12 +5296,16 @@ ${portalUrl}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer">
+              <label className={`min-h-[44px] sm:min-h-[38px] flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition ${
+                isDark
+                  ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700/80"
+                  : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+              }`}>
                 <input
                   type="checkbox"
                   checked={examSettings.showSubColumnsInPrintMarklist !== false}
                   onChange={(e) => applySettingsToResults({ ...examSettings, showSubColumnsInPrintMarklist: e.target.checked })}
-                  className="w-3.5 h-3.5 accent-emerald-500 rounded cursor-pointer"
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
                 />
                 <span>ഉപ-കോളങ്ങൾ (40+10)</span>
               </label>
@@ -5277,23 +5313,27 @@ ${portalUrl}
                 <>
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs flex items-center gap-2 cursor-pointer shadow-lg"
+                    onClick={handlePrintAllClasses}
+                    className={`min-h-[44px] sm:min-h-[38px] px-4 py-2 font-bold rounded-xl text-xs flex items-center gap-2 cursor-pointer border transition ${
+                      isDark
+                        ? "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700"
+                        : "bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300"
+                    }`}
                   >
-                    <Printer className="w-4 h-4" />
-                    <span>എല്ലാ ക്ലാസ്സും പ്രിന്റ് ചെയ്യുക (Print All)</span>
+                    <Printer className="w-4 h-4 shrink-0" />
+                    <span>എല്ലാ ക്ലാസ്സും പ്രിന്റ്</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white font-black rounded-xl text-xs flex items-center gap-2 cursor-pointer shadow-lg"
+                    onClick={handlePrintActiveClass}
+                    className="min-h-[44px] sm:min-h-[38px] px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 cursor-pointer shadow-xs transition"
                   >
-                    <Printer className="w-4 h-4" />
-                    <span>പ്രിന്റ് എടുക്കുക (Print A4)</span>
+                    <Printer className="w-4 h-4 shrink-0" />
+                    <span>പ്രിന്റ് എടുക്കുക (A4)</span>
                   </button>
                 </>
               ) : (
-                <span className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center gap-1.5">
+                <span className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5" />
                   <span>പ്രിന്റ് / PDF അനുമതി സദർ നിയന്ത്രിച്ചിരിക്കുന്നു</span>
                 </span>
@@ -5312,6 +5352,8 @@ ${portalUrl}
               examSettings={examSettings}
               classSignatureLabel={resolvedClassSig}
               headSignatureLabel={resolvedHeadSig}
+              orientation="landscape"
+              embeddedPrintAll={true}
             />
           </div>
 
@@ -5350,7 +5392,7 @@ ${portalUrl}
                       return (
                         <th key={sub} className="p-2 border border-slate-300 text-center min-w-[70px]">
                           <span className="block font-bold">{sub}</span>
-                          <span className="text-[9px] font-mono text-slate-600 block">({maxMark} | P:{passMark})</span>
+                          <span className="text-[11px] font-mono text-slate-600 block tabular-nums">({maxMark} | P:{passMark})</span>
                         </th>
                       );
                     })}
@@ -5387,11 +5429,11 @@ ${portalUrl}
                                 : isFail ? "text-rose-700 bg-rose-50" : "text-slate-900"
                             }`}>
                               {isAbsent ? (
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-black tracking-wider inline-block ${
+                                <span className={`px-1.5 py-0.5 rounded text-[11px] font-black tracking-wider inline-block ${
                                   examSettings.absentFail !== false ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-900"
                                 }`}>ABS</span>
                               ) : (mark === undefined || mark === null) ? "-" : mark}
-                              {isFail && <span className="text-[8px] text-rose-700 block font-bold">FAIL</span>}
+                              {isFail && <span className="text-[11px] text-rose-700 block font-bold">FAIL</span>}
                             </td>
                           );
                         })}
@@ -5422,23 +5464,23 @@ ${portalUrl}
             </div>
 
             {/* SUMMARY PERFORMANCE REGISTER BOX */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border border-slate-400 p-4 rounded-xl text-xs bg-slate-50">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border border-slate-400 p-4 rounded-xl text-xs bg-slate-50 tabular-nums">
               <div>
-                <span className="text-slate-600 block text-[10px]">ആകെ വിദ്യാർത്ഥികൾ:</span>
+                <span className="text-slate-600 block text-[11px]">ആകെ വിദ്യാർത്ഥികൾ:</span>
                 <span className="font-extrabold font-mono text-slate-900 text-sm">{classStats.total}</span>
               </div>
               <div>
-                <span className="text-slate-600 block text-[10px]">പരീക്ഷ എഴുതിയവർ:</span>
+                <span className="text-slate-600 block text-[11px]">പരീക്ഷ എഴുതിയവർ:</span>
                 <span className="font-extrabold font-mono text-slate-900 text-sm">{classStats.appeared}</span>
               </div>
               <div>
-                <span className="text-slate-600 block text-[10px]">വിജയിച്ചവർ / തോറ്റവർ:</span>
+                <span className="text-slate-600 block text-[11px]">വിജയിച്ചവർ / തോറ്റവർ:</span>
                 <span className="font-extrabold font-mono text-emerald-800 text-sm">
                   {classStats.passed} ജയിച്ചു / <span className="text-rose-700">{classStats.failed} തോറ്റു</span>
                 </span>
               </div>
               <div>
-                <span className="text-slate-600 block text-[10px]">വിജയ ശതമാനം (Pass %):</span>
+                <span className="text-slate-600 block text-[11px]">വിജയ ശതമാനം (Pass %):</span>
                 <span className="font-black font-mono text-slate-900 text-base">{classStats.passPct}%</span>
               </div>
             </div>
@@ -5471,24 +5513,24 @@ ${portalUrl}
           isDark ? "bg-slate-900/90 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-xl"
         }`}>
           
-          <div className={`border-b pb-4 flex items-center justify-between ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+          <div className={`border-b pb-4 flex flex-wrap items-center justify-between gap-3 ${isDark ? "border-slate-800" : "border-slate-200"}`}>
             <div className="flex items-center gap-3">
               <span className={`p-2.5 rounded-2xl border ${
-                isDark ? "bg-purple-950 text-purple-400 border-purple-800/60" : "bg-purple-100 text-purple-700 border-purple-200"
+                isDark ? "bg-emerald-950 text-emerald-400 border-emerald-800/60" : "bg-emerald-50 text-emerald-700 border-emerald-200"
               }`}>
                 <Settings className="w-5 h-5" />
               </span>
               <div>
                 <h3 className={`text-lg font-black ${isDark ? "text-white" : "text-slate-900"}`}>പരീക്ഷാ & പാസ്സ് മാർക്ക് ക്രമീകരണങ്ങൾ</h3>
-                <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>പരമാവധി മാർക്ക് (Max Mark), പാസ്സ് മാർക്ക്, ഖുർആൻ പ്രത്യേക നിബന്ധനകൾ, പ്രദർശന രീതികൾ</p>
+                <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>പരമാവധി മാർക്ക്, പാസ്സ് മാർക്ക്, ഖുർആൻ പ്രത്യേക നിബന്ധനകൾ, പ്രദർശന രീതികൾ</p>
               </div>
             </div>
 
             <button
               type="button"
               onClick={() => setActiveTab("mark_entry")}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-300" : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200"
+              className={`min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-200" : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200"
               }`}
             >
               തിരികെ മാർക്ക് എൻട്രിയിലേക്ക്
@@ -5496,26 +5538,18 @@ ${portalUrl}
           </div>
 
           {/* SUB-SETTINGS TABS NAVIGATION BAR */}
-          <div className={`p-2.5 rounded-2xl border transition-colors ${
+          <div className={`p-2 rounded-2xl border transition-colors ${
             isDark ? "bg-slate-950/80 border-slate-800" : "bg-slate-100/90 border-slate-200"
           }`}>
-            <div className="flex items-center justify-between pb-2 px-1 text-xs">
-              <span className={`font-extrabold uppercase tracking-wider text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                സെറ്റിംഗ്സ് വിഭാഗങ്ങൾ (Settings Sections)
-              </span>
-              <span className={`text-[11px] font-semibold ${isDark ? "text-purple-400" : "text-purple-700"}`}>
-                ആവശ്യമായ ക്രമീകരണങ്ങൾ തിരഞ്ഞെടുക്കുക
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
               {[
-                { id: "general" as const, label: "പൊതു വിവരങ്ങൾ", icon: "📋", badge: "Metadata" },
-                { id: "marks_rules" as const, label: "മാർക്ക് & മാനദണ്ഡം", icon: "🎯", badge: "Rules" },
-                { id: "scheduling" as const, label: "ഷെഡ്യൂൾ & റിലീസ്", icon: "⏳", badge: "Live" },
-                { id: "portal_security" as const, label: "പോർട്ടൽ & സുരക്ഷ", icon: "🔒", badge: "PIN" },
-                { id: "attendance" as const, label: "പ്രവർത്തി ദിനങ്ങൾ", icon: "📅", badge: "Days" },
-                { id: "staff_pins" as const, label: "ഉസ്താദ് ചുമതല", icon: "👥", badge: "Staff" },
-                { id: "all" as const, label: "എല്ലാം കാണുക", icon: "🌐", badge: "All" },
+                { id: "general" as const, label: "പൊതു വിവരങ്ങൾ" },
+                { id: "marks_rules" as const, label: "മാർക്ക് & നിയമം" },
+                { id: "scheduling" as const, label: "റിലീസ് ഷെഡ്യൂൾ" },
+                { id: "portal_security" as const, label: "പോർട്ടൽ & PIN" },
+                { id: "attendance" as const, label: "പ്രവർത്തി ദിനം" },
+                { id: "staff_pins" as const, label: "ഉസ്താദ് ചുമതല" },
+                { id: "all" as const, label: "എല്ലാം കാണുക" },
               ].map(sub => {
                 const isActive = settingsSubTab === sub.id;
                 return (
@@ -5523,39 +5557,28 @@ ${portalUrl}
                     key={sub.id}
                     type="button"
                     onClick={() => setSettingsSubTab(sub.id)}
-                    className={`py-2 px-2.5 rounded-xl text-left transition flex items-center gap-2 cursor-pointer border ${
+                    className={`min-h-[44px] sm:min-h-[38px] py-2 px-3 rounded-xl text-center transition flex items-center justify-center cursor-pointer border text-xs font-bold whitespace-nowrap ${
                       isActive
-                        ? isDark
-                          ? "bg-purple-900/60 border-purple-500 text-white shadow-md ring-1 ring-purple-400"
-                          : "bg-white border-purple-600 text-purple-950 shadow-md ring-2 ring-purple-500/20"
+                        ? "bg-emerald-600 border-emerald-600 text-white shadow-xs"
                         : isDark
-                          ? "bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800/60"
-                          : "bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-white"
+                        ? "bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800"
+                        : "bg-white border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-slate-50"
                     }`}
                   >
-                    <span className="text-base shrink-0">{sub.icon}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold truncate leading-tight">{sub.label}</div>
-                      <div className={`text-[10px] truncate leading-tight ${isActive ? (isDark ? "text-purple-300 font-bold" : "text-purple-700 font-bold") : (isDark ? "text-slate-500" : "text-slate-400")}`}>
-                        {sub.badge}
-                      </div>
-                    </div>
+                    <span className="truncate">{sub.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* CARD 1: GENERAL EXAM METADATA */}
+          {/* 1. GENERAL EXAM METADATA */}
           {(settingsSubTab === "general" || settingsSubTab === "all") && (
-            <div className={`p-6 rounded-2xl border space-y-4 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
+            <div className={`p-5 sm:p-6 rounded-2xl border space-y-4 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
             <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="p-2 bg-purple-100 text-purple-800 rounded-xl">📋</span>
-                <div>
-                  <h4 className="font-bold text-sm">CARD 1: പൊതു പരീക്ഷാ വിവരങ്ങൾ (General Exam Metadata)</h4>
-                  <p className="text-xs text-slate-500">പരീക്ഷാ നാമം, അധ്യയന വർഷം, പരീക്ഷാ ടേം എന്നിവ ക്രമീകരിക്കാം.</p>
-                </div>
+              <div>
+                <h4 className="font-bold text-sm text-slate-900 dark:text-white">1. പൊതു പരീക്ഷാ വിവരങ്ങൾ</h4>
+                <p className="text-xs text-slate-500">പരീക്ഷാ നാമം, അധ്യയന വർഷം, പരീക്ഷാ ടേം എന്നിവ ക്രമീകരിക്കാം.</p>
               </div>
             </div>
 
@@ -5646,14 +5669,14 @@ ${portalUrl}
           </div>
           )}
 
-          {/* CARD 2: MARKS & PASS CRITERIA (EXPANDABLE ACCORDION) */}
+          {/* 2. MARKS & PASS CRITERIA (EXPANDABLE ACCORDION) */}
           {(settingsSubTab === "marks_rules" || settingsSubTab === "all") && (
             <div className={`p-6 rounded-2xl border space-y-6 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3 border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">📊</span>
                 <div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">CARD 2: മാർക്കുകളും പാസ്സ് മാനദണ്ഡങ്ങളും (Marks, Pass Criteria & Board Rules)</h4>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">2. മാർക്കുകളും പാസ്സ് മാനദണ്ഡങ്ങളും</h4>
                   <p className="text-xs text-slate-500">ഡിഫോൾട്ട് മാർക്കുകൾ, വിഷയ പാസ്സ് നിബന്ധനകൾ, ഗ്രേഡ് കാൽകുലേഷൻ എന്നിവ ക്രമീകരിക്കാം.</p>
                 </div>
               </div>
@@ -5661,13 +5684,13 @@ ${portalUrl}
               <button
                 type="button"
                 onClick={() => setIsCard2Expanded(!isCard2Expanded)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 border ${
+                className={`min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 border ${
                   isCard2Expanded
                     ? (isDark ? "bg-slate-800 text-white border-slate-700 hover:bg-slate-700" : "bg-slate-200 text-slate-900 border-slate-300 hover:bg-slate-300")
-                    : (isDark ? "bg-purple-950 text-purple-300 border-purple-800 hover:bg-purple-900" : "bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100")
+                    : (isDark ? "bg-emerald-950 text-emerald-300 border-emerald-800 hover:bg-emerald-900" : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100")
                 }`}
               >
-                <span>{isCard2Expanded ? "ചുരുക്കുക ▲ (Collapse Card 2)" : "അഡ്വാൻസ്ഡ് വിവരങ്ങൾ വിപുലീകരിക്കുക ▼ (Expand Card 2)"}</span>
+                <span>{isCard2Expanded ? "ചുരുക്കുക ▲" : "അഡ്വാൻസ്ഡ് നിയമങ്ങൾ കാണുക ▼"}</span>
               </button>
             </div>
 
@@ -5675,7 +5698,7 @@ ${portalUrl}
               <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="font-bold text-slate-700 dark:text-slate-300">
-                    ഡിഫോൾട്ട് മാർക്ക്: <span className="font-mono text-purple-600 dark:text-purple-400 font-extrabold">{examSettings.defaultMaxMark}</span>
+                    ഡിഫോൾട്ട് മാർക്ക്: <span className="font-mono text-emerald-600 dark:text-emerald-400 font-extrabold">{examSettings.defaultMaxMark}</span>
                   </span>
                   <span className="text-slate-400">•</span>
                   <span className="font-bold text-slate-700 dark:text-slate-300">
@@ -5693,7 +5716,7 @@ ${portalUrl}
                 <button
                   type="button"
                   onClick={() => setIsCard2Expanded(true)}
-                  className="text-purple-600 dark:text-purple-400 font-bold hover:underline cursor-pointer text-xs"
+                  className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline cursor-pointer text-xs"
                 >
                   മാറ്റങ്ങൾ വരുത്തുക ➔
                 </button>
@@ -5842,10 +5865,10 @@ ${portalUrl}
                         });
                       }}
                       className={`w-full border p-2.5 rounded-xl font-mono font-bold outline-none text-sm transition ${
-                        isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-slate-50 border-slate-300 text-slate-900 focus:border-purple-600 focus:bg-white"
+                        isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-slate-50 border-slate-300 text-slate-900 focus:border-emerald-600 focus:bg-white"
                       }`}
                     />
-                    <span className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-500"}`}>മദ്റസാ പരീക്ഷകൾക്ക് സാധാരണയായി 50 ആണ്.</span>
+                    <span className={`text-[11px] ${isDark ? "text-slate-500" : "text-slate-500"}`}>മദ്റസാ പരീക്ഷകൾക്ക് സാധാരണയായി 50 ആണ്.</span>
                   </div>
 
                   <div>
@@ -5862,10 +5885,10 @@ ${portalUrl}
                         applySettingsToResults({ ...examSettings, defaultPassMark: val });
                       }}
                       className={`w-full border p-2.5 rounded-xl font-mono font-bold outline-none text-sm transition ${
-                        isDark ? "bg-slate-950 border-slate-700 text-emerald-400 focus:border-purple-500" : "bg-slate-50 border-slate-300 text-emerald-700 focus:border-purple-600 focus:bg-white"
+                        isDark ? "bg-slate-950 border-slate-700 text-emerald-400 focus:border-emerald-500" : "bg-slate-50 border-slate-300 text-emerald-700 focus:border-emerald-600 focus:bg-white"
                       }`}
                     />
-                    <span className={`text-[10px] ${isDark ? "text-slate-500" : "text-slate-500"}`}>50-ൽ 18 മാർക്കാണ് സാധാരണ പാസ്സ് മാർക്ക്.</span>
+                    <span className={`text-[11px] ${isDark ? "text-slate-500" : "text-slate-500"}`}>50-ൽ 18 മാർക്കാണ് സാധാരണ പാസ്സ് മാർക്ക്.</span>
                   </div>
                 </div>
 
@@ -5963,9 +5986,9 @@ ${portalUrl}
                             <tr key={sub} className={isDark ? "hover:bg-slate-800/40" : "hover:bg-slate-50"}>
                               <td className={`p-3 font-bold ${isDark ? "text-white" : "text-slate-900"}`}>
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <BookOpen className={`w-3.5 h-3.5 shrink-0 ${isDark ? "text-purple-400" : "text-purple-600"}`} />
+                                  <BookOpen className={`w-3.5 h-3.5 shrink-0 ${isDark ? "text-emerald-400" : "text-emerald-600"}`} />
                                   <span>{sub}</span>
-                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
                                     source === "sadar_custom"
                                       ? isDark ? "bg-amber-950 text-amber-300" : "bg-amber-100 text-amber-800"
                                       : source === "superadmin_term"
@@ -5986,19 +6009,19 @@ ${portalUrl}
                                     <button
                                       type="button"
                                       onClick={() => handleResetSingleSubjectRule(sub)}
-                                      className="text-[10px] underline text-amber-600 dark:text-amber-400 font-bold cursor-pointer"
+                                      className="text-[11px] underline text-amber-600 dark:text-amber-400 font-bold cursor-pointer"
                                     >
                                       റീസെറ്റ്
                                     </button>
                                   )}
                                 </div>
                                 {hasSplit && (
-                                  <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+                                  <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-1">
                                     {components.map((c) => `${c.labelMl}: ${c.max}`).join(" + ")}
                                   </div>
                                 )}
                                 {passMark > examSettings.defaultPassMark && (
-                                  <span className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  <span className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[11px] font-bold ${
                                     isDark ? "bg-amber-950 text-amber-300" : "bg-amber-100 text-amber-800"
                                   }`}>
                                     പ്രത്യേക പാസ്സ്: {passMark}
@@ -6017,7 +6040,7 @@ ${portalUrl}
                                     handleUpdateSubjectRule(sub, newMax, passMark);
                                   }}
                                   className={`w-16 p-1.5 border rounded-lg text-center font-mono font-bold text-xs outline-none transition ${
-                                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                                   }`}
                                 />
                               </td>
@@ -6074,7 +6097,7 @@ ${portalUrl}
                                           isDark ? "bg-slate-950 border-slate-700 text-white" : "bg-white border-slate-300 text-slate-900"
                                         }`}
                                       />
-                                      <span className="text-[10px] font-bold text-slate-400">+</span>
+                                      <span className="text-[11px] font-bold text-slate-400">+</span>
                                       <input
                                         type="text"
                                         value={effectiveSplit.subLabelMl}
@@ -6098,7 +6121,7 @@ ${portalUrl}
                                       <select
                                         value={effectiveSplit.examScope}
                                         onChange={(e) => handleUpdateSubjectSplit(sub, { ...effectiveSplit, examScope: e.target.value as "all" | "annual_only" })}
-                                        className={`px-1.5 py-1 border rounded-lg text-[10px] font-bold ${
+                                        className={`px-1.5 py-1 border rounded-lg text-[11px] font-bold ${
                                           isDark ? "bg-slate-950 border-slate-700 text-slate-200" : "bg-white border-slate-300 text-slate-800"
                                         }`}
                                       >
@@ -6152,8 +6175,8 @@ ${portalUrl}
                         onClick={handleAddGradeRule}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer ${
                           isDark 
-                            ? "bg-purple-600 hover:bg-purple-500 text-white" 
-                            : "bg-purple-700 hover:bg-purple-800 text-white"
+                            ? "bg-emerald-600 hover:bg-emerald-500 text-white" 
+                            : "bg-emerald-700 hover:bg-emerald-800 text-white"
                         }`}
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -6216,15 +6239,15 @@ ${portalUrl}
                           gr.grade === "B" ? "bg-blue-600 text-white" :
                           gr.grade === "C+" ? "bg-amber-500 text-white" :
                           gr.grade === "C" ? "bg-amber-600 text-white" :
-                          gr.grade === "D+" ? "bg-purple-600 text-white" :
+                          gr.grade === "D+" ? "bg-slate-600 text-white" :
                           "bg-rose-600 text-white"
                         }`}>
                           {gr.grade}
                         </div>
                         <div className="text-[11px] font-bold mt-1 font-mono">
-                          {gr.minMark}-{gr.maxMark} <span className="text-[9px] font-normal text-slate-500">({gr.minPercentage}%)</span>
+                          {gr.minMark}-{gr.maxMark} <span className="text-[11px] font-normal text-slate-500">({gr.minPercentage}%)</span>
                         </div>
-                        <span className={`text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full mt-1 ${
+                        <span className={`text-[11px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full mt-1 ${
                           gr.isPass 
                             ? (isDark ? "bg-emerald-950 text-emerald-300" : "bg-emerald-100 text-emerald-800")
                             : (isDark ? "bg-rose-950 text-rose-300" : "bg-rose-100 text-rose-800")
@@ -6258,7 +6281,7 @@ ${portalUrl}
                                   value={rule.grade}
                                   onChange={(e) => handleUpdateGradeRule(rule.id, { grade: e.target.value.trim().toUpperCase(), label: e.target.value.trim().toUpperCase() })}
                                   className={`w-16 p-1.5 border rounded-lg font-black text-center text-xs outline-none transition ${
-                                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                                    isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                                   }`}
                                 />
                               </td>
@@ -6276,7 +6299,7 @@ ${portalUrl}
                                       handleUpdateGradeRule(rule.id, { minMark: val });
                                     }}
                                     className={`w-16 p-1.5 border rounded-lg text-center font-mono font-bold text-xs outline-none transition ${
-                                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                                     }`}
                                   />
                                   <span className="text-slate-400 font-bold">-</span>
@@ -6290,7 +6313,7 @@ ${portalUrl}
                                       handleUpdateGradeRule(rule.id, { maxMark: val });
                                     }}
                                     className={`w-16 p-1.5 border rounded-lg text-center font-mono font-bold text-xs outline-none transition ${
-                                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                                      isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                                     }`}
                                   />
                                 </div>
@@ -6309,7 +6332,7 @@ ${portalUrl}
                                       handleUpdateGradeRule(rule.id, { minPercentage: val });
                                     }}
                                     className={`w-14 p-1.5 border rounded-lg text-center font-mono text-xs outline-none transition ${
-                                      isDark ? "bg-slate-950 border-slate-700 text-slate-300 focus:border-purple-500" : "bg-white border-slate-300 text-slate-700 focus:border-purple-600"
+                                      isDark ? "bg-slate-950 border-slate-700 text-slate-300 focus:border-emerald-500" : "bg-white border-slate-300 text-slate-700 focus:border-emerald-600"
                                     }`}
                                   />
                                   <span className="text-slate-400">%</span>
@@ -6324,7 +6347,7 @@ ${portalUrl}
                                       handleUpdateGradeRule(rule.id, { maxPercentage: val });
                                     }}
                                     className={`w-14 p-1.5 border rounded-lg text-center font-mono text-xs outline-none transition ${
-                                      isDark ? "bg-slate-950 border-slate-700 text-slate-300 focus:border-purple-500" : "bg-white border-slate-300 text-slate-700 focus:border-purple-600"
+                                      isDark ? "bg-slate-950 border-slate-700 text-slate-300 focus:border-emerald-500" : "bg-white border-slate-300 text-slate-700 focus:border-emerald-600"
                                     }`}
                                   />
                                   <span className="text-slate-400">%</span>
@@ -6371,521 +6394,15 @@ ${portalUrl}
           </div>
           )}
 
-          {/* CARD 3: PARENT PORTAL DISPLAY & SECURITY PIN */}
-          {(settingsSubTab === "portal_security" || settingsSubTab === "all") && (
-            <div className={`p-6 rounded-2xl border space-y-6 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
-            <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="p-2 bg-sky-100 text-sky-800 rounded-xl">🔒</span>
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">CARD 3: രക്ഷിതാക്കളുടെ ഫലം കാണലും സുരക്ഷാ പിന്നും (Parent Portal Display & Security)</h4>
-                  <p className="text-xs text-slate-500">രക്ഷിതാക്കൾക്കുള്ള ഡിസ്‌പ്ലേ മോഡുകൾ, സെക്യൂരിറ്റി PIN, കോളം കണ്ട്രോളുകൾ, ഷെഡ്യൂൾഡ് റിലീസ്.</p>
-                </div>
-              </div>
-            </div>
-
-            {/* SECTION D: PARENT DISPLAY MODE */}
-            <div className="space-y-3">
-              <div>
-                <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                  രക്ഷിതാക്കൾക്ക് ഫലം കാണിക്കുന്ന രീതി (Parent Result Display Mode):
-                </label>
-                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                  ചില മദ്റസകളിൽ കുട്ടികളുടെ മാർക്ക് രക്ഷിതാക്കൾക്ക് കാണിക്കാതെ പാസ്സ് / തോൽവി മാത്രം നൽകാൻ താല്പര്യപ്പെടാറുണ്ട്:
-                </p>
-              </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              
-              {/* MODE 1: MARKS AND GRADES */}
-              <button
-                type="button"
-                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "marks_and_grades" })}
-                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
-                  examSettings.displayMode === "marks_and_grades"
-                    ? (isDark ? "bg-purple-950/80 border-purple-400 text-white shadow-lg" : "bg-purple-50 border-purple-500 text-purple-950 shadow-md")
-                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
-                }`}
-              >
-                <div className={`font-extrabold text-xs flex items-center justify-between ${
-                  examSettings.displayMode === "marks_and_grades" ? (isDark ? "text-white" : "text-purple-950") : (isDark ? "text-white" : "text-slate-800")
-                }`}>
-                  <span>മാർക്കുകളും ഗ്രേഡും (Full Marks)</span>
-                  {examSettings.displayMode === "marks_and_grades" && <Check className="w-4 h-4 text-purple-600" />}
-                </div>
-                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                  നേടിയ മാർക്ക്, മാക്സിമം മാർക്ക്, പാസ്സ് മാർക്ക്, ഗ്രേഡ്, ശതമാനം എല്ലാം വിശദമായി കാണിക്കും.
-                </p>
-              </button>
-
-              {/* MODE 2: PASS / FAIL ONLY */}
-              <button
-                type="button"
-                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "pass_fail_only" })}
-                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
-                  examSettings.displayMode === "pass_fail_only"
-                    ? (isDark ? "bg-purple-950/80 border-purple-400 text-white shadow-lg" : "bg-purple-50 border-purple-500 text-purple-950 shadow-md")
-                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
-                }`}
-              >
-                <div className={`font-extrabold text-xs flex items-center justify-between ${
-                  examSettings.displayMode === "pass_fail_only" ? (isDark ? "text-white" : "text-purple-950") : (isDark ? "text-white" : "text-slate-800")
-                }`}>
-                  <span>പാസ്സ് / തോൽവി മാത്രം (Pass/Fail Only)</span>
-                  {examSettings.displayMode === "pass_fail_only" && <Check className="w-4 h-4 text-purple-600" />}
-                </div>
-                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                  മാർക്കുകളുടെ എണ്ണം കാണിക്കില്ല. കുട്ടി പാസ്സായോ തോറ്റോ എന്ന് മാത്രം രക്ഷിതാക്കൾക്ക് അറിയാം.
-                </p>
-              </button>
-
-              {/* MODE 3: GRADES ONLY */}
-              <button
-                type="button"
-                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "grades_only" })}
-                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
-                  examSettings.displayMode === "grades_only"
-                    ? (isDark ? "bg-purple-950/80 border-purple-400 text-white shadow-lg" : "bg-purple-50 border-purple-500 text-purple-950 shadow-md")
-                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
-                }`}
-              >
-                <div className={`font-extrabold text-xs flex items-center justify-between ${
-                  examSettings.displayMode === "grades_only" ? (isDark ? "text-white" : "text-purple-950") : (isDark ? "text-white" : "text-slate-800")
-                }`}>
-                  <span>ഗ്രേഡ് മാത്രം (Grades Only)</span>
-                  {examSettings.displayMode === "grades_only" && <Check className="w-4 h-4 text-purple-600" />}
-                </div>
-                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                  മാർക്കുകളുടെ നമ്പർ കാണിക്കാതെ ഗ്രേഡുകളും (A+, A, B, C, D) പാസ്സ്/ഫെയിലും മാത്രം കാണിക്കും.
-                </p>
-              </button>
-
-            </div>
-          </div>
-
-          {/* SECTION E: PUBLIC DISPLAY & COLUMN VISIBILITY CONTROLS */}
-          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-            <div>
-              <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                പബ്ലിക് പോർട്ടൽ ഹെഡ്ഡറുകൾ & വിവരങ്ങളുടെ നിയന്ത്രണം (Public Header & Column Controls):
-              </label>
-              <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                രക്ഷിതാക്കൾക്ക് പബ്ലിക് ലിങ്കിൽ ഏതൊക്കെ വിവരങ്ങൾ കാണിക്കണം, ഏതൊക്കെ മറച്ചുവെക്കണം എന്ന് ഇവിടെ നിയന്ത്രിക്കാം:
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              
-              {/* TOGGLE PERCENTAGE */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ശതമാനം % കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>പബ്ലിക് കാർഡിൽ ആകെ ശതമാനം പ്രദർശിപ്പിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showPercentage}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showPercentage: e.target.checked })}
-                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* TOGGLE RANK */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ക്ലാസ്സ് റാങ്ക് കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>കുട്ടിയുടെ ക്ലാസ്സ് റാങ്ക് (#1, #2...) കാണിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showRank}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showRank: e.target.checked })}
-                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* TOGGLE ATTENDANCE */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ഹാജർ നില കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>കുട്ടിയുടെ ഹാജർ വിവരങ്ങൾ രക്ഷിതാക്കൾക്ക് കാണിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showAttendance}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showAttendance: e.target.checked })}
-                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* TOGGLE TOTAL MARKS */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ആകെ മാർക്ക് കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ആകെ നേടിയ മാർക്കും ആകെ മാർക്കും കാണിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showTotalMarks}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showTotalMarks: e.target.checked })}
-                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* TOGGLE SUBJECT MARKS TABLE */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>വിഷയ പട്ടിക കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ഓരോ വിഷയത്തിന്റെയും വിശദ പട്ടിക കാണിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showSubjectMarks}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showSubjectMarks: e.target.checked })}
-                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* MANUAL TOGGLE: ANNUAL EXAM SPLIT MARKS (e.g. Fiqh 40 + CE 10) */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>വാർഷിക പരീക്ഷാ സബ്-മാർക്ക് (CE 40+10)</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>വാർഷിക പരീക്ഷയ്ക്ക് മാത്രമായി സെറ്റ് ചെയ്ത സബ്-മാർക്കുകൾ (ഉദാ: ഫിഖ്ഹ് CE) മാനുവലായി ഓൺ ചെയ്യുക</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={Boolean(examSettings.enableAnnualSplitMarks)}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, enableAnnualSplitMarks: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                />
-              </label>
-
-              {/* MANUAL TOGGLE: SHOW SPLIT BREAKDOWN IN REPORT / PROGRESS CARD */}
-              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
-                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}>
-                <div>
-                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>റിപ്പോർട്ടിൽ ഉപ-മാർക്ക് (40+10) പ്രത്യേകം കാണിക്കുക</span>
-                  <span className={`text-[10px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ഓൺ ആക്കിയാൽ 36 + 9 = 45 എന്നും, ഓഫ് ആക്കിയാൽ ആകെ 45 മാത്രവും കാണിക്കും</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.showSubMarksInReport !== false}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, showSubMarksInReport: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                />
-              </label>
-
-            </div>
-          </div>
-
-          {/* SUB-SECTION F1: STUDENT SEARCH & SELECTION METHOD */}
-          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-            <div>
-              <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
-                സ്റ്റുഡന്റ് സെർച്ച് & സെലക്ഷൻ രീതി (Student Search & Selection Method):
-              </label>
-              <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                രക്ഷിതാക്കൾ പബ്ലിക് പോർട്ടലിൽ പ്രവേശിക്കുമ്പോൾ കുട്ടിയെ തിരഞ്ഞെടുക്കേണ്ട രീതി നിശ്ചയിക്കുക (ഡിഫോൾട്ട്: ഡ്രോപ്ഡൗൺ ലിസ്റ്റ്):
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {[
-                {
-                  id: "dropdown",
-                  label: "1. ഡ്രോപ്ഡൗൺ ലിസ്റ്റ് (Dropdown List)",
-                  badge: "Default",
-                  desc: "ക്ലാസ്സ് തിരഞ്ഞെടുത്ത ശേഷം ലിസ്റ്റിൽ നിന്ന് കുട്ടിയുടെ പേര് ഡ്രോപ്ഡൗൺ വഴി തിരഞ്ഞെടുക്കാം."
-                },
-                {
-                  id: "live_search",
-                  label: "2. പേര് / അഡ്മിഷൻ (രജിസ്റ്റർ) നമ്പർ ലൈവ് സെർച്ച്",
-                  desc: "കുട്ടിയുടെ പേര് അല്ലെങ്കിൽ അഡ്മിഷൻ (രജിസ്റ്റർ) നമ്പർ ടൈപ്പ് ചെയ്ത് ലൈവായി സെർച്ച് ചെയ്യാം."
-                },
-                {
-                  id: "all",
-                  label: "3. എല്ലാ സെർച്ച് രീതികളും (All Search Methods)",
-                  desc: "ഡ്രോപ്ഡൗൺ ലിസ്റ്റും പേര്/അഡ്മിഷൻ നമ്പർ ലൈവ് സെർച്ചും ഒരുമിച്ച് ലഭിക്കും."
-                }
-              ].map(srcOpt => {
-                const isSelected = (examSettings.publicSearchMethod || "dropdown") === srcOpt.id;
-                return (
-                  <button
-                    key={srcOpt.id}
-                    type="button"
-                    onClick={() => applySettingsToResults({ ...examSettings, publicSearchMethod: srcOpt.id as any })}
-                    className={`p-3.5 rounded-2xl text-left border space-y-1 transition cursor-pointer ${
-                      isSelected
-                        ? (isDark ? "bg-purple-950/70 border-purple-400 text-white shadow" : "bg-purple-50 border-purple-500 text-purple-950 shadow-md")
-                        : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
-                    }`}
-                  >
-                    <div className={`font-bold text-xs flex items-center justify-between ${
-                      isSelected ? (isDark ? "text-white" : "text-purple-950") : (isDark ? "text-white" : "text-slate-800")
-                    }`}>
-                      <span className="flex items-center gap-1.5">
-                        <span>{srcOpt.label}</span>
-                        {srcOpt.badge && (
-                          <span className="text-[9px] font-black px-1.5 py-0.2 bg-purple-600 text-white rounded">
-                            {srcOpt.badge}
-                          </span>
-                        )}
-                      </span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-purple-600" />}
-                    </div>
-                    <p className={`text-[10px] leading-relaxed ${isDark ? "text-slate-400" : "text-slate-600"}`}>{srcOpt.desc}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* SUB-SECTION F2: PARENT SECURITY & VERIFICATION (CENTRAL HUB SYNCED) */}
-          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-            <div className={`p-4 rounded-2xl border space-y-3 ${
-              isDark ? "bg-purple-950/30 border-purple-800" : "bg-purple-50/70 border-purple-200"
-            }`}>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-start gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <KeyRound className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`font-black text-xs uppercase tracking-wider ${isDark ? "text-purple-200" : "text-purple-950"}`}>
-                        രക്ഷിതാക്കളുടെ സുരക്ഷാ പരിശോധന (Parent Security & Verification)
-                      </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
-                        സെൻട്രൽ ഹബ്ബ് സിങ്ക്
-                      </span>
-                    </div>
-                    <p className={`text-[11px] mt-0.5 ${isDark ? "text-purple-300" : "text-purple-800"}`}>
-                      പബ്ലിക് ലിങ്കിലൂടെ പ്രവേശിക്കുമ്പോൾ രക്ഷിതാക്കൾക്കുള്ള ലോഗിൻ പരിശോധന സെൻട്രൽ ഹബ്ബ് പ്രൊഫൈലിൽ നിന്നാണ് തത്സമയം നിയന്ത്രിക്കുന്നത്.
-                    </p>
-                  </div>
-                </div>
-
-                {onOpenCentralHub && (
-                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-                    <button
-                      type="button"
-                      onClick={() => onOpenCentralHub({ tab: "madrasa", section: "security" })}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <span>PIN സുരക്ഷ മാറ്റുക (03)</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenCentralHub({ tab: "madrasa", section: "teams" })}
-                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 hover:bg-purple-50 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <span>ടീം സ്കോർബോർഡ് (04)</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* ACTIVE SECURITY STATUS CARD */}
-              {(() => {
-                const effectivePinSource: StudentPinSourceType = propStudentPinSource || examSettings.studentPinSource || "dob";
-                const pinSourceLabels: Record<StudentPinSourceType, { label: string; desc: string }> = {
-                  dob: { label: "ജനനത്തീയതി (DOB) - ഡിഫോൾട്ട്", desc: "കലണ്ടറിൽ നിന്ന് കുട്ടിയുടെ ജനനത്തീയതി തിരഞ്ഞെടുത്ത് ഫലം കാണാം" },
-                  aadhaar_last6: { label: "ആധാർ അവസാന 6 അക്കം", desc: "കുട്ടിയുടെ ആധാർ നമ്പറിന്റെ അവസാന 6 അക്കങ്ങൾ നൽകി ഫലം കാണാം" },
-                  aadhaar_last4: { label: "ആധാർ അവസാന 4 അക്കം", desc: "കുട്ടിയുടെ ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കങ്ങൾ നൽകി ഫലം കാണാം" },
-                  adm_no: { label: "അഡ്മിഷൻ നമ്പർ (Adm No)", desc: "കുട്ടിയുടെ മദ്റസ അഡ്മിഷൻ / റോൾ നമ്പർ നൽകി ഫലം കാണാം" },
-                  custom_pin: { label: "വ്യക്തിഗത കസ്റ്റം PIN", desc: "ഓരോ കുട്ടിക്കും ഉസ്താദ് നൽകുന്ന പ്രത്യേക PIN നമ്പർ നൽകി ഫലം കാണാം" },
-                  open_access: { label: "പാസ്‌വേഡ് ആവശ്യമില്ല (ഓപ്പൺ ആക്സസ്)", desc: "പാസ്‌വേഡോ PIN കോഡോ ഇല്ലാതെ ഡ്രോപ്ഡൗണിൽ നിന്ന് സെലക്ട് ചെയ്ത് നേരിട്ട് ഫലം കാണാം" },
-                };
-                const currentInfo = pinSourceLabels[effectivePinSource] || pinSourceLabels.dob;
-
-                return (
-                  <div className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                    isDark ? "bg-slate-900/90 border-slate-700" : "bg-white border-purple-200 shadow-2xs"
-                  }`}>
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        നിലവിലെ ആക്റ്റീവ് ലോഗിൻ രീതി:
-                      </div>
-                      <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
-                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{currentInfo.label}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        {currentInfo.desc}
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <span className={`text-[11px] font-mono font-bold px-2 py-1 rounded-lg border ${
-                        effectivePinSource === "open_access"
-                          ? "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300"
-                          : "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300"
-                      }`}>
-                        {effectivePinSource === "open_access" ? "No Password" : "PIN Active"}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <p className={`text-[11px] leading-relaxed italic ${isDark ? "text-purple-300/80" : "text-purple-900/80"}`}>
-                * സുരക്ഷാ രീതിയിൽ (DOB, ആധാർ, അഡ്മിഷൻ നമ്പർ, ഓപ്പൺ ആക്സസ്) മാറ്റം വരുത്താൻ സെൻട്രൽ ഹബ്ബിലെ &ldquo;മദ്റസ&rdquo; പ്രൊഫൈൽ ടാബ് സന്ദർശിക്കുക.
-              </p>
-            </div>
-
-                {/* STRICT SINGLE-POLICY REQUIREMENT NOTE */}
-                <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${
-                  isDark ? "bg-slate-950/90 border-amber-700/50 text-amber-200" : "bg-amber-50/90 border-amber-200 text-amber-950"
-                }`}>
-                  <div className="font-extrabold flex items-center gap-1.5 text-xs">
-                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>ആധാർ നമ്പറോ ജനനത്തീയതിയോ (DOB) ഡാറ്റയിൽ ഇല്ലെങ്കിൽ ശ്രദ്ധിക്കേണ്ടത്:</span>
-                  </div>
-                  <p className="text-[11px] leading-relaxed opacity-90">
-                    സെൻട്രൽ ഹബ്ബിൽ തിരഞ്ഞെടുത്ത <strong>നിലവിലെ പോളിസി പ്രകാരമുള്ള വിവരം</strong> (ഉദാ: പൂർണ്ണ ജനനത്തീയതി അല്ലെങ്കിൽ ആധാർ നമ്പർ) മാത്രമേ രക്ഷിതാക്കൾക്ക് ലോഗിൻ ചെയ്യാൻ സ്വീകരിക്കുകയുള്ളൂ. ഏതെങ്കിലും കുട്ടിയുടെ വിവരം ബ്ലാങ്കാണെങ്കിൽ അധ്യാപകനോ സദർ ഉസ്താദോ അത് ചേർക്കുകയോ ആ കുട്ടിക്ക് താഴെ കാണുന്ന പട്ടികയിൽ നിന്ന് കസ്റ്റം PIN നൽകുകയോ ചെയ്യുക.
-                  </p>
-                </div>
-
-                {/* INDIVIDUAL STUDENT CUSTOM PIN MANAGER TABLE */}
-                <div className={`p-3.5 rounded-xl border space-y-3 ${
-                  isDark ? "bg-slate-950/90 border-slate-800" : "bg-white border-purple-200"
-                }`}>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h5 className={`text-xs font-extrabold flex items-center gap-1.5 ${isDark ? "text-white" : "text-slate-900"}`}>
-                        <KeyRound className="w-3.5 h-3.5 text-purple-600" />
-                        <span>ഓരോ കുട്ടിക്കും കസ്റ്റം PIN നൽകുക / പരിശോധിക്കുക ({selectedClass}):</span>
-                      </h5>
-                      <p className="text-[10px] text-slate-500 mt-0.5">
-                        ഏതെങ്കിലും കുട്ടിക്ക് പ്രത്യേക കസ്റ്റം PIN നൽകണമെങ്കിൽ താഴെ ആ കുട്ടിയുടെ പേരിന് നേരെയുള്ള കസ്റ്റം PIN ബോക്സിൽ ടൈപ്പ് ചെയ്യുക. (മാർക്ക് എൻട്രി ടേബിളിലും പേരിന് താഴെ കസ്റ്റം PIN മാറ്റാൻ സൗകര്യമുണ്ട്).
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={handleGenerateRandomCustomPins}
-                        className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] transition cursor-pointer shadow-2xs"
-                      >
-                        🎲 എല്ലാ കുട്ടികൾക്കും 4-അക്ക കസ്റ്റം PIN ഉണ്ടാക്കുക
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleClearCustomPinsInClass}
-                        className={`px-2.5 py-1.5 rounded-lg font-bold text-[10px] border transition cursor-pointer ${
-                          isDark ? "bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800" : "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200"
-                        }`}
-                      >
-                        ↺ ഓട്ടോമാറ്റിക് PIN-ലേക്ക് റീസെറ്റ് ചെയ്യുക
-                      </button>
-                    </div>
-                  </div>
-
-                  {currentClassStudents.length > 0 && (
-                    <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                      <table className="w-full text-left border-collapse text-[11px]">
-                        <thead>
-                          <tr className={isDark ? "bg-slate-900 text-slate-400 border-b border-slate-800" : "bg-slate-100 text-slate-700 border-b border-slate-200"}>
-                            <th className="p-2 font-bold">Adm No</th>
-                            <th className="p-2 font-bold">കുട്ടിയുടെ പേര്</th>
-                            <th className="p-2 font-bold">ആധാർ / DOB</th>
-                            <th className="p-2 font-bold">നിലവിലെ Active PIN</th>
-                            <th className="p-2 font-bold">കസ്റ്റം PIN നൽകാൻ (Custom PIN)</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                          {currentClassStudents.map(st => {
-                            const pinInfo = getEffectiveStudentPinInfo(st, propStudentPinSource || examSettings.studentPinSource || "dob");
-                            return (
-                              <tr key={st.studentId} className={isDark ? "hover:bg-slate-900/50" : "hover:bg-slate-50"}>
-                                <td className="p-2 font-mono font-bold">{st.admissionNumber}</td>
-                                <td className="p-2 font-bold">{st.name}</td>
-                                <td className="p-2 font-mono text-[10px] opacity-80">
-                                  <div>Aadhaar: {st.aadhaar ? `...${st.aadhaar.replace(/\D/g, "").slice(-4)}` : <span className="text-amber-500 font-bold">ഇല്ല (Missing)</span>}</div>
-                                  <div>DOB: {st.dob ? formatDobReadable(st.dob) : <span className="text-amber-500 font-bold">ഇല്ല (Missing)</span>}</div>
-                                </td>
-                                <td className="p-2">
-                                  <span className={`font-mono font-black px-2 py-0.5 rounded text-xs ${
-                                    pinInfo.isCustom
-                                      ? "bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40"
-                                      : pinInfo.isFallback
-                                      ? "bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/40"
-                                      : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40"
-                                  }`}>
-                                    {pinInfo.pinValue}
-                                  </span>
-                                  <div className="text-[9px] opacity-75 mt-0.5">{pinInfo.sourceLabelMl}</div>
-                                </td>
-                                <td className="p-2">
-                                  <input
-                                    type="text"
-                                    value={st.customPin || ""}
-                                    onChange={(e) => handleStudentCustomPinChange(st.studentId, e.target.value)}
-                                    placeholder="കസ്റ്റം PIN ടൈപ്പ് ചെയ്യുക..."
-                                    className={`w-36 px-2 py-1 rounded-lg text-xs font-mono font-bold border outline-none ${
-                                      isDark ? "bg-slate-900 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
-                                    }`}
-                                  />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-          {/* SUB-SECTION F3: DEDICATED CAPTCHA TOGGLE */}
-          <div className={`pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-            <div className={`p-4 rounded-2xl border transition ${
-              isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-white border-slate-200 shadow-xs hover:border-slate-300"
-            }`}>
-              <label className="flex items-center justify-between cursor-pointer">
-                <div>
-                  <span className={`text-xs font-extrabold block ${isDark ? "text-white" : "text-slate-900"}`}>
-                    ലളിതമായ ക്യാപ്‌ച കോഡ് (Simple Captcha) നിർബന്ധമാക്കുക
-                  </span>
-                  <span className={`text-[11px] block mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                    4 അക്ക സുരക്ഷാ നമ്പർ അടിച്ച് സ്ഥിരീകരിച്ച ശേഷം മാത്രം റിസൾട്ട് തുറക്കുക (ഓഫ് / ഓൺ ആക്കാം)
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={examSettings.requireCaptcha}
-                  onChange={(e) => applySettingsToResults({ ...examSettings, requireCaptcha: e.target.checked })}
-                  className="w-5 h-5 accent-purple-600 rounded cursor-pointer shrink-0"
-                />
-              </label>
-            </div>
-          </div>
-        </div>
-        )}
-
-          {/* CARD 6: SCHEDULE RELEASE & CLASS-WISE PUBLISHING */}
+          {/* 3. SCHEDULE RELEASE & CLASS-WISE PUBLISHING */}
           {(settingsSubTab === "scheduling" || settingsSubTab === "all") && (
             <div className={`p-6 rounded-2xl border space-y-6 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                 <div className="flex items-center gap-2">
-                  <span className="p-2 bg-purple-100 text-purple-800 rounded-xl">⏳</span>
+                  <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">⏳</span>
                   <div>
                     <h4 className="font-bold text-sm text-slate-900 dark:text-white">
-                      പരീക്ഷാ ഫലപ്രഖ്യാപനം & ക്ലാസ്സ് തിരിച്ചുള്ള പബ്ലിഷിംഗ് (Schedule Release & Class-wise Publishing)
+                      3. ഫലപ്രഖ്യാപന ഷെഡ്യൂളും ക്ലാസ്സ് പബ്ലിഷിംഗും
                     </h4>
                     <p className="text-xs text-slate-500">
                       നിർദ്ദിഷ്ട സമയത്ത് ഫലം ഓട്ടോമാറ്റിക് ആയി പുറത്തുവിടാനും, ഓരോ ക്ലാസ്സിന്റെയും ഫലം പ്രത്യേകം പബ്ലിഷ് / അൺപബ്ലിഷ് ചെയ്യാനും സാധിക്കും.
@@ -6910,9 +6427,9 @@ ${portalUrl}
                       type="checkbox"
                       checked={examSettings.scheduleEnabled}
                       onChange={(e) => applySettingsToResults({ ...examSettings, scheduleEnabled: e.target.checked })}
-                      className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
+                      className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
                     />
-                    <span className={`text-xs font-bold ${examSettings.scheduleEnabled ? "text-purple-600 dark:text-purple-400" : (isDark ? "text-slate-400" : "text-slate-500")}`}>
+                    <span className={`text-xs font-bold ${examSettings.scheduleEnabled ? "text-emerald-600 dark:text-emerald-400" : (isDark ? "text-slate-400" : "text-slate-500")}`}>
                       {examSettings.scheduleEnabled ? "ഷെഡ്യൂളിംഗ് ഓൺ" : "ഷെഡ്യൂളിംഗ് ഓഫ്"}
                     </span>
                   </label>
@@ -6937,7 +6454,7 @@ ${portalUrl}
                             applySettingsToResults({ ...examSettings, scheduledPublishTime: isoStr });
                           }}
                           className={`w-full min-h-[44px] border p-2.5 rounded-xl font-mono font-bold outline-none text-xs ${
-                            isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                            isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                           }`}
                         />
                       </div>
@@ -6952,7 +6469,7 @@ ${portalUrl}
                           onChange={(e) => applySettingsToResults({ ...examSettings, countdownTitle: e.target.value })}
                           placeholder="ഉദാ: വാർഷിക പരീക്ഷാ ഫലപ്രഖ്യാപനം"
                           className={`w-full min-h-[44px] border p-2.5 rounded-xl font-bold outline-none text-xs ${
-                            isDark ? "bg-slate-950 border-slate-700 text-white focus:border-purple-500" : "bg-white border-slate-300 text-slate-900 focus:border-purple-600"
+                            isDark ? "bg-slate-950 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
                           }`}
                         />
                       </div>
@@ -6960,7 +6477,7 @@ ${portalUrl}
 
                     {examSettings.scheduledPublishTime && (
                       <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
-                        isDark ? "bg-slate-950/70 border-slate-800" : "bg-purple-50/60 border-purple-200/80"
+                        isDark ? "bg-slate-950/70 border-slate-800" : "bg-emerald-50/60 border-emerald-200/80"
                       }`}>
                         <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
                           പ്രഖ്യാപന സമയം: <span className="font-mono">{formatDeadlineDisplayMl(examSettings.scheduledPublishTime)}</span>
@@ -7072,7 +6589,7 @@ ${portalUrl}
                     isDark ? "bg-slate-950 border-slate-800 text-slate-300" : "bg-slate-50 border-slate-200 text-slate-700"
                   }`}>
                     <span>ആകെ ക്ലാസ്സുകൾ:</span>
-                    <span className="font-mono text-purple-600 dark:text-purple-400">{allClassesWithData.length}</span>
+                    <span className="font-mono text-emerald-600 dark:text-emerald-400">{allClassesWithData.length}</span>
                   </div>
                   <div className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 font-bold ${
                     isDark ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300" : "bg-emerald-50 border-emerald-200 text-emerald-800"
@@ -7109,7 +6626,7 @@ ${portalUrl}
                               {studentCount > 0 ? `${studentCount} വിദ്യാർത്ഥികൾ` : "കുട്ടികളെ ചേർത്തിട്ടില്ല"}
                             </span>
                             {resultsData.classSubmissions?.[cls]?.status === "submitted_locked" && (
-                              <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 block mt-0.5">
+                              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5">
                                 🔒 സബ്മിറ്റ് & ലോക്ക് ചെയ്തു
                               </span>
                             )}
@@ -7157,14 +6674,520 @@ ${portalUrl}
             </div>
           )}
 
-          {/* CARD 5: CLASS-WISE TOTAL WORKING DAYS CONFIGURATION */}
+          {/* 4. PARENT PORTAL DISPLAY & SECURITY PIN */}
+          {(settingsSubTab === "portal_security" || settingsSubTab === "all") && (
+            <div className={`p-6 rounded-2xl border space-y-6 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
+            <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="p-2 bg-sky-100 text-sky-800 rounded-xl">🔒</span>
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">4. രക്ഷിതാക്കളുടെ പോർട്ടൽ & സുരക്ഷാ പിൻ</h4>
+                  <p className="text-xs text-slate-500">രക്ഷിതാക്കൾക്കുള്ള ഡിസ്‌പ്ലേ മോഡുകൾ, സെക്യൂരിറ്റി PIN, കോളം കണ്ട്രോളുകൾ, ഷെഡ്യൂൾഡ് റിലീസ്.</p>
+                </div>
+              </div>
+            </div>
+
+            {/* SECTION D: PARENT DISPLAY MODE */}
+            <div className="space-y-3">
+              <div>
+                <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
+                  രക്ഷിതാക്കൾക്ക് ഫലം കാണിക്കുന്ന രീതി (Parent Result Display Mode):
+                </label>
+                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                  ചില മദ്റസകളിൽ കുട്ടികളുടെ മാർക്ക് രക്ഷിതാക്കൾക്ക് കാണിക്കാതെ പാസ്സ് / തോൽവി മാത്രം നൽകാൻ താല്പര്യപ്പെടാറുണ്ട്:
+                </p>
+              </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              
+              {/* MODE 1: MARKS AND GRADES */}
+              <button
+                type="button"
+                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "marks_and_grades" })}
+                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
+                  examSettings.displayMode === "marks_and_grades"
+                    ? (isDark ? "bg-emerald-950/80 border-emerald-400 text-white shadow-lg" : "bg-emerald-50 border-emerald-500 text-emerald-950 shadow-md")
+                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
+                }`}
+              >
+                <div className={`font-extrabold text-xs flex items-center justify-between ${
+                  examSettings.displayMode === "marks_and_grades" ? (isDark ? "text-white" : "text-emerald-950") : (isDark ? "text-white" : "text-slate-800")
+                }`}>
+                  <span>മാർക്കുകളും ഗ്രേഡും (Full Marks)</span>
+                  {examSettings.displayMode === "marks_and_grades" && <Check className="w-4 h-4 text-emerald-600" />}
+                </div>
+                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                  നേടിയ മാർക്ക്, മാക്സിമം മാർക്ക്, പാസ്സ് മാർക്ക്, ഗ്രേഡ്, ശതമാനം എല്ലാം വിശദമായി കാണിക്കും.
+                </p>
+              </button>
+
+              {/* MODE 2: PASS / FAIL ONLY */}
+              <button
+                type="button"
+                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "pass_fail_only" })}
+                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
+                  examSettings.displayMode === "pass_fail_only"
+                    ? (isDark ? "bg-emerald-950/80 border-emerald-400 text-white shadow-lg" : "bg-emerald-50 border-emerald-500 text-emerald-950 shadow-md")
+                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
+                }`}
+              >
+                <div className={`font-extrabold text-xs flex items-center justify-between ${
+                  examSettings.displayMode === "pass_fail_only" ? (isDark ? "text-white" : "text-emerald-950") : (isDark ? "text-white" : "text-slate-800")
+                }`}>
+                  <span>പാസ്സ് / തോൽവി മാത്രം (Pass/Fail Only)</span>
+                  {examSettings.displayMode === "pass_fail_only" && <Check className="w-4 h-4 text-emerald-600" />}
+                </div>
+                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                  മാർക്കുകളുടെ എണ്ണം കാണിക്കില്ല. കുട്ടി പാസ്സായോ തോറ്റോ എന്ന് മാത്രം രക്ഷിതാക്കൾക്ക് അറിയാം.
+                </p>
+              </button>
+
+              {/* MODE 3: GRADES ONLY */}
+              <button
+                type="button"
+                onClick={() => applySettingsToResults({ ...examSettings, displayMode: "grades_only" })}
+                className={`p-4 rounded-2xl text-left border space-y-1.5 transition cursor-pointer ${
+                  examSettings.displayMode === "grades_only"
+                    ? (isDark ? "bg-emerald-950/80 border-emerald-400 text-white shadow-lg" : "bg-emerald-50 border-emerald-500 text-emerald-950 shadow-md")
+                    : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
+                }`}
+              >
+                <div className={`font-extrabold text-xs flex items-center justify-between ${
+                  examSettings.displayMode === "grades_only" ? (isDark ? "text-white" : "text-emerald-950") : (isDark ? "text-white" : "text-slate-800")
+                }`}>
+                  <span>ഗ്രേഡ് മാത്രം (Grades Only)</span>
+                  {examSettings.displayMode === "grades_only" && <Check className="w-4 h-4 text-emerald-600" />}
+                </div>
+                <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                  മാർക്കുകളുടെ നമ്പർ കാണിക്കാതെ ഗ്രേഡുകളും (A+, A, B, C, D) പാസ്സ്/ഫെയിലും മാത്രം കാണിക്കും.
+                </p>
+              </button>
+
+            </div>
+          </div>
+
+          {/* SECTION E: PUBLIC DISPLAY & COLUMN VISIBILITY CONTROLS */}
+          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+            <div>
+              <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
+                പബ്ലിക് പോർട്ടൽ ഹെഡ്ഡറുകൾ & വിവരങ്ങളുടെ നിയന്ത്രണം (Public Header & Column Controls):
+              </label>
+              <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                രക്ഷിതാക്കൾക്ക് പബ്ലിക് ലിങ്കിൽ ഏതൊക്കെ വിവരങ്ങൾ കാണിക്കണം, ഏതൊക്കെ മറച്ചുവെക്കണം എന്ന് ഇവിടെ നിയന്ത്രിക്കാം:
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              
+              {/* TOGGLE PERCENTAGE */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ശതമാനം % കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>പബ്ലിക് കാർഡിൽ ആകെ ശതമാനം പ്രദർശിപ്പിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showPercentage}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showPercentage: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* TOGGLE RANK */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ക്ലാസ്സ് റാങ്ക് കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>കുട്ടിയുടെ ക്ലാസ്സ് റാങ്ക് (#1, #2...) കാണിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showRank}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showRank: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* TOGGLE ATTENDANCE */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ഹാജർ നില കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>കുട്ടിയുടെ ഹാജർ വിവരങ്ങൾ രക്ഷിതാക്കൾക്ക് കാണിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showAttendance}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showAttendance: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* TOGGLE TOTAL MARKS */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>ആകെ മാർക്ക് കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ആകെ നേടിയ മാർക്കും ആകെ മാർക്കും കാണിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showTotalMarks}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showTotalMarks: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* TOGGLE SUBJECT MARKS TABLE */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>വിഷയ പട്ടിക കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ഓരോ വിഷയത്തിന്റെയും വിശദ പട്ടിക കാണിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showSubjectMarks}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showSubjectMarks: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* MANUAL TOGGLE: ANNUAL EXAM SPLIT MARKS (e.g. Fiqh 40 + CE 10) */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>വാർഷിക പരീക്ഷാ സബ്-മാർക്ക് (CE 40+10)</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>വാർഷിക പരീക്ഷയ്ക്ക് മാത്രമായി സെറ്റ് ചെയ്ത സബ്-മാർക്കുകൾ (ഉദാ: ഫിഖ്ഹ് CE) മാനുവലായി ഓൺ ചെയ്യുക</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(examSettings.enableAnnualSplitMarks)}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, enableAnnualSplitMarks: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+              {/* MANUAL TOGGLE: SHOW SPLIT BREAKDOWN IN REPORT / PROGRESS CARD */}
+              <label className={`flex items-center justify-between p-3.5 border rounded-2xl cursor-pointer transition ${
+                isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-slate-50 border-slate-200 hover:border-slate-300"
+              }`}>
+                <div>
+                  <span className={`text-xs font-bold block ${isDark ? "text-white" : "text-slate-900"}`}>റിപ്പോർട്ടിൽ ഉപ-മാർക്ക് (40+10) പ്രത്യേകം കാണിക്കുക</span>
+                  <span className={`text-[11px] block ${isDark ? "text-slate-400" : "text-slate-500"}`}>ഓൺ ആക്കിയാൽ 36 + 9 = 45 എന്നും, ഓഫ് ആക്കിയാൽ ആകെ 45 മാത്രവും കാണിക്കും</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.showSubMarksInReport !== false}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, showSubMarksInReport: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              </label>
+
+            </div>
+          </div>
+
+          {/* SUB-SECTION F1: STUDENT SEARCH & SELECTION METHOD */}
+          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+            <div>
+              <label className={`block font-extrabold text-xs uppercase tracking-wider ${isDark ? "text-slate-200" : "text-slate-800"}`}>
+                സ്റ്റുഡന്റ് സെർച്ച് & സെലക്ഷൻ രീതി (Student Search & Selection Method):
+              </label>
+              <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                രക്ഷിതാക്കൾ പബ്ലിക് പോർട്ടലിൽ പ്രവേശിക്കുമ്പോൾ കുട്ടിയെ തിരഞ്ഞെടുക്കേണ്ട രീതി നിശ്ചയിക്കുക (ഡിഫോൾട്ട്: ഡ്രോപ്ഡൗൺ ലിസ്റ്റ്):
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[
+                {
+                  id: "dropdown",
+                  label: "1. ഡ്രോപ്ഡൗൺ ലിസ്റ്റ് (Dropdown List)",
+                  badge: "Default",
+                  desc: "ക്ലാസ്സ് തിരഞ്ഞെടുത്ത ശേഷം ലിസ്റ്റിൽ നിന്ന് കുട്ടിയുടെ പേര് ഡ്രോപ്ഡൗൺ വഴി തിരഞ്ഞെടുക്കാം."
+                },
+                {
+                  id: "live_search",
+                  label: "2. പേര് / അഡ്മിഷൻ (രജിസ്റ്റർ) നമ്പർ ലൈവ് സെർച്ച്",
+                  desc: "കുട്ടിയുടെ പേര് അല്ലെങ്കിൽ അഡ്മിഷൻ (രജിസ്റ്റർ) നമ്പർ ടൈപ്പ് ചെയ്ത് ലൈവായി സെർച്ച് ചെയ്യാം."
+                },
+                {
+                  id: "all",
+                  label: "3. എല്ലാ സെർച്ച് രീതികളും (All Search Methods)",
+                  desc: "ഡ്രോപ്ഡൗൺ ലിസ്റ്റും പേര്/അഡ്മിഷൻ നമ്പർ ലൈവ് സെർച്ചും ഒരുമിച്ച് ലഭിക്കും."
+                }
+              ].map(srcOpt => {
+                const isSelected = (examSettings.publicSearchMethod || "dropdown") === srcOpt.id;
+                return (
+                  <button
+                    key={srcOpt.id}
+                    type="button"
+                    onClick={() => applySettingsToResults({ ...examSettings, publicSearchMethod: srcOpt.id as any })}
+                    className={`p-3.5 rounded-2xl text-left border space-y-1 transition cursor-pointer ${
+                      isSelected
+                        ? (isDark ? "bg-emerald-950/70 border-emerald-400 text-white shadow" : "bg-emerald-50 border-emerald-500 text-emerald-950 shadow-md")
+                        : (isDark ? "bg-slate-950 border-slate-800 text-slate-400 hover:text-white" : "bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900")
+                    }`}
+                  >
+                    <div className={`font-bold text-xs flex items-center justify-between ${
+                      isSelected ? (isDark ? "text-white" : "text-emerald-950") : (isDark ? "text-white" : "text-slate-800")
+                    }`}>
+                      <span className="flex items-center gap-1.5">
+                        <span>{srcOpt.label}</span>
+                        {srcOpt.badge && (
+                          <span className="text-[11px] font-black px-1.5 py-0.2 bg-emerald-600 text-white rounded">
+                            {srcOpt.badge}
+                          </span>
+                        )}
+                      </span>
+                      {isSelected && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+                    </div>
+                    <p className={`text-[11px] leading-relaxed ${isDark ? "text-slate-400" : "text-slate-600"}`}>{srcOpt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* SUB-SECTION F2: PARENT SECURITY & VERIFICATION (CENTRAL HUB SYNCED) */}
+          <div className={`space-y-3 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+            <div className={`p-4 rounded-2xl border space-y-3 ${
+              isDark ? "bg-emerald-950/30 border-emerald-800" : "bg-emerald-50/70 border-emerald-200"
+            }`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <KeyRound className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`font-black text-xs uppercase tracking-wider ${isDark ? "text-emerald-200" : "text-emerald-950"}`}>
+                        രക്ഷിതാക്കളുടെ സുരക്ഷാ പരിശോധന (Parent Security & Verification)
+                      </span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                        സെൻട്രൽ ഹബ്ബ് സിങ്ക്
+                      </span>
+                    </div>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? "text-emerald-300" : "text-emerald-800"}`}>
+                      പബ്ലിക് ലിങ്കിലൂടെ പ്രവേശിക്കുമ്പോൾ രക്ഷിതാക്കൾക്കുള്ള ലോഗിൻ പരിശോധന സെൻട്രൽ ഹബ്ബ് പ്രൊഫൈലിൽ നിന്നാണ് തത്സമയം നിയന്ത്രിക്കുന്നത്.
+                    </p>
+                  </div>
+                </div>
+
+                {onOpenCentralHub && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCentralHub({ tab: "madrasa", section: "security" })}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <span>PIN സുരക്ഷ മാറ്റുക (03)</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCentralHub({ tab: "madrasa", section: "teams" })}
+                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>ടീം സ്കോർബോർഡ് (04)</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* ACTIVE SECURITY STATUS CARD */}
+              {(() => {
+                const effectivePinSource: StudentPinSourceType = propStudentPinSource || examSettings.studentPinSource || "dob";
+                const pinSourceLabels: Record<StudentPinSourceType, { label: string; desc: string }> = {
+                  dob: { label: "ജനനത്തീയതി (DOB) - ഡിഫോൾട്ട്", desc: "കലണ്ടറിൽ നിന്ന് കുട്ടിയുടെ ജനനത്തീയതി തിരഞ്ഞെടുത്ത് ഫലം കാണാം" },
+                  aadhaar_last6: { label: "ആധാർ അവസാന 6 അക്കം", desc: "കുട്ടിയുടെ ആധാർ നമ്പറിന്റെ അവസാന 6 അക്കങ്ങൾ നൽകി ഫലം കാണാം" },
+                  aadhaar_last4: { label: "ആധാർ അവസാന 4 അക്കം", desc: "കുട്ടിയുടെ ആധാർ നമ്പറിന്റെ അവസാന 4 അക്കങ്ങൾ നൽകി ഫലം കാണാം" },
+                  adm_no: { label: "അഡ്മിഷൻ നമ്പർ (Adm No)", desc: "കുട്ടിയുടെ മദ്റസ അഡ്മിഷൻ / റോൾ നമ്പർ നൽകി ഫലം കാണാം" },
+                  custom_pin: { label: "വ്യക്തിഗത കസ്റ്റം PIN", desc: "ഓരോ കുട്ടിക്കും ഉസ്താദ് നൽകുന്ന പ്രത്യേക PIN നമ്പർ നൽകി ഫലം കാണാം" },
+                  open_access: { label: "പാസ്‌വേഡ് ആവശ്യമില്ല (ഓപ്പൺ ആക്സസ്)", desc: "പാസ്‌വേഡോ PIN കോഡോ ഇല്ലാതെ ഡ്രോപ്ഡൗണിൽ നിന്ന് സെലക്ട് ചെയ്ത് നേരിട്ട് ഫലം കാണാം" },
+                };
+                const currentInfo = pinSourceLabels[effectivePinSource] || pinSourceLabels.dob;
+
+                return (
+                  <div className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                    isDark ? "bg-slate-900/90 border-slate-700" : "bg-white border-emerald-200 shadow-2xs"
+                  }`}>
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        നിലവിലെ ആക്റ്റീവ് ലോഗിൻ രീതി:
+                      </div>
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{currentInfo.label}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        {currentInfo.desc}
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <span className={`text-[11px] font-mono font-bold px-2 py-1 rounded-lg border ${
+                        effectivePinSource === "open_access"
+                          ? "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300"
+                          : "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300"
+                      }`}>
+                        {effectivePinSource === "open_access" ? "No Password" : "PIN Active"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <p className={`text-[11px] leading-relaxed italic ${isDark ? "text-emerald-300/80" : "text-emerald-900/80"}`}>
+                * സുരക്ഷാ രീതിയിൽ (DOB, ആധാർ, അഡ്മിഷൻ നമ്പർ, ഓപ്പൺ ആക്സസ്) മാറ്റം വരുത്താൻ സെൻട്രൽ ഹബ്ബിലെ &ldquo;മദ്റസ&rdquo; പ്രൊഫൈൽ ടാബ് സന്ദർശിക്കുക.
+              </p>
+            </div>
+
+                {/* STRICT SINGLE-POLICY REQUIREMENT NOTE */}
+                <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                  isDark ? "bg-slate-950/90 border-amber-700/50 text-amber-200" : "bg-amber-50/90 border-amber-200 text-amber-950"
+                }`}>
+                  <div className="font-extrabold flex items-center gap-1.5 text-xs">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>ആധാർ നമ്പറോ ജനനത്തീയതിയോ (DOB) ഡാറ്റയിൽ ഇല്ലെങ്കിൽ ശ്രദ്ധിക്കേണ്ടത്:</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">
+                    സെൻട്രൽ ഹബ്ബിൽ തിരഞ്ഞെടുത്ത <strong>നിലവിലെ പോളിസി പ്രകാരമുള്ള വിവരം</strong> (ഉദാ: പൂർണ്ണ ജനനത്തീയതി അല്ലെങ്കിൽ ആധാർ നമ്പർ) മാത്രമേ രക്ഷിതാക്കൾക്ക് ലോഗിൻ ചെയ്യാൻ സ്വീകരിക്കുകയുള്ളൂ. ഏതെങ്കിലും കുട്ടിയുടെ വിവരം ബ്ലാങ്കാണെങ്കിൽ അധ്യാപകനോ സദർ ഉസ്താദോ അത് ചേർക്കുകയോ ആ കുട്ടിക്ക് താഴെ കാണുന്ന പട്ടികയിൽ നിന്ന് കസ്റ്റം PIN നൽകുകയോ ചെയ്യുക.
+                  </p>
+                </div>
+
+                {/* INDIVIDUAL STUDENT CUSTOM PIN MANAGER TABLE */}
+                <div className={`p-3.5 rounded-xl border space-y-3 ${
+                  isDark ? "bg-slate-950/90 border-slate-800" : "bg-white border-emerald-200"
+                }`}>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h5 className={`text-xs font-extrabold flex items-center gap-1.5 ${isDark ? "text-white" : "text-slate-900"}`}>
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>ഓരോ കുട്ടിക്കും കസ്റ്റം PIN നൽകുക / പരിശോധിക്കുക ({selectedClass}):</span>
+                      </h5>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        ഏതെങ്കിലും കുട്ടിക്ക് പ്രത്യേക കസ്റ്റം PIN നൽകണമെങ്കിൽ താഴെ ആ കുട്ടിയുടെ പേരിന് നേരെയുള്ള കസ്റ്റം PIN ബോക്സിൽ ടൈപ്പ് ചെയ്യുക. (മാർക്ക് എൻട്രി ടേബിളിലും പേരിന് താഴെ കസ്റ്റം PIN മാറ്റാൻ സൗകര്യമുണ്ട്).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleGenerateRandomCustomPins}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition cursor-pointer shadow-2xs"
+                      >
+                        🎲 എല്ലാ കുട്ടികൾക്കും 4-അക്ക കസ്റ്റം PIN ഉണ്ടാക്കുക
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearCustomPinsInClass}
+                        className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] border transition cursor-pointer ${
+                          isDark ? "bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800" : "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200"
+                        }`}
+                      >
+                        ↺ ഓട്ടോമാറ്റിക് PIN-ലേക്ക് റീസെറ്റ് ചെയ്യുക
+                      </button>
+                    </div>
+                  </div>
+
+                  {currentClassStudents.length > 0 && (
+                    <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className={isDark ? "bg-slate-900 text-slate-400 border-b border-slate-800" : "bg-slate-100 text-slate-700 border-b border-slate-200"}>
+                            <th className="p-2 font-bold">Adm No</th>
+                            <th className="p-2 font-bold">കുട്ടിയുടെ പേര്</th>
+                            <th className="p-2 font-bold">ആധാർ / DOB</th>
+                            <th className="p-2 font-bold">നിലവിലെ Active PIN</th>
+                            <th className="p-2 font-bold">കസ്റ്റം PIN നൽകാൻ (Custom PIN)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {currentClassStudents.map(st => {
+                            const pinInfo = getEffectiveStudentPinInfo(st, propStudentPinSource || examSettings.studentPinSource || "dob");
+                            return (
+                              <tr key={st.studentId} className={isDark ? "hover:bg-slate-900/50" : "hover:bg-slate-50"}>
+                                <td className="p-2 font-mono font-bold">{st.admissionNumber}</td>
+                                <td className="p-2 font-bold">{st.name}</td>
+                                <td className="p-2 font-mono text-[11px] opacity-80">
+                                  <div>Aadhaar: {st.aadhaar ? `...${st.aadhaar.replace(/\D/g, "").slice(-4)}` : <span className="text-amber-500 font-bold">ഇല്ല (Missing)</span>}</div>
+                                  <div>DOB: {st.dob ? formatDobReadable(st.dob) : <span className="text-amber-500 font-bold">ഇല്ല (Missing)</span>}</div>
+                                </td>
+                                <td className="p-2">
+                                  <span className={`font-mono font-black px-2 py-0.5 rounded text-xs ${
+                                    pinInfo.isCustom
+                                      ? "bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40"
+                                      : pinInfo.isFallback
+                                      ? "bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/40"
+                                      : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40"
+                                  }`}>
+                                    {pinInfo.pinValue}
+                                  </span>
+                                  <div className="text-[11px] opacity-75 mt-0.5">{pinInfo.sourceLabelMl}</div>
+                                </td>
+                                <td className="p-2">
+                                  <input
+                                    type="text"
+                                    value={st.customPin || ""}
+                                    onChange={(e) => handleStudentCustomPinChange(st.studentId, e.target.value)}
+                                    placeholder="കസ്റ്റം PIN ടൈപ്പ് ചെയ്യുക..."
+                                    className={`w-36 px-2 py-1 rounded-lg text-xs font-mono font-bold border outline-none ${
+                                      isDark ? "bg-slate-900 border-slate-700 text-white focus:border-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-600"
+                                    }`}
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+          {/* SUB-SECTION F3: DEDICATED CAPTCHA TOGGLE */}
+          <div className={`pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+            <div className={`p-4 rounded-2xl border transition ${
+              isDark ? "bg-slate-950 border-slate-800 hover:border-slate-700" : "bg-white border-slate-200 shadow-xs hover:border-slate-300"
+            }`}>
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <span className={`text-xs font-extrabold block ${isDark ? "text-white" : "text-slate-900"}`}>
+                    ലളിതമായ ക്യാപ്‌ച കോഡ് (Simple Captcha) നിർബന്ധമാക്കുക
+                  </span>
+                  <span className={`text-[11px] block mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    4 അക്ക സുരക്ഷാ നമ്പർ അടിച്ച് സ്ഥിരീകരിച്ച ശേഷം മാത്രം റിസൾട്ട് തുറക്കുക (ഓഫ് / ഓൺ ആക്കാം)
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={examSettings.requireCaptcha}
+                  onChange={(e) => applySettingsToResults({ ...examSettings, requireCaptcha: e.target.checked })}
+                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer shrink-0"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+        )}
+
+          {/* 5. CLASS-WISE TOTAL WORKING DAYS CONFIGURATION */}
           {(settingsSubTab === "attendance" || settingsSubTab === "all") && (
             <div className={`p-6 rounded-2xl border space-y-4 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
             <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2">
-                <span className="p-2 bg-indigo-100 text-indigo-800 rounded-xl">📅</span>
+                <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">📅</span>
                 <div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">CARD 5: ക്ലാസ്സ് തിരിച്ചുള്ള പ്രവർത്തി ദിനങ്ങൾ (Class Working Days & Attendance)</h4>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">5. ക്ലാസ്സ് തിരിച്ചുള്ള പ്രവർത്തി ദിനങ്ങൾ</h4>
                   <p className="text-xs text-slate-500">ഹാജർ വിവരങ്ങൾ രേഖപ്പെടുത്താൻ ഓരോ ക്ലാസ്സിലെയും ആകെ പ്രവർത്തി ദിനങ്ങൾ നൽകാം.</p>
                 </div>
               </div>
@@ -7235,32 +7258,44 @@ ${portalUrl}
           </div>
           )}
 
-          {/* CARD 4: USTHAD (TEACHER) CLASS ASSIGNMENT & PIN MANAGEMENT */}
+          {/* 6. USTHAD (TEACHER) CLASS ASSIGNMENT & PIN MANAGEMENT */}
           {(settingsSubTab === "staff_pins" || settingsSubTab === "all") && (
-            <div className={`p-6 rounded-2xl border space-y-4 ${isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
-            <div className="flex items-center justify-between border-b pb-3 border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="p-2 bg-amber-100 text-amber-800 rounded-xl">👨‍🏫</span>
-                <div>
-                  <h4 className="font-bold text-sm">ഉസ്താദ് ക്ലാസ് അസൈൻമെന്റും പിൻ നമ്പറും (Usthad Class & PIN Management)</h4>
-                  <p className="text-xs text-slate-500">ഓരോ ക്ലാസിലെയും ഡിവിഷനിലെയും മാർക്ക് എൻട്രിക്ക് ഉസ്താദുമാർക്ക് പിൻ നമ്പറും വാട്സ്ആപ്പ് ലിങ്കും നൽകാം.</p>
-                </div>
+            <div className={`p-5 sm:p-6 rounded-2xl border space-y-4 ${isDark ? "bg-slate-950 border-slate-800 text-slate-100" : "bg-slate-50 border-slate-200 text-slate-900"}`}>
+            <div className={`flex items-center justify-between border-b pb-3 ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+              <div>
+                <h4 className="font-bold text-sm">6. ഉസ്താദ് ക്ലാസ്സ് ചുമതല & പിൻ മാനേജ്മെന്റ്</h4>
+                <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                  ഓരോ ക്ലാസ്സിലെയും മാർക്ക് എൻട്രിക്ക് ഉസ്താദുമാർക്ക് പിൻ നമ്പറും Google Login ഇമെയിലും വാട്സ്ആപ്പ് ലിങ്കും നൽകാം.
+                </p>
               </div>
             </div>
 
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 <input
                   type="text"
-                  placeholder="ഉസ്താദിന്റെ പേര് (Usthad Name)"
+                  placeholder="ഉസ്താദിന്റെ പേര്"
                   value={newUsthadName}
                   onChange={(e) => setNewUsthadName(e.target.value)}
-                  className="p-2.5 border rounded-xl text-xs bg-white text-slate-900 font-bold"
+                  className={`min-h-[44px] sm:min-h-[38px] p-2.5 border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 ${
+                    isDark ? "bg-slate-900 border-slate-700 text-white placeholder:text-slate-500" : "bg-white border-slate-300 text-slate-900"
+                  }`}
+                />
+                <input
+                  type="email"
+                  placeholder="Google Email (ഐച്ഛികം)"
+                  value={newUsthadEmail}
+                  onChange={(e) => setNewUsthadEmail(e.target.value)}
+                  className={`min-h-[44px] sm:min-h-[38px] p-2.5 border rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500 ${
+                    isDark ? "bg-slate-900 border-slate-700 text-white placeholder:text-slate-500" : "bg-white border-slate-300 text-slate-900"
+                  }`}
                 />
                 <select
                   value={newUsthadClass}
                   onChange={(e) => setNewUsthadClass(e.target.value)}
-                  className="p-2.5 border rounded-xl text-xs bg-white text-slate-900 font-bold"
+                  className={`min-h-[44px] sm:min-h-[38px] p-2.5 border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 ${
+                    isDark ? "bg-slate-900 border-slate-700 text-white" : "bg-white border-slate-300 text-slate-900"
+                  }`}
                 >
                   {["Class 1", "Class 2", "Class 3", "Class 4", "Class 5", "Class 6", "Class 7", "Class 8", "Class 9", "Class 10"].map(c => (
                     <option key={c} value={c}>{c}</option>
@@ -7269,9 +7304,11 @@ ${portalUrl}
                 <select
                   value={newUsthadDivision}
                   onChange={(e) => setNewUsthadDivision(e.target.value)}
-                  className="p-2.5 border rounded-xl text-xs bg-white text-slate-900 font-bold"
+                  className={`min-h-[44px] sm:min-h-[38px] p-2.5 border rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-emerald-500 ${
+                    isDark ? "bg-slate-900 border-slate-700 text-white" : "bg-white border-slate-300 text-slate-900"
+                  }`}
                 >
-                  <option value="All">എല്ലാ ഡിവിഷനും (All Divisions)</option>
+                  <option value="All">എല്ലാ ഡിവിഷനും (All)</option>
                   {["A", "B", "C", "D"].map(divOpt => {
                     const clsNum = newUsthadClass.replace(/\D/g, "");
                     return (
@@ -7285,15 +7322,20 @@ ${portalUrl}
                   <input
                     type="text"
                     maxLength={6}
-                    placeholder="PIN (e.g. 1234)"
+                    placeholder="PIN (1234)"
                     value={newUsthadPin}
                     onChange={(e) => setNewUsthadPin(e.target.value)}
-                    className="p-2.5 border rounded-xl text-xs font-mono bg-white text-slate-900 flex-1 font-bold"
+                    className={`min-h-[44px] sm:min-h-[38px] p-2.5 border rounded-xl text-xs font-mono font-bold flex-1 min-w-0 outline-none focus:ring-2 focus:ring-emerald-500 ${
+                      isDark ? "bg-slate-900 border-slate-700 text-white placeholder:text-slate-500" : "bg-white border-slate-300 text-slate-900"
+                    }`}
                   />
                   <button
                     type="button"
                     onClick={() => {
-                      if (!newUsthadName.trim() || !newUsthadPin.trim()) {
+                      const trimmedName = newUsthadName.trim();
+                      const trimmedPin = newUsthadPin.trim();
+                      const trimmedEmail = newUsthadEmail.trim().toLowerCase();
+                      if (!trimmedName || !trimmedPin) {
                         setFeedback("ദയവായി ഉസ്താദിന്റെ പേരും പിൻ നമ്പറും നൽകുക.");
                         setTimeout(() => setFeedback(null), 3000);
                         return;
@@ -7302,10 +7344,11 @@ ${portalUrl}
                         ...usthads,
                         {
                           id: `ust-${Date.now()}`,
-                          name: newUsthadName.trim(),
+                          name: trimmedName,
                           classLevel: newUsthadClass,
                           division: newUsthadDivision,
-                          pin: newUsthadPin.trim(),
+                          pin: trimmedPin,
+                          ...(trimmedEmail ? { googleEmail: trimmedEmail } : {}),
                           role: "class_usthad",
                           permissions: { ...DEFAULT_USTHAD_PERMISSIONS },
                           isActive: true,
@@ -7315,10 +7358,11 @@ ${portalUrl}
                       handleSaveUsthads(updated);
                       setNewUsthadName("");
                       setNewUsthadPin("");
-                      setFeedback(`✅ പുതിയ ഉസ്താദ് (${newUsthadName}) കേന്ദ്രീകൃത ഹബ്ബിലും ചേർത്തു.`);
+                      setNewUsthadEmail("");
+                      setFeedback(`✓ പുതിയ ഉസ്താദ് (${trimmedName}) കേന്ദ്രീകൃത ഹബ്ബിലും ചേർത്തു.`);
                       setTimeout(() => setFeedback(null), 3000);
                     }}
-                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs shrink-0 cursor-pointer"
+                    className="min-h-[44px] sm:min-h-[38px] px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shrink-0 cursor-pointer transition"
                   >
                     ചേർക്കുക
                   </button>
@@ -7326,45 +7370,161 @@ ${portalUrl}
               </div>
 
               <div className="space-y-2 pt-2">
-                {usthads.map(u => (
-                  <div key={u.id} className="p-3 bg-white text-slate-900 border rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-extrabold text-slate-900">{u.name}</span>
-                      <span className="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-lg font-extrabold">
-                        {u.classLevel}
-                        {u.division && u.division !== "All"
-                          ? ` • ${u.division} (${getShortClassDivLabel(u.classLevel, u.division.trim().toUpperCase())})`
-                          : " (എല്ലാ ഡിവിഷനും)"}
-                      </span>
-                      <span className="font-mono text-slate-700 bg-slate-100 px-2 py-0.5 rounded-lg font-bold border border-slate-200">
-                        🔑 PIN: {u.pin}
-                      </span>
-                    </div>
+                {usthads.length === 0 ? (
+                  <p className={`text-xs text-center py-6 rounded-xl border border-dashed ${
+                    isDark ? "text-slate-400 border-slate-800" : "text-slate-500 border-slate-300"
+                  }`}>
+                    ഉസ്താദുമാരെ ഇതുവരെ ചേർത്തിട്ടില്ല. മുകളിലെ ഫോമിൽ നിന്ന് ചേർക്കാം.
+                  </p>
+                ) : usthads.map(u => {
+                  const isEditingEmail = editingEmailUsthadId === u.id;
+                  const isConfirmingDelete = confirmDeleteUsthadId === u.id;
+                  return (
+                    <div
+                      key={u.id}
+                      className={`p-3.5 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition ${
+                        isDark
+                          ? "bg-slate-900 border-slate-800 text-slate-100"
+                          : "bg-white border-slate-200 text-slate-900 shadow-2xs"
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold">{u.name}</span>
+                          <span className={isDark ? "text-slate-600" : "text-slate-300"} aria-hidden="true">·</span>
+                          <span className={`font-semibold ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>
+                            {u.classLevel}
+                            {u.division && u.division !== "All"
+                              ? ` (${getShortClassDivLabel(u.classLevel, u.division.trim().toUpperCase())})`
+                              : " (All)"}
+                          </span>
+                          <span className={isDark ? "text-slate-600" : "text-slate-300"} aria-hidden="true">·</span>
+                          <span className={`font-mono font-bold tabular-nums ${isDark ? "text-slate-300" : "text-slate-700"}`}>
+                            PIN: {u.pin}
+                          </span>
+                        </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleShareUsthadViaWhatsApp(u)}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-                        title="വാട്സ്ആപ്പിലൂടെ ലോഗിൻ വിവരങ്ങളും പിന്നും ലിങ്കും അയക്കുക"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>WhatsApp-ൽ അയക്കുക</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const updated = usthads.filter(item => item.id !== u.id);
-                          handleSaveUsthads(updated);
-                        }}
-                        className="text-red-600 hover:text-red-800 font-bold text-xs cursor-pointer px-2 py-1"
-                        title="ഈ ഉസ്താദിനെ നീക്കം ചെയ്യുക"
-                      >
-                        നീക്കം ചെയ്യുക
-                      </button>
+                        {isEditingEmail ? (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <input
+                              type="email"
+                              value={editingEmailValue}
+                              onChange={(e) => setEditingEmailValue(e.target.value)}
+                              placeholder="usthad@gmail.com"
+                              className={`min-h-[38px] px-2.5 py-1.5 border rounded-lg text-xs flex-1 min-w-[180px] outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                isDark ? "bg-slate-950 border-slate-700 text-white" : "bg-slate-50 border-slate-300 text-slate-900"
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cleaned = editingEmailValue.trim().toLowerCase();
+                                const updated = usthads.map(item =>
+                                  item.id === u.id
+                                    ? { ...item, googleEmail: cleaned || undefined, updatedAt: new Date().toISOString() }
+                                    : item
+                                );
+                                handleSaveUsthads(updated);
+                                setEditingEmailUsthadId(null);
+                                setEditingEmailValue("");
+                                setFeedback(`✓ ${u.name} - Google Email അപ്ഡേറ്റ് ചെയ്തു.`);
+                                setTimeout(() => setFeedback(null), 3000);
+                              }}
+                              className="min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                            >
+                              സേവ്
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingEmailUsthadId(null);
+                                setEditingEmailValue("");
+                              }}
+                              className={`min-h-[38px] px-3 rounded-lg border text-xs font-bold cursor-pointer ${
+                                isDark ? "border-slate-700 text-slate-300 hover:bg-slate-800" : "border-slate-300 text-slate-600 hover:bg-slate-100"
+                              }`}
+                            >
+                              റദ്ദാക്കുക
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <Mail className={`w-3.5 h-3.5 shrink-0 ${isDark ? "text-slate-400" : "text-slate-500"}`} />
+                            <span className={u.googleEmail ? (isDark ? "text-slate-300" : "text-slate-700") : (isDark ? "text-slate-500 italic" : "text-slate-400 italic")}>
+                              {u.googleEmail || "Google Email നൽകിയിട്ടില്ല"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingEmailUsthadId(u.id);
+                                setEditingEmailValue(u.googleEmail || "");
+                              }}
+                              className={`font-bold hover:underline cursor-pointer ${isDark ? "text-emerald-400" : "text-emerald-700"}`}
+                            >
+                              {u.googleEmail ? "മാറ്റുക" : "ചേർക്കുക"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isConfirmingDelete ? (
+                          <>
+                            <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                              നീക്കം ചെയ്യണോ?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = usthads.filter(item => item.id !== u.id);
+                                handleSaveUsthads(updated);
+                                setConfirmDeleteUsthadId(null);
+                                setFeedback(`✓ ${u.name} എന്ന ഉസ്താദിനെ നീക്കം ചെയ്തു.`);
+                                setTimeout(() => setFeedback(null), 3000);
+                              }}
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs cursor-pointer"
+                            >
+                              ഉറപ്പ്, നീക്കുക
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUsthadId(null)}
+                              className={`min-h-[44px] sm:min-h-[34px] px-3 py-1.5 border font-bold rounded-xl text-xs cursor-pointer ${
+                                isDark ? "border-slate-700 text-slate-300 hover:bg-slate-800" : "border-slate-300 text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              വേണ്ട
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleShareUsthadViaWhatsApp(u)}
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition"
+                              title="വാട്സ്ആപ്പിലൂടെ ലോഗിൻ വിവരങ്ങളും പിന്നും ലിങ്കും അയക്കുക"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUsthadId(u.id)}
+                              className={`min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-xl font-bold text-xs cursor-pointer border transition ${
+                                isDark
+                                  ? "border-rose-900/60 text-rose-400 hover:bg-rose-950/60"
+                                  : "border-rose-200 text-rose-600 hover:bg-rose-50"
+                              }`}
+                              title="ഈ ഉസ്താദിനെ നീക്കം ചെയ്യുക"
+                            >
+                              നീക്കം ചെയ്യുക
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -7383,12 +7543,12 @@ ${portalUrl}
                     const currIdx = order.indexOf(settingsSubTab as any);
                     if (currIdx > 0) setSettingsSubTab(order[currIdx - 1]);
                   }}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
                     isDark ? "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700" : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
                   }`}
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>മുൻപത്തെ ക്രമീകരണം</span>
+                  <span>മുൻപത്തേത്</span>
                 </button>
               )}
 
@@ -7402,12 +7562,12 @@ ${portalUrl}
                     const currIdx = order.indexOf(settingsSubTab as any);
                     if (currIdx >= 0 && currIdx < order.length - 1) setSettingsSubTab(order[currIdx + 1]);
                   }}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                    isDark ? "bg-purple-950/80 hover:bg-purple-900 text-purple-300 border-purple-800" : "bg-purple-50 hover:bg-purple-100 text-purple-800 border-purple-200"
+                  className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                    isDark ? "bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border-emerald-800" : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
                   }`}
                 >
-                  <span>അടുത്ത ക്രമീകരണം</span>
-                  <span className="text-xs">→</span>
+                  <span>അടുത്തത്</span>
+                  <span aria-hidden="true">→</span>
                 </button>
               )}
             </div>
@@ -7415,14 +7575,23 @@ ${portalUrl}
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setFeedback("✓ എല്ലാ ക്രമീകരണങ്ങളും വിജയകരമായി സേവ് ചെയ്തു.");
-                  setActiveTab("mark_entry");
+                disabled={isSaving}
+                onClick={async () => {
+                  const ok = await handleSaveToCloud();
+                  if (ok) {
+                    setActiveTab("mark_entry");
+                  }
                 }}
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl text-xs transition shadow-lg cursor-pointer flex items-center gap-2"
+                className={`min-h-[44px] sm:min-h-[40px] px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-75 text-white font-bold rounded-xl text-xs transition shadow-xs cursor-pointer flex items-center gap-2 ${
+                  isSaving ? "btn-saving-active" : ""
+                }`}
               >
-                <Save className="w-4 h-4" />
-                <span>സേവ് ചെയ്ത് മാർക്ക് എൻട്രി കാണുക</span>
+                <SavingButtonContent
+                  isSaving={isSaving}
+                  savingLabel="സേവ് ചെയ്യുന്നു..."
+                  idleLabel="സേവ് ചെയ്ത് മാർക്ക് എൻട്രി കാണുക"
+                  icon={<Save className="w-4 h-4 shrink-0" />}
+                />
               </button>
             </div>
           </div>
@@ -7433,31 +7602,65 @@ ${portalUrl}
       {/* TAB 4: PORTAL PREVIEW */}
       {activeTab === "portal_preview" && (
         <div className="space-y-4">
-          <div className={`p-4 rounded-2xl flex items-center justify-between text-xs border transition ${
-            isDark ? "bg-slate-900/90 border-slate-800" : "bg-white border-slate-200 shadow-sm"
+          <div className={`p-3.5 sm:p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs border transition ${
+            isDark ? "bg-slate-900/90 border-slate-800" : "bg-white border-slate-200 shadow-xs"
           }`}>
-            <div className="flex items-center gap-2">
-              <Eye className={`w-4 h-4 ${isDark ? "text-sky-400" : "text-sky-600"}`} />
-              <span className={`font-bold ${isDark ? "text-white" : "text-slate-900"}`}>രക്ഷിതാക്കൾ കാണുന്ന ലൈവ് റിസൾട്ട് പോർട്ടൽ പ്രിവ്യൂ</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <Eye className={`w-4 h-4 shrink-0 ${isDark ? "text-emerald-400" : "text-emerald-700"}`} />
+              <span className={`font-bold truncate ${isDark ? "text-white" : "text-slate-900"}`}>
+                രക്ഷിതാക്കൾ കാണുന്ന ലൈവ് റിസൾട്ട് പോർട്ടൽ പ്രിവ്യൂ
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={onOpenPublicResultPortal}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                isDark ? "bg-sky-950 hover:bg-sky-900 text-sky-300 border-sky-600/40" : "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200"
-              }`}
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>പുതിയ ടാബിൽ തുറക്കുക</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className={`hidden sm:inline-flex items-center gap-1 p-1 rounded-xl border ${
+                isDark ? "bg-slate-950 border-slate-800" : "bg-slate-100 border-slate-200"
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDevice("desktop")}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition ${
+                    previewDevice === "desktop"
+                      ? "bg-emerald-600 text-white"
+                      : isDark ? "text-slate-400 hover:text-white" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>ഡെസ്ക്ടോപ്പ്</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDevice("mobile")}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition ${
+                    previewDevice === "mobile"
+                      ? "bg-emerald-600 text-white"
+                      : isDark ? "text-slate-400 hover:text-white" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>മൊബൈൽ</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPublicResultPortal}
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
+                  isDark ? "bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border-emerald-700/50" : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
+                }`}
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>പുതിയ ടാബിൽ തുറക്കുക</span>
+              </button>
+            </div>
           </div>
 
-          <div className={`border rounded-3xl overflow-hidden shadow-2xl ${isDark ? "border-slate-800" : "border-slate-200"}`}>
-            <StudentResultPortal 
-              defaultMadrasaId={madrasaId} 
-              initialResultData={resultsData} 
-              isAdminPreview={true} 
-            />
+          <div className={`mx-auto transition-all duration-200 ${previewDevice === "mobile" ? "max-w-[400px]" : "w-full"}`}>
+            <div className={`border rounded-3xl overflow-hidden shadow-lg ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+              <StudentResultPortal 
+                defaultMadrasaId={madrasaId} 
+                initialResultData={resultsData} 
+                isAdminPreview={true} 
+              />
+            </div>
           </div>
         </div>
       )}
@@ -7696,22 +7899,25 @@ ${portalUrl}
         </div>
       )}
 
-      {/* FLOATING BOTTOM NAVIGATION BAR (MOBILE) & ALIGNED AI ASSISTANT */}
-      <div className="print:hidden md:hidden fixed bottom-3 left-2.5 right-2.5 z-40 flex items-center gap-2 pointer-events-none">
+      {/* FLOATING BOTTOM NAVIGATION BAR (MOBILE) */}
+      <div className="print:hidden md:hidden fixed bottom-3 left-2.5 right-2.5 z-40">
         <nav
           aria-label="റിസൾട്ട് മാനേജർ ടാബുകൾ"
-          className={`pointer-events-auto flex-1 min-w-0 backdrop-blur-md border shadow-2xl rounded-2xl px-1.5 py-1 flex items-center justify-between gap-0.5 overflow-x-hidden ${
+          className={`w-full backdrop-blur-md border shadow-2xl rounded-2xl px-1.5 py-1 flex items-center justify-between gap-1 ${
             isDark ? "bg-slate-900/95 border-slate-800" : "bg-white/95 border-slate-200/90"
           }`}
         >
           <button
             type="button"
             onClick={() => onOpenCentralHub?.({ tab: "hub" })}
-            className="flex-1 min-w-0 min-h-[44px] rounded-xl flex items-center justify-center transition cursor-pointer text-slate-600 hover:text-slate-900"
+            className={`min-h-[44px] min-w-[44px] px-2 rounded-xl flex flex-col items-center justify-center transition cursor-pointer shrink-0 ${
+              isDark ? "text-slate-300 hover:text-white hover:bg-slate-800" : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+            }`}
             title="സെൻട്രൽ ഹബ്ബ് / ഹോം"
             aria-label="ഹോം"
           >
-            <Home className="w-[18px] h-[18px] shrink-0 text-amber-600" />
+            <Home className="w-[18px] h-[18px] shrink-0" />
+            <span className="text-[11px] font-medium leading-tight mt-0.5">ഹോം</span>
           </button>
 
           {[
@@ -7720,6 +7926,7 @@ ${portalUrl}
               ? [
                   { id: "tabulation", label: "പട്ടിക", icon: Printer },
                   { id: "settings", label: "സെറ്റിംഗ്സ്", icon: Settings },
+                  { id: "portal_preview", label: "പ്രിവ്യൂ", icon: Eye },
                 ]
               : []),
           ].map((tab) => {
@@ -7732,35 +7939,20 @@ ${portalUrl}
                 onClick={() => setActiveTab(tab.id as any)}
                 aria-label={tab.label}
                 title={tab.label}
-                className={`min-h-[44px] rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                className={`flex-1 min-w-0 min-h-[44px] px-1.5 rounded-xl flex flex-col items-center justify-center transition-colors cursor-pointer ${
                   isActive
-                    ? "flex-[1.9] min-w-0 px-3 bg-emerald-600 text-white shadow-sm font-extrabold gap-1.5"
+                    ? "bg-emerald-600 text-white shadow-xs font-bold"
                     : isDark
-                    ? "flex-1 min-w-0 px-1 text-slate-400 hover:text-white"
-                    : "flex-1 min-w-0 px-1 text-slate-600 hover:text-slate-900"
+                    ? "text-slate-400 hover:text-white hover:bg-slate-800"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 }`}
               >
                 <Icon className="w-[18px] h-[18px] shrink-0" />
-                {isActive && (
-                  <span className="text-[11px] leading-tight whitespace-nowrap truncate">{tab.label}</span>
-                )}
+                <span className="text-[11px] leading-tight whitespace-nowrap truncate mt-0.5">{tab.label}</span>
               </button>
             );
           })}
         </nav>
-
-        {/* FLOATING GRADIENT AI CHATBOT BUTTON - PERFECTLY VERTICALLY ALIGNED */}
-        <button
-          type="button"
-          onClick={() => {
-            setFeedback("AI അസിസ്റ്റന്റ്: ചോദ്യങ്ങൾ ചോദിച്ചും സജഷനുകൾ നൽകിയും സോഫ്റ്റ്‌വെയർ കോൺഫിഗർ ചെയ്യുന്ന ഫീച്ചർ ഉടൻ...");
-            setTimeout(() => setFeedback(null), 4000);
-          }}
-          className="pointer-events-auto shrink-0 w-11 h-11 rounded-2xl bg-gradient-to-tr from-violet-600 via-pink-500 to-amber-400 text-white shadow-2xl flex items-center justify-center cursor-pointer hover:scale-105 transition active:scale-95"
-          title="AI Assistant"
-        >
-          <Sparkles className="w-5 h-5" />
-        </button>
       </div>
 
       {/* SADAR PRE-PUBLISH PENDING WARNING MODAL (MOBILE BOTTOM SHEET) */}
@@ -8055,7 +8247,7 @@ ${portalUrl}
                   }`}
                 >
                   <div className="font-extrabold">Move (മാറ്റുക)</div>
-                  <div className="text-[10px] opacity-80">പഴയ ടേമിൽ നിന്ന് മാറ്റി ശൂന്യമാക്കും</div>
+                  <div className="text-[11px] opacity-80">പഴയ ടേമിൽ നിന്ന് മാറ്റി ശൂന്യമാക്കും</div>
                 </button>
                 <button
                   type="button"
@@ -8069,7 +8261,7 @@ ${portalUrl}
                   }`}
                 >
                   <div className="font-extrabold">Copy (കോപ്പി ചെയ്യുക)</div>
-                  <div className="text-[10px] opacity-80">രണ്ടിലും മാർക്കുകൾ നിലനിൽക്കും</div>
+                  <div className="text-[11px] opacity-80">രണ്ടിലും മാർക്കുകൾ നിലനിൽക്കും</div>
                 </button>
               </div>
             </div>

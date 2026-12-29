@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { runFullAuditWithSummary, AuditReport } from "../services/dbAuditService";
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, X } from "lucide-react";
 
@@ -11,6 +11,7 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
   const [loading, setLoading] = useState(false);
   const [hasRun, setHasRun] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [summary, setSummary] = useState<{
     totalInstitutions: number;
     totalStudentsScanned: number;
@@ -18,18 +19,38 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
     truncated: boolean;
   } | null>(null);
 
-  const handleRunAudit = async () => {
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  const handleRunAudit = async (append: boolean = false) => {
     setLoading(true);
     setError(null);
     try {
-      const result = await runFullAuditWithSummary();
-      setReports(result.reports);
-      setSummary({
-        totalInstitutions: result.totalInstitutions,
-        totalStudentsScanned: result.totalStudentsScanned,
-        warnings: result.warnings || [],
-        truncated: Boolean(result.truncated)
+      const result = await runFullAuditWithSummary({
+        startAfterDocId: append ? nextCursor : null,
       });
+      setReports((prev) => (append ? [...prev, ...result.reports] : result.reports));
+      setNextCursor(result.nextCursorDocId || null);
+      setSummary((prev) =>
+        append && prev
+          ? {
+              totalInstitutions: prev.totalInstitutions + result.totalInstitutions,
+              totalStudentsScanned: prev.totalStudentsScanned + result.totalStudentsScanned,
+              warnings: [...prev.warnings, ...(result.warnings || [])],
+              truncated: Boolean(result.truncated),
+            }
+          : {
+              totalInstitutions: result.totalInstitutions,
+              totalStudentsScanned: result.totalStudentsScanned,
+              warnings: result.warnings || [],
+              truncated: Boolean(result.truncated),
+            }
+      );
       setHasRun(true);
     } catch (err: any) {
       setHasRun(true);
@@ -40,16 +61,25 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-      <div className="bg-white border border-slate-200 p-6 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col space-y-4">
-        <div className="flex justify-between items-center border-b border-slate-200 pb-3 shrink-0">
-          <div className="flex items-center gap-2.5">
+    <div
+      className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="db-audit-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white border border-slate-200 p-5 sm:p-6 rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col space-y-4 shadow-2xl animate-in zoom-in-95"
+      >
+        <div className="flex justify-between items-center border-b border-slate-200 pb-3 shrink-0 gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                ഡാറ്റാബേസ് ഓഡിറ്റ് (Database Audit Tool)
+            <div className="min-w-0">
+              <h2 id="db-audit-modal-title" className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                ഡാറ്റാബേസ് ഓഡിറ്റ്
               </h2>
               <p className="text-[11px] text-slate-500">
                 ഡ്യൂപ്ലിക്കേറ്റ് വിദ്യാർത്ഥികൾ, ഹാൾ പിഴവുകൾ, അപൂർണ്ണ രേഖകൾ എന്നിവ പരിശോധിക്കുക.
@@ -59,7 +89,7 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition cursor-pointer shrink-0"
             aria-label="അടയ്ക്കുക"
           >
             <X className="w-5 h-5" />
@@ -67,15 +97,26 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={handleRunAudit}
-            disabled={loading}
-            className="min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
-          >
-            {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <AlertCircle className="w-4 h-4" />}
-            <span>{loading ? "പരിശോധിക്കുന്നു..." : hasRun ? "വീണ്ടും പരിശോധിക്കുക" : "ഓഡിറ്റ് ആരംഭിക്കുക"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleRunAudit(false)}
+              disabled={loading}
+              className="min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+            >
+              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <AlertCircle className="w-4 h-4" />}
+              <span>{loading ? "പരിശോധിക്കുന്നു..." : hasRun ? "ആദ്യം മുതൽ പരിശോധിക്കുക" : "ഓഡിറ്റ് ആരംഭിക്കുക"}</span>
+            </button>
+            {summary?.truncated && nextCursor && !loading && (
+              <button
+                type="button"
+                onClick={() => handleRunAudit(true)}
+                className="min-h-[44px] bg-white hover:bg-slate-50 text-emerald-700 border border-emerald-300 px-4 py-2 rounded-xl font-bold text-xs transition cursor-pointer"
+              >
+                അടുത്ത 25 മദ്റസകൾ പരിശോധിക്കുക
+              </button>
+            )}
+          </div>
 
           {summary && hasRun && !loading && (
             <div className="flex items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
@@ -104,8 +145,8 @@ export default function DatabaseAuditModal({ onClose }: DatabaseAuditModalProps)
           )}
 
           {summary?.truncated && hasRun && !loading && (
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 font-semibold">
-              ℹ️ സിസ്റ്റം സുരക്ഷയ്ക്കായി ആദ്യത്തെ 100 മദ്റസകൾ മാത്രമാണ് ഈ സ്കാനിൽ ഉൾപ്പെടുത്തിയിരിക്കുന്നത്.
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-semibold">
+              ℹ️ ഓരോ ഘട്ടത്തിലും 25 മദ്റസകളാണ് പരിശോധിക്കുന്നത്. ബാക്കിയുള്ളവ പരിശോധിക്കാൻ മുകളിലെ &ldquo;അടുത്ത 25 മദ്റസകൾ&rdquo; ബട്ടൺ അമർത്തുക.
             </div>
           )}
 

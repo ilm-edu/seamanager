@@ -199,54 +199,31 @@ export async function saveSubjectCategories(
 
     if (persistToRemote) {
       const cleanCategories = JSON.parse(JSON.stringify(normalized));
-      const cleanDir = JSON.parse(JSON.stringify(getMasterSubjectsDirectory()));
-
-      const serverPromise = getSuperAdminAuthHeaders(true)
-        .then((authHeaders) =>
-          fetch("/api/subject-directory", {
-            method: "POST",
-            headers: authHeaders,
-            body: JSON.stringify({ directory: cleanDir, categories: cleanCategories }),
-          })
-        )
-        .then((res) => Boolean(res && res.ok))
-        .catch((err) => {
-          console.warn("Failed to persist subject categories to server:", err);
-          return false;
-        });
-
-      const firestorePromise = (async () => {
-        if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
-        const catsDigest = computeFastDigest(JSON.stringify(cleanCategories));
-        const catsFpKey = "fs_subject_cats_fp";
-        try {
-          if (localStorage.getItem(catsFpKey) === catsDigest) return true;
-        } catch {}
-        try {
-          await setDoc(
-            doc(db, "system_settings", "subject_directory"),
-            {
-              categories: cleanCategories,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-          try { localStorage.setItem(catsFpKey, catsDigest); } catch {}
-          return true;
-        } catch (fsErr) {
-          if (isFirestoreQuotaError(fsErr)) {
-            tripFirestoreQuotaCircuitBreaker(fsErr);
-            return false;
-          }
-          console.warn("Firestore categories save notice:", fsErr);
+      if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
+      const catsDigest = computeFastDigest(JSON.stringify(cleanCategories));
+      const catsFpKey = "fs_subject_cats_fp";
+      try {
+        if (localStorage.getItem(catsFpKey) === catsDigest) return true;
+      } catch {}
+      try {
+        await setDoc(
+          doc(db, "system_settings", "subject_directory"),
+          {
+            categories: cleanCategories,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        try { localStorage.setItem(catsFpKey, catsDigest); } catch {}
+        return true;
+      } catch (fsErr) {
+        if (isFirestoreQuotaError(fsErr)) {
+          tripFirestoreQuotaCircuitBreaker(fsErr);
           return false;
         }
-      })();
-
-      const [srvRes, fsRes] = await Promise.allSettled([serverPromise, firestorePromise]);
-      const srvOk = srvRes.status === "fulfilled" && srvRes.value === true;
-      const fsOk = fsRes.status === "fulfilled" && fsRes.value === true;
-      return srvOk || fsOk;
+        console.warn("Firestore categories save notice:", fsErr);
+        return false;
+      }
     }
     return true;
   } catch (e) {
@@ -316,55 +293,32 @@ export async function saveMasterSubjectsDirectory(
     window.dispatchEvent(new CustomEvent("subjects-directory-updated", { detail: toSave }));
 
     if (persistToRemote) {
-      // Clean undefined values
       const cleanDir = JSON.parse(JSON.stringify(toSave));
       const cleanCategories = JSON.parse(JSON.stringify(getSubjectCategories()));
 
-      // 1. Post to Server API (persists in subject_directory.json)
-      const serverPromise = getSuperAdminAuthHeaders(true)
-        .then(authHeaders =>
-          fetch("/api/subject-directory", {
-            method: "POST",
-            headers: authHeaders,
-            body: JSON.stringify({ directory: cleanDir, categories: cleanCategories })
-          })
-        )
-        .then(res => Boolean(res && res.ok))
-        .catch(err => {
-          console.warn("Failed to persist subject directory to server:", err);
-          return false;
-        });
-
-      // 2. Persist to Firestore system_settings/subject_directory (hash-deduplicated & quota-guarded)
-      const firestorePromise = (async () => {
-        if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
-        const dirDigest = computeFastDigest(JSON.stringify({ directory: cleanDir, categories: cleanCategories }));
-        const dirFpKey = "fs_subject_dir_fp";
-        try {
-          if (localStorage.getItem(dirFpKey) === dirDigest) return true;
-        } catch {}
-        try {
-          await setDoc(doc(db, "system_settings", "subject_directory"), {
-            directory: cleanDir,
-            categories: cleanCategories,
-            updatedAt: serverTimestamp()
-          }, { merge: true });
-          try { localStorage.setItem(dirFpKey, dirDigest); } catch {}
-          return true;
-        } catch (fsErr) {
-          if (isFirestoreQuotaError(fsErr)) {
-            tripFirestoreQuotaCircuitBreaker(fsErr);
-            return false;
-          }
-          console.warn("Firestore save notice:", fsErr);
+      // Persist directly to Firestore system_settings/subject_directory (hash-deduplicated & quota-guarded)
+      if (!auth?.currentUser?.uid || isFirestoreWritesPaused()) return false;
+      const dirDigest = computeFastDigest(JSON.stringify({ directory: cleanDir, categories: cleanCategories }));
+      const dirFpKey = "fs_subject_dir_fp";
+      try {
+        if (localStorage.getItem(dirFpKey) === dirDigest) return true;
+      } catch {}
+      try {
+        await setDoc(doc(db, "system_settings", "subject_directory"), {
+          directory: cleanDir,
+          categories: cleanCategories,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        try { localStorage.setItem(dirFpKey, dirDigest); } catch {}
+        return true;
+      } catch (fsErr) {
+        if (isFirestoreQuotaError(fsErr)) {
+          tripFirestoreQuotaCircuitBreaker(fsErr);
           return false;
         }
-      })();
-
-      const [srvRes, fsRes] = await Promise.allSettled([serverPromise, firestorePromise]);
-      const srvOk = srvRes.status === "fulfilled" && srvRes.value === true;
-      const fsOk = fsRes.status === "fulfilled" && fsRes.value === true;
-      return srvOk || fsOk;
+        console.warn("Firestore save notice:", fsErr);
+        return false;
+      }
     }
     return true;
   } catch (e) {
@@ -378,38 +332,20 @@ export async function fetchRemoteSubjectDirectory(): Promise<Record<string, Subj
     let remoteDir: Record<string, SubjectItem[]> | null = null;
     let remoteCategories: SubjectCategoryItem[] | null = null;
 
-    // 1. Fetch from Server API first (with Cloud Run cold-start retry)
+    // Firestore-only (zero Node server)
     try {
-      const res = await fetchWithWakeupRetry("/api/subject-directory");
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.directory && typeof data.directory === "object" && Object.keys(data.directory).length > 0) {
-          remoteDir = data.directory;
+      const snap = await getDoc(doc(db, "system_settings", "subject_directory"));
+      if (snap.exists()) {
+        const snapData = snap.data();
+        if (snapData?.directory && typeof snapData.directory === "object" && Object.keys(snapData.directory).length > 0) {
+          remoteDir = snapData.directory;
         }
-        if (Array.isArray(data.categories) && data.categories.length > 0) {
-          remoteCategories = data.categories;
+        if (Array.isArray(snapData?.categories) && snapData.categories.length > 0) {
+          remoteCategories = snapData.categories;
         }
       }
-    } catch (apiErr) {
-      console.warn("Could not fetch subject directory from server:", apiErr);
-    }
-
-    // 2. If server has no saved data, check Firestore system_settings/subject_directory
-    if (!remoteDir || !remoteCategories) {
-      try {
-        const snap = await getDoc(doc(db, "system_settings", "subject_directory"));
-        if (snap.exists()) {
-          const snapData = snap.data();
-          if (!remoteDir && snapData?.directory) {
-            remoteDir = snapData.directory;
-          }
-          if (!remoteCategories && Array.isArray(snapData?.categories) && snapData.categories.length > 0) {
-            remoteCategories = snapData.categories;
-          }
-        }
-      } catch (fsErr) {
-        console.warn("Could not fetch subject directory from Firestore:", fsErr);
-      }
+    } catch (fsErr) {
+      console.warn("Could not fetch subject directory from Firestore:", fsErr);
     }
 
     if (remoteCategories) {
@@ -431,16 +367,7 @@ export function resetMasterSubjectsDirectory(): void {
     localStorage.removeItem(DIRECTORY_STORAGE_KEY);
     window.dispatchEvent(new CustomEvent("subjects-directory-updated", { detail: DEFAULT_MASTER_SUBJECTS_DIRECTORY }));
 
-    // Reset on server and firestore as well
-    getSuperAdminAuthHeaders(true)
-      .then(authHeaders =>
-        fetch("/api/subject-directory", {
-          method: "POST",
-          headers: authHeaders,
-          body: JSON.stringify({ directory: DEFAULT_MASTER_SUBJECTS_DIRECTORY, categories: getSubjectCategories() })
-        })
-      )
-      .catch(err => console.warn("Failed to reset server subject directory:", err));
+    // Reset directly on Firestore (zero Node server)
 
     try {
       if (auth?.currentUser?.uid && !isFirestoreWritesPaused()) {

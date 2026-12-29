@@ -6,6 +6,8 @@ import {
   ArrowRight,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Pin,
   Plus,
   RotateCcw,
@@ -46,7 +48,6 @@ import {
   computeProgramPeriodSummary,
   enumerateProgramDays,
   enumerateProgramWeeks,
-  format12HourTime,
   formatQuestionDailySummaryMl,
   formatWeeklyWindowSummaryMl,
   getCadenceLabelMl,
@@ -75,6 +76,13 @@ import {
 } from "./NamazConfigEditor";
 import { TarbiyahSadarNamazGuideModal } from "./TarbiyahSadarNamazGuideModal";
 import { TarbiyahUiStyleSelector } from "./TarbiyahUiStyleSelector";
+import {
+  QuestionSpecialFormState,
+  QuestionSpecialWindowEditor,
+  createEmptyQuestionSpecialFormState,
+  questionToSpecialFormState,
+  validateAndBuildQuestionSpecialPayloads,
+} from "./QuestionSpecialWindowEditor";
 
 interface TermWizardModalProps {
   isOpen: boolean;
@@ -339,6 +347,15 @@ export default function TermWizardModal({
   const [dayMonthFilter, setDayMonthFilter] = useState<string>("ALL");
 
   // Inline Question Creator state
+  const qFormRef = useRef<HTMLDivElement | null>(null);
+  const qTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const qFeedbackTimerRef = useRef<number | null>(null);
+  const [qFormOpen, setQFormOpen] = useState<boolean>(() => questions.length === 0);
+  const [qFormError, setQFormError] = useState<string | null>(null);
+  const [qFeedbackMsg, setQFeedbackMsg] = useState<string | null>(null);
+  const [qDeleteConfirm, setQDeleteConfirm] = useState<{ id: string; titleMl: string } | null>(null);
+  const [qShowAdvanced, setQShowAdvanced] = useState(false);
+
   const [editingQId, setEditingQId] = useState<string | null>(null);
   const [qTitleMl, setQTitleMl] = useState("");
   const [qDescMl, setQDescMl] = useState("");
@@ -346,8 +363,13 @@ export default function TermWizardModal({
   const [qCadenceBucket, setQCadenceBucket] = useState<TarbiyahCadenceBucketKey>("daily");
   const [qAnswerType, setQAnswerType] = useState<TarbiyahAnswerType>("stars");
   const [qMaxPoints, setQMaxPoints] = useState(5);
+  const [qMaxPointsInput, setQMaxPointsInput] = useState("5");
   const [qStarCount, setQStarCount] = useState(5);
+  const [qStarCountInput, setQStarCountInput] = useState("5");
+  const [qStepSizeInput, setQStepSizeInput] = useState("1");
+  const [qPresetsCsv, setQPresetsCsv] = useState("0, 5, 10, 15, 20");
   const [qOptions, setQOptions] = useState<TarbiyahMcqOption[]>([]);
+  const [qOptionPointDrafts, setQOptionPointDrafts] = useState<string[]>([]);
   const [qNamazConfig, setQNamazConfig] = useState<TarbiyahNamazConfig>(() =>
     createDefaultNamazConfig("five_waqt_rawatib")
   );
@@ -355,12 +377,16 @@ export default function TermWizardModal({
   const [qBonusEnabled, setQBonusEnabled] = useState(false);
   const [qBonusLabelMl, setQBonusLabelMl] = useState("");
   const [qBonusPoints, setQBonusPoints] = useState(2);
+  const [qBonusPointsInput, setQBonusPointsInput] = useState("2");
   const [qPinned, setQPinned] = useState(false);
-  const [qParentStartTime, setQParentStartTime] = useState<string>(parentDailyStartTime);
-  const [qParentEndTime, setQParentEndTime] = useState<string>(parentDailyEndTime);
-  const [qTeacherStartTime, setQTeacherStartTime] = useState<string>(teacherDailyStartTime);
-  const [qTeacherEndTime, setQTeacherEndTime] = useState<string>(teacherDailyEndTime);
-  const [showCustomQuestionTime, setShowCustomQuestionTime] = useState<boolean>(false);
+  const [qSpecialForm, setQSpecialForm] = useState<QuestionSpecialFormState>(() =>
+    createEmptyQuestionSpecialFormState({
+      parentStart: parentDailyStartTime,
+      parentEnd: parentDailyEndTime,
+      teacherStart: teacherDailyStartTime,
+      teacherEnd: teacherDailyEndTime,
+    })
+  );
   const [questionTimeError, setQuestionTimeError] = useState<string | null>(null);
 
   // Weekly Category Schedule (Role-Gated Defaults + Per-Week Card Overrides)
@@ -447,6 +473,9 @@ export default function TermWizardModal({
   );
   const [resultScheduledAt, setResultScheduledAt] = useState<string>(
     seedSource?.resultPublishConfig?.scheduledAt || initialDraft?.resultScheduledAt || ""
+  );
+  const [showParentPoints, setShowParentPoints] = useState<boolean>(
+    seedSource?.resultPublishConfig?.showParentPoints !== false
   );
   const [allowParentEditBeforeDeadline, setAllowParentEditBeforeDeadline] = useState<boolean>(
     Boolean(seedSource?.allowParentEditBeforeDeadline ?? initialDraft?.allowParentEditBeforeDeadline ?? false)
@@ -633,6 +662,8 @@ export default function TermWizardModal({
               : {}),
           ...(dailySlotPrefixMl ? { slotPrefixMl: dailySlotPrefixMl } : {}),
           ...(skippedDates.length > 0 ? { skippedDates } : {}),
+          ...(seedDaily?.lockedDates ? { lockedDates: seedDaily.lockedDates } : {}),
+          ...(seedDaily?.dateLockCutoff ? { dateLockCutoff: seedDaily.dateLockCutoff } : {}),
         },
         weekly: {
           enabled: weeklyEnabled,
@@ -648,6 +679,7 @@ export default function TermWizardModal({
       },
       resultPublishConfig: {
         mode: resultMode,
+        showParentPoints,
         ...(resultMode === "scheduled" && resultScheduledAt ? { scheduledAt: resultScheduledAt } : {}),
       },
     }),
@@ -679,6 +711,7 @@ export default function TermWizardModal({
       customSchedules,
       resultMode,
       resultScheduledAt,
+      showParentPoints,
     ]
   );
 
@@ -740,6 +773,7 @@ export default function TermWizardModal({
       allowParentEditBeforeDeadline,
       allowUsthadParentUnlock,
       allowBackdatedEntries,
+      showPointsInParentPortal,
       updatedAt: new Date().toISOString(),
     };
     try {
@@ -782,6 +816,7 @@ export default function TermWizardModal({
     allowParentEditBeforeDeadline,
     allowUsthadParentUnlock,
     allowBackdatedEntries,
+    showPointsInParentPortal,
   ]);
 
   if (!isOpen) return null;
@@ -858,11 +893,7 @@ export default function TermWizardModal({
     setParentDailyEndTime("");
     setTeacherDailyStartTime("");
     setTeacherDailyEndTime("");
-    setQParentStartTime("");
-    setQParentEndTime("");
-    setQTeacherStartTime("");
-    setQTeacherEndTime("");
-    setShowCustomQuestionTime(false);
+    setQSpecialForm(createEmptyQuestionSpecialFormState());
     setQuestionTimeError(null);
     setSkippedDates([]);
     setDailySlotPrefixMl("");
@@ -950,6 +981,34 @@ export default function TermWizardModal({
     );
   };
 
+  const showQFeedback = (msg: string) => {
+    setQFeedbackMsg(msg);
+    if (qFeedbackTimerRef.current) window.clearTimeout(qFeedbackTimerRef.current);
+    qFeedbackTimerRef.current = window.setTimeout(() => {
+      setQFeedbackMsg(null);
+    }, 3200);
+  };
+
+  const scrollToQForm = (focusTitle = false) => {
+    window.setTimeout(() => {
+      qFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (focusTitle) {
+        window.setTimeout(() => qTitleInputRef.current?.focus({ preventScroll: true }), 260);
+      }
+    }, 40);
+  };
+
+  const parseQPositive = (raw: string, fallback: number, min: number, max: number) => {
+    const n = Number(raw);
+    if (!raw.trim() || !Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+
+  const setQOptionsSynced = (next: TarbiyahMcqOption[]) => {
+    setQOptions(next);
+    setQOptionPointDrafts(next.map((o) => String(o.points ?? 0)));
+  };
+
   const resetQuestionCreator = (overrideDefaults?: {
     pStart?: string;
     pEnd?: string;
@@ -963,37 +1022,63 @@ export default function TermWizardModal({
     setQCadenceBucket("daily");
     setQAnswerType("stars");
     setQMaxPoints(5);
+    setQMaxPointsInput("5");
     setQStarCount(5);
-    setQOptions([]);
+    setQStarCountInput("5");
+    setQStepSizeInput("1");
+    setQPresetsCsv("0, 5, 10, 15, 20");
+    setQShowAdvanced(false);
+    setQOptionsSynced([]);
     setQNamazConfig(createDefaultNamazConfig("five_waqt_rawatib"));
     setQBonusEnabled(false);
     setQBonusLabelMl("");
     setQBonusPoints(2);
+    setQBonusPointsInput("2");
     setQPinned(false);
-    setQParentStartTime(overrideDefaults?.pStart ?? parentDailyStartTime);
-    setQParentEndTime(overrideDefaults?.pEnd ?? parentDailyEndTime);
-    setQTeacherStartTime(overrideDefaults?.tStart ?? teacherDailyStartTime);
-    setQTeacherEndTime(overrideDefaults?.tEnd ?? teacherDailyEndTime);
-    setShowCustomQuestionTime(false);
+    setQSpecialForm(
+      createEmptyQuestionSpecialFormState({
+        parentStart: overrideDefaults?.pStart ?? parentDailyStartTime,
+        parentEnd: overrideDefaults?.pEnd ?? parentDailyEndTime,
+        teacherStart: overrideDefaults?.tStart ?? teacherDailyStartTime,
+        teacherEnd: overrideDefaults?.tEnd ?? teacherDailyEndTime,
+      })
+    );
     setQuestionTimeError(null);
+    setQFormError(null);
   };
 
   const handleQTypeChange = (nextType: TarbiyahAnswerType) => {
     setQAnswerType(nextType);
+    setQFormError(null);
     const defs = createQuestionDefaultsForType(nextType);
     if (defs.cadence) {
       const nextB = getQuestionCadenceBucket({ cadence: defs.cadence, intervalDays: defs.intervalDays });
       setQCadenceBucket(nextB);
       if (nextB === "daily") {
-        if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
-        if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
-        if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
-        if (!qTeacherEndTime && teacherDailyEndTime) setQTeacherEndTime(teacherDailyEndTime);
+        setQSpecialForm((prev) => ({
+          ...prev,
+          parentDailyStartTime: prev.parentDailyStartTime || parentDailyStartTime,
+          parentDailyEndTime: prev.parentDailyEndTime || parentDailyEndTime,
+          teacherDailyStartTime: prev.teacherDailyStartTime || teacherDailyStartTime,
+          teacherDailyEndTime: prev.teacherDailyEndTime || teacherDailyEndTime,
+        }));
       }
     }
-    if (defs.maxPoints !== undefined) setQMaxPoints(defs.maxPoints);
-    if (defs.starCount !== undefined) setQStarCount(defs.starCount);
-    setQOptions(defs.options ? defs.options.map((o) => ({ ...o })) : []);
+    if (defs.maxPoints !== undefined) {
+      setQMaxPoints(defs.maxPoints);
+      setQMaxPointsInput(String(defs.maxPoints));
+    }
+    if (defs.starCount !== undefined) {
+      setQStarCount(defs.starCount);
+      setQStarCountInput(String(defs.starCount));
+    }
+    if (defs.stepSize !== undefined) {
+      setQStepSizeInput(String(defs.stepSize));
+    }
+    if (defs.quickPresets) {
+      setQPresetsCsv(defs.quickPresets.join(", "));
+    }
+    setQOptionsSynced(defs.options ? defs.options.map((o) => ({ ...o })) : []);
     if (nextType === "namaz_options") {
       setQNamazConfig(normalizeNamazConfigForForm(defs.namazConfig, "five_waqt_rawatib"));
       setQBonusEnabled(false);
@@ -1002,47 +1087,32 @@ export default function TermWizardModal({
 
   const handleAddOrUpdateQuestion = () => {
     if (!qTitleMl.trim()) {
-      setValidationMsg("ചോദ്യത്തിന്റെ പേര് നൽകുക.");
+      setQFormError("ദയവായി ചോദ്യത്തിന്റെ പേര് മലയാളത്തിൽ നൽകുക.");
+      qTitleInputRef.current?.focus();
       return;
     }
 
-    const dailyTimeBySide: TarbiyahQuestion["dailyTimeBySide"] = {};
-    if (qCadenceBucket === "daily" && showCustomQuestionTime) {
-      if (qTarget === "parent" || qTarget === "both") {
-        const ps = qParentStartTime.trim();
-        const pe = qParentEndTime.trim();
-        if ((ps && !pe) || (!ps && pe)) {
-          setQuestionTimeError("രക്ഷിതാവിന്റെ പ്രത്യേക സമയത്തിൽ തുടക്കവും അവസാനവും രണ്ടും നൽകുക.");
-          return;
-        }
-        if (ps && pe && ps === pe) {
-          setQuestionTimeError("രക്ഷിതാവിന്റെ ആരംഭ സമയവും അവസാന സമയവും ഒന്നാകാൻ പാടില്ല.");
-          return;
-        }
-        if (ps && pe) {
-          dailyTimeBySide.parent = { startTime: ps, endTime: pe };
-        }
-      }
-      if (qTarget === "teacher" || qTarget === "both") {
-        const ts = qTeacherStartTime.trim();
-        const te = qTeacherEndTime.trim();
-        if ((ts && !te) || (!ts && te)) {
-          setQuestionTimeError("ഉസ്താദിന്റെ പ്രത്യേക സമയത്തിൽ തുടക്കവും അവസാനവും രണ്ടും നൽകുക.");
-          return;
-        }
-        if (ts && te && ts === te) {
-          setQuestionTimeError("ഉസ്താദിന്റെ ആരംഭ സമയവും അവസാന സമയവും ഒന്നാകാൻ പാടില്ല.");
-          return;
-        }
-        if (ts && te) {
-          dailyTimeBySide.teacher = { startTime: ts, endTime: te };
-        }
-      }
+    const specialRes = validateAndBuildQuestionSpecialPayloads(qSpecialForm, qTarget, qCadenceBucket);
+    if (specialRes.error) {
+      setQuestionTimeError(specialRes.error);
+      setQFormError(specialRes.error);
+      return;
     }
 
     setQuestionTimeError(null);
+    setQFormError(null);
     setValidationMsg(null);
     setValidationErrors([]);
+
+    const parsedMaxPoints = parseQPositive(qMaxPointsInput, qMaxPoints || 5, 1, 500);
+    const parsedStarCount = Math.round(parseQPositive(qStarCountInput, qStarCount || 5, 1, 10));
+    const parsedStepSize = Math.round(parseQPositive(qStepSizeInput, 1, 1, 50));
+    const parsedBonusPoints = parseQPositive(qBonusPointsInput, qBonusPoints || 2, 1, 50);
+
+    const parsedPresets = qPresetsCsv
+      .split(",")
+      .map((x) => parseInt(x.trim(), 10))
+      .filter((n) => !Number.isNaN(n) && n >= 0);
 
     const sanitizedNamazConfig: TarbiyahNamazConfig | undefined =
       qAnswerType === "namaz_options"
@@ -1062,6 +1132,12 @@ export default function TermWizardModal({
           }
         : undefined;
 
+    const normalizedQOptions = qOptions.map((o, i) => {
+      const raw = qOptionPointDrafts[i];
+      const n = raw !== undefined && raw.trim() !== "" ? Number(raw) : Number(o.points);
+      return { ...o, points: Number.isFinite(n) && n >= 0 ? n : 0 };
+    });
+
     const effectiveQOptions: TarbiyahMcqOption[] =
       qAnswerType === "namaz_options" && sanitizedNamazConfig?.mode === "simple"
         ? [
@@ -1076,7 +1152,7 @@ export default function TermWizardModal({
               points: Math.max(0, Number(sanitizedNamazConfig.simplePoints?.no ?? 0)),
             },
           ]
-        : qOptions;
+        : normalizedQOptions;
 
     const computedMax =
       qAnswerType === "namaz_options"
@@ -1084,48 +1160,57 @@ export default function TermWizardModal({
             answerType: "namaz_options",
             namazConfig: sanitizedNamazConfig,
             options: effectiveQOptions,
-            maxPoints: qMaxPoints,
+            maxPoints: parsedMaxPoints,
           })
         : qAnswerType === "stars"
-          ? Math.max(1, Number(qMaxPoints) || 5)
-          : effectiveQOptions.length > 0 &&
-              (qAnswerType === "mcq_points" ||
-                qAnswerType === "grade_pills" ||
-                qAnswerType === "yes_no")
-            ? Math.max(...effectiveQOptions.map((o) => Number(o.points) || 0), 1)
-            : Math.max(1, Number(qMaxPoints) || 5);
+          ? Math.max(1, parsedMaxPoints)
+          : effectiveQOptions.length > 0 && qAnswerType === "checklist_points"
+            ? Math.max(
+                effectiveQOptions.reduce((s, o) => s + Math.max(0, Number(o.points) || 0), 0),
+                1
+              )
+            : effectiveQOptions.length > 0 &&
+                (qAnswerType === "mcq_points" ||
+                  qAnswerType === "grade_pills" ||
+                  qAnswerType === "yes_no")
+              ? Math.max(...effectiveQOptions.map((o) => Number(o.points) || 0), 1)
+              : Math.max(1, parsedMaxPoints);
 
-    const hasDailySideOverride = Boolean(dailyTimeBySide.parent || dailyTimeBySide.teacher);
     const prevQ = editingQId ? questions.find((x) => x.id === editingQId) : undefined;
+    const wasEditing = Boolean(editingQId);
+    const savedTitle = qTitleMl.trim();
 
     const cadFields = bucketToQuestionCadenceFields(qCadenceBucket);
     const nextQ: TarbiyahQuestion = {
       id: editingQId || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-      title: qTitleMl.trim(),
-      titleMl: qTitleMl.trim(),
+      title: prevQ?.title && prevQ.title !== prevQ.titleMl ? prevQ.title : savedTitle,
+      titleMl: savedTitle,
       ...(qDescMl.trim() ? { descriptionMl: qDescMl.trim() } : {}),
       target: qTarget,
       cadence: cadFields.cadence,
       ...(cadFields.intervalDays ? { intervalDays: cadFields.intervalDays } : {}),
       ...(prevQ?.category ? { category: prevQ.category } : {}),
-      ...(hasDailySideOverride ? { dailyTimeBySide } : {}),
+      ...(specialRes.dailyTimeBySide ? { dailyTimeBySide: specialRes.dailyTimeBySide } : {}),
+      ...(specialRes.specialWindow ? { specialWindow: specialRes.specialWindow } : {}),
       answerType: qAnswerType,
       maxPoints: computedMax,
       pinned: qPinned,
-      ...(qAnswerType === "stars" ? { starCount: qStarCount } : {}),
+      ...(qAnswerType === "stars" ? { starCount: parsedStarCount } : {}),
+      ...(qAnswerType === "slider" || qAnswerType === "numeric" ? { stepSize: parsedStepSize } : {}),
+      ...(qAnswerType === "numeric" && parsedPresets.length > 0 ? { quickPresets: parsedPresets } : {}),
       ...(effectiveQOptions.length > 0 ? { options: effectiveQOptions } : {}),
       ...(qAnswerType === "namaz_options" && sanitizedNamazConfig ? { namazConfig: sanitizedNamazConfig } : {}),
-      ...(qAnswerType !== "namaz_options" && qBonusEnabled && qBonusPoints > 0
+      ...(qAnswerType !== "namaz_options" && qBonusEnabled && parsedBonusPoints > 0
         ? {
             bonusConfig: {
               enabled: true,
               labelMl: qBonusLabelMl.trim() || "ബോണസ് പ്രവർത്തനം",
-              points: Math.max(1, Number(qBonusPoints) || 2),
+              points: parsedBonusPoints,
             },
           }
         : {}),
       order: editingQId ? prevQ?.order || questions.length + 1 : questions.length + 1,
-      enabled: true,
+      enabled: editingQId ? prevQ?.enabled !== false : true,
     };
 
     setQuestions((prev) => {
@@ -1135,6 +1220,10 @@ export default function TermWizardModal({
       return updated.map((q, i) => ({ ...q, order: i + 1 }));
     });
     resetQuestionCreator();
+    if (wasEditing) {
+      setQFormOpen(false);
+    }
+    showQFeedback(wasEditing ? `"${savedTitle}" അപ്ഡേറ്റ് ചെയ്തു.` : `"${savedTitle}" ലിസ്റ്റിലേക്ക് ചേർത്തു.`);
   };
 
   const editQuestion = (q: TarbiyahQuestion) => {
@@ -1159,8 +1248,12 @@ export default function TermWizardModal({
     setQCadenceBucket(bucket);
     setQAnswerType(q.answerType);
     setQMaxPoints(effMax);
+    setQMaxPointsInput(String(effMax));
     setQStarCount(q.starCount || 5);
-    setQOptions(q.options ? q.options.map((o) => ({ ...o })) : []);
+    setQStarCountInput(String(q.starCount || 5));
+    setQStepSizeInput(String(q.stepSize || 1));
+    setQPresetsCsv((q.quickPresets || [0, 5, 10]).join(", "));
+    setQOptionsSynced(q.options ? q.options.map((o) => ({ ...o })) : []);
     setQNamazConfig(
       normalizeNamazConfigForForm(
         q.namazConfig,
@@ -1171,13 +1264,20 @@ export default function TermWizardModal({
     setQBonusEnabled(q.answerType !== "namaz_options" && Boolean(q.bonusConfig?.enabled));
     setQBonusLabelMl(q.bonusConfig?.labelMl || "");
     setQBonusPoints(q.bonusConfig?.points || 2);
+    setQBonusPointsInput(String(q.bonusConfig?.points || 2));
     setQPinned(Boolean(q.pinned));
-    setShowCustomQuestionTime(hasOverride);
+    setQSpecialForm(
+      questionToSpecialFormState(q, {
+        parentStart: pw?.startTime || parentDailyStartTime || "",
+        parentEnd: pw?.endTime || parentDailyEndTime || "",
+        teacherStart: tw?.startTime || teacherDailyStartTime || "",
+        teacherEnd: tw?.endTime || teacherDailyEndTime || "",
+      })
+    );
     setQuestionTimeError(null);
-    setQParentStartTime(pw?.startTime || parentDailyStartTime || "");
-    setQParentEndTime(pw?.endTime || parentDailyEndTime || "");
-    setQTeacherStartTime(tw?.startTime || teacherDailyStartTime || "");
-    setQTeacherEndTime(tw?.endTime || teacherDailyEndTime || "");
+    setQFormError(null);
+    setQFormOpen(true);
+    scrollToQForm(false);
   };
 
   const moveQuestion = (idx: number, dir: -1 | 1) => {
@@ -1314,6 +1414,8 @@ export default function TermWizardModal({
             : {}),
         ...(dailySlotPrefixMl.trim() ? { slotPrefixMl: dailySlotPrefixMl.trim() } : {}),
         ...(cadenceRoleFlags.hasAnyDaily && skippedDates.length > 0 ? { skippedDates } : {}),
+        ...(seedDaily?.lockedDates ? { lockedDates: seedDaily.lockedDates } : {}),
+        ...(seedDaily?.dateLockCutoff ? { dateLockCutoff: seedDaily.dateLockCutoff } : {}),
       },
       weekly: {
         enabled: cadenceRoleFlags.hasWeekly ? weeklyEnabled : true,
@@ -1356,6 +1458,7 @@ export default function TermWizardModal({
     created.resultPublishConfig = {
       ...cleanBasePublishCfg,
       mode: resultMode,
+      showParentPoints,
       ...(resultMode === "scheduled" && resultScheduledAt ? { scheduledAt: resultScheduledAt } : {}),
     };
 
@@ -1429,22 +1532,22 @@ export default function TermWizardModal({
     ? "bg-slate-950 border-slate-800 text-white focus:border-emerald-500"
     : "bg-white border-slate-200 text-slate-900 focus:border-emerald-600";
 
-  const stepTabs: Array<{ id: WizardStep; label: string }> = [
-    { id: 1, label: "1. പേരും തീയതിയും" },
-    { id: 2, label: `2. ചോദ്യങ്ങൾ (${activeQuestions.length})` },
-    { id: 3, label: "3. പൂർത്തിയാക്കൽ" },
+  const stepTabs: Array<{ id: WizardStep; shortLabel: string; label: string }> = [
+    { id: 1, shortLabel: "1. പേര്", label: "1. പേരും തീയതിയും" },
+    { id: 2, shortLabel: `2. ചോദ്യം (${activeQuestions.length})`, label: `2. ചോദ്യങ്ങൾ (${activeQuestions.length})` },
+    { id: 3, shortLabel: "3. പൂർത്തിയാക്കൽ", label: "3. പൂർത്തിയാക്കൽ" },
   ];
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className={`w-full sm:max-w-3xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col overflow-hidden ${modalBg}`}>
         {/* Compact Sticky Header */}
-        <div className="px-4 sm:px-6 pt-3.5 pb-3 border-b border-slate-200 dark:border-slate-800 space-y-3 shrink-0">
-          <div className="flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 pt-3.5 pb-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="text-base sm:text-lg font-black flex items-center gap-2 truncate">
+              <h3 className="text-base sm:text-lg font-black flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
+                <span className="truncate">
                   {initialEditDraft
                     ? initialEditDraft.status === "draft"
                       ? "ഡ്രാഫ്റ്റ് തർബിയ്യത്ത് തുടരുക"
@@ -1487,7 +1590,7 @@ export default function TermWizardModal({
                   key={t.id}
                   type="button"
                   onClick={() => goToStep(t.id)}
-                  className={`min-h-[38px] px-2 rounded-xl text-xs font-extrabold transition cursor-pointer whitespace-nowrap truncate tabular-nums ${
+                  className={`min-h-[44px] sm:min-h-[40px] px-1.5 sm:px-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold transition cursor-pointer whitespace-nowrap tabular-nums ${
                     isActive
                       ? "bg-emerald-600 text-white"
                       : isCompleted
@@ -1497,7 +1600,8 @@ export default function TermWizardModal({
                         : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
                   }`}
                 >
-                  {t.label}
+                  <span className="sm:hidden">{t.shortLabel}</span>
+                  <span className="hidden sm:inline">{t.label}</span>
                 </button>
               );
             })}
@@ -1620,500 +1724,665 @@ export default function TermWizardModal({
 
           {/* STEP 2: ചോദ്യങ്ങൾ നിർമ്മിക്കുക */}
           {step === 2 && (
-            <div id="tarbiyah-field-questions" className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${sectionBg}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+            <div id="tarbiyah-field-questions" className={`p-3.5 sm:p-5 rounded-2xl border space-y-4 ${sectionBg}`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
                   <h4 className="text-sm sm:text-base font-black">
                     ഘട്ടം 2 · ചോദ്യങ്ങൾ നിർമ്മിക്കുക ({activeQuestions.length})
                   </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     രക്ഷിതാവിനോ ഉസ്താദിനോ ഉള്ള Daily, Weekly, അല്ലെങ്കിൽ Term ചോദ്യങ്ങൾ ചേർക്കുക.
                   </p>
                 </div>
-                {questions.length === 0 && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {questions.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuestions(cloneTarbiyahQuestions(DEFAULT_TARBIYAH_QUESTIONS));
+                        setQFormOpen(false);
+                        showQFeedback("സ്റ്റാൻഡേർഡ് മാതൃക ചോദ്യങ്ങൾ ചേർത്തു.");
+                      }}
+                      className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${inputCls}`}
+                    >
+                      <RotateCcw className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>സ്റ്റാൻഡേർഡ് മാതൃക</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setQuestions(cloneTarbiyahQuestions(DEFAULT_TARBIYAH_QUESTIONS))}
-                    className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${inputCls}`}
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>സ്റ്റാൻഡേർഡ് മാതൃക ചേർക്കുക</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Direct Question Creator Form */}
-              <div className={`p-4 rounded-2xl border space-y-3 ${themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-black text-emerald-700 dark:text-emerald-400">
-                    {editingQId ? "ചോദ്യം തിരുത്തുക" : "+ പുതിയ ചോദ്യം നിർമ്മിക്കുക"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setQPinned((p) => !p)}
-                    className={`min-h-[36px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                      qPinned ? "bg-amber-500 text-white border-amber-400" : inputCls
+                    onClick={() => {
+                      if (qFormOpen && !editingQId) {
+                        setQFormOpen(false);
+                      } else {
+                        if (editingQId) resetQuestionCreator();
+                        setQFormOpen(true);
+                        scrollToQForm(true);
+                      }
+                    }}
+                    className={`min-h-[44px] px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                      qFormOpen
+                        ? themeDark
+                          ? "border border-slate-700 text-slate-200 bg-slate-900"
+                          : "border border-slate-300 text-slate-700 bg-white"
+                        : "bg-emerald-600 hover:bg-emerald-700 text-white"
                     }`}
                   >
-                    <Pin className="w-3.5 h-3.5" />
-                    <span>{qPinned ? "പിൻ ചെയ്തു" : "പിൻ ചെയ്യുക"}</span>
+                    {qFormOpen ? (
+                      <>
+                        <ChevronUp className="w-4 h-4 shrink-0" />
+                        <span>ഫോം മടക്കുക</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>പുതിയ ചോദ്യം ചേർക്കുക</span>
+                      </>
+                    )}
                   </button>
                 </div>
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ചോദ്യം (മലയാളത്തിൽ) *</label>
-                    <input
-                      type="text"
-                      value={qTitleMl}
-                      onChange={(e) => setQTitleMl(e.target.value)}
-                      placeholder="ഉദാ: 5 വക്ത് നിസ്കാരം / നഖം മുറിക്കൽ"
-                      className={`w-full min-h-[44px] px-3 rounded-xl border text-sm font-bold outline-none ${inputCls}`}
-                    />
+              {/* Step 2 Feedback Banner */}
+              {qFeedbackMsg && (
+                <div className="px-3.5 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="break-words">{qFeedbackMsg}</span>
                   </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ചെറിയ വിവരണം (ഓപ്ഷണൽ)</label>
-                    <input
-                      type="text"
-                      value={qDescMl}
-                      onChange={(e) => setQDescMl(e.target.value)}
-                      placeholder="രക്ഷിതാവിനോ ഉസ്താദിനോ ഉള്ള നിർദ്ദേശം"
-                      className={`w-full min-h-[44px] px-3 rounded-xl border text-sm outline-none ${inputCls}`}
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQFeedbackMsg(null)}
+                    aria-label="അടയ്ക്കുക"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ആർക്കാണ്?</label>
-                    <select
-                      value={qTarget}
-                      onChange={(e) => setQTarget(e.target.value as TarbiyahQuestionTarget)}
-                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
+              {/* Direct Question Creator Form (Collapsible on Mobile) */}
+              {qFormOpen && (
+                <div
+                  ref={qFormRef}
+                  className={`scroll-mt-4 p-3.5 sm:p-4 rounded-2xl border space-y-3.5 ${themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"}`}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <span className="text-xs sm:text-sm font-black text-emerald-700 dark:text-emerald-400">
+                      {editingQId ? "ചോദ്യം തിരുത്തുക" : "പുതിയ ചോദ്യം നിർമ്മിക്കുക"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQPinned((p) => !p)}
+                      className={`min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                        qPinned ? "bg-amber-500 text-white border-amber-400" : inputCls
+                      }`}
                     >
-                      <option value="parent">രക്ഷിതാവ്</option>
-                      <option value="teacher">ഉസ്താദ്</option>
-                      <option value="both">ഇരുവരും</option>
-                    </select>
+                      <Pin className="w-3.5 h-3.5 shrink-0" />
+                      <span>{qPinned ? "പിൻ ചെയ്തു" : "പിൻ ചെയ്യുക"}</span>
+                    </button>
                   </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ആവർത്തന ഇടവേള</label>
-                    <select
-                      value={qCadenceBucket}
-                      onChange={(e) => {
-                        const nextBucket = e.target.value as TarbiyahCadenceBucketKey;
-                        setQCadenceBucket(nextBucket);
-                        if (nextBucket === "daily") {
-                          if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
-                          if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
-                          if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
-                          if (!qTeacherEndTime && teacherDailyEndTime) setQTeacherEndTime(teacherDailyEndTime);
-                        }
-                      }}
-                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
-                    >
-                      {ALL_TARBIYAH_CADENCE_BUCKETS.map((b) => (
-                        <option key={b} value={b}>
-                          {getCadenceLabelMl(b)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">ഉത്തര രീതി</label>
-                    <select
-                      value={qAnswerType}
-                      onChange={(e) => handleQTypeChange(e.target.value as TarbiyahAnswerType)}
-                      className={`w-full min-h-[44px] px-2.5 rounded-xl border text-xs font-bold ${inputCls}`}
-                    >
-                      <option value="stars">നക്ഷത്രങ്ങൾ (1–10)</option>
-                      <option value="namaz_options">നിസ്കാര ഓപ്ഷനുകൾ</option>
-                      <option value="yes_no">ഉണ്ട് / ഭാഗികം / ഇല്ല</option>
-                      <option value="mcq_points">ഓപ്ഷനുകൾ</option>
-                      <option value="grade_pills">ഗ്രേഡുകൾ (A+ – D)</option>
-                      <option value="slider">സ്ലൈഡർ</option>
-                      <option value="numeric">നമ്പർ</option>
-                    </select>
-                  </div>
-                </div>
 
-                {/* Optional Daily Custom Time Override (Schedule is configured centrally in Step 3) */}
-                {qCadenceBucket === "daily" && (
-                  <div className={`p-3 rounded-xl border space-y-2.5 ${sectionBg}`}>
-                    <label className="flex items-start sm:items-center justify-between gap-2 cursor-pointer">
-                      <div className="flex items-center gap-2 text-xs font-bold">
-                        <input
-                          type="checkbox"
-                          checked={showCustomQuestionTime}
-                          onChange={(e) => {
-                            const next = e.target.checked;
-                            setShowCustomQuestionTime(next);
-                            setQuestionTimeError(null);
-                            if (next) {
-                              if (!qParentStartTime && parentDailyStartTime) setQParentStartTime(parentDailyStartTime);
-                              if (!qParentEndTime && parentDailyEndTime) setQParentEndTime(parentDailyEndTime);
-                              if (!qTeacherStartTime && teacherDailyStartTime) setQTeacherStartTime(teacherDailyStartTime);
-                              if (!qTeacherEndTime && teacherDailyEndTime) setQTeacherEndTime(teacherDailyEndTime);
-                            }
-                          }}
-                          className="w-4 h-4 accent-emerald-600 shrink-0"
-                        />
-                        <span>ഈ ചോദ്യത്തിന് മാത്രം പ്രത്യേക സമയം നൽകണോ? (ഓപ്ഷണൽ)</span>
-                      </div>
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
-                        {showCustomQuestionTime ? "പ്രത്യേക സമയം" : "ഡിഫോൾട്ട് സമയം"}
-                      </span>
-                    </label>
-
-                    {!showCustomQuestionTime ? (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6">
-                        പ്രതിദിന ഡിഫോൾട്ട് സമയം ഘട്ടം 3-ൽ ('പൂർത്തിയാക്കൽ') ക്രമീകരിക്കാം. വ്യത്യസ്ത സമയം വേണമെങ്കിൽ മാത്രം മുകളിൽ ടിക്ക് ചെയ്യുക.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5 pt-1">
-                        <div className={`grid grid-cols-1 ${qTarget === "both" ? "sm:grid-cols-2" : ""} gap-3`}>
-                          {(qTarget === "parent" || qTarget === "both") && (
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="text-[11px] font-bold">രക്ഷിതാവിന്റെ സമയം</label>
-                                {parentDailyStartTime && parentDailyEndTime && (
-                                  <span className="text-[10px] text-slate-500 font-mono">
-                                    ഡിഫോൾട്ട്: {format12HourTime(parentDailyStartTime)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <input
-                                  type="time"
-                                  value={qParentStartTime}
-                                  onChange={(e) => {
-                                    setQParentStartTime(e.target.value);
-                                    setQuestionTimeError(null);
-                                  }}
-                                  aria-label="രക്ഷിതാവിന്റെ ആരംഭ സമയം"
-                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                                />
-                                <input
-                                  type="time"
-                                  value={qParentEndTime}
-                                  onChange={(e) => {
-                                    setQParentEndTime(e.target.value);
-                                    setQuestionTimeError(null);
-                                  }}
-                                  aria-label="രക്ഷിതാവിന്റെ അവസാന സമയം"
-                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          {(qTarget === "teacher" || qTarget === "both") && (
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="text-[11px] font-bold">ഉസ്താദിന്റെ സമയം</label>
-                                {teacherDailyStartTime && teacherDailyEndTime && (
-                                  <span className="text-[10px] text-slate-500 font-mono">
-                                    ഡിഫോൾട്ട്: {format12HourTime(teacherDailyStartTime)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <input
-                                  type="time"
-                                  value={qTeacherStartTime}
-                                  onChange={(e) => {
-                                    setQTeacherStartTime(e.target.value);
-                                    setQuestionTimeError(null);
-                                  }}
-                                  aria-label="ഉസ്താദിന്റെ ആരംഭ സമയം"
-                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                                />
-                                <input
-                                  type="time"
-                                  value={qTeacherEndTime}
-                                  onChange={(e) => {
-                                    setQTeacherEndTime(e.target.value);
-                                    setQuestionTimeError(null);
-                                  }}
-                                  aria-label="ഉസ്താദിന്റെ അവസാന സമയം"
-                                  className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        {questionTimeError && (
-                          <div className="p-2.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                            {questionTimeError}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {(qCadenceBucket === "weekly" || isCustomIntervalBucket(qCadenceBucket)) && (
-                  <div className={`px-3 py-2.5 rounded-xl border text-[11px] font-bold text-emerald-700 dark:text-emerald-300 ${sectionBg}`}>
-                    {getCadenceLabelMl(qCadenceBucket)} ചോദ്യങ്ങൾക്കുള്ള സ്ലോട്ടുകൾ (Task 1, Task 2...) അടുത്ത ഘട്ടമായ '3. പൂർത്തിയാക്കൽ'-ൽ സ്വയം വരും — അവിടെ പേരും തീയതിയും നേരിട്ട് മാറ്റാം.
-                  </div>
-                )}
-
-                {qAnswerType === "stars" && (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold">എത്ര നക്ഷത്രം (1–10)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={10}
-                        value={qStarCount}
-                        onChange={(e) => setQStarCount(Math.min(10, Math.max(1, Number(e.target.value) || 5)))}
-                        className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                      />
+                  {qFormError && (
+                    <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs font-bold text-rose-700 dark:text-rose-300">
+                      {qFormError}
                     </div>
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold">പരമാവധി പോയിന്റ്</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={500}
-                        value={qMaxPoints}
-                        onChange={(e) => setQMaxPoints(Math.max(1, Number(e.target.value) || 5))}
-                        className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {(qAnswerType === "slider" || qAnswerType === "numeric") && (
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold">പരമാവധി പോയിന്റ്</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={qMaxPoints}
-                      onChange={(e) => setQMaxPoints(Math.max(1, Number(e.target.value) || 10))}
-                      className={`w-40 min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                    />
-                  </div>
-                )}
-
-                {qAnswerType === "namaz_options" && (
-                  <NamazConfigEditor
-                    value={qNamazConfig}
-                    onChange={setQNamazConfig}
-                    options={qOptions}
-                    themeDark={themeDark}
-                    onOpenGuide={() => setShowNamazGuideModal(true)}
-                  />
-                )}
-
-                {qOptions.length > 0 && qAnswerType !== "namaz_options" && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold">ഓപ്ഷനുകൾ & പോയിന്റ്</label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQOptions((prev) => [
-                            ...prev,
-                            { label: `opt_${prev.length + 1}`, labelMl: "പുതിയ ഓപ്ഷൻ", points: 5 },
-                          ])
-                        }
-                        className="text-xs font-bold text-emerald-600 cursor-pointer"
-                      >
-                        + ഓപ്ഷൻ
-                      </button>
-                    </div>
-                    <div className="space-y-1.5">
-                      {qOptions.map((opt, oIdx) => (
-                        <div key={oIdx} className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={opt.labelMl}
-                            onChange={(e) =>
-                              setQOptions((prev) =>
-                                prev.map((o, i) => (i === oIdx ? { ...o, labelMl: e.target.value } : o))
-                              )
-                            }
-                            className={`flex-1 min-h-[40px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            max={200}
-                            value={opt.points}
-                            onChange={(e) =>
-                              setQOptions((prev) =>
-                                prev.map((o, i) => (i === oIdx ? { ...o, points: Number(e.target.value) || 0 } : o))
-                              )
-                            }
-                            className={`w-20 min-h-[40px] px-2 rounded-xl border text-xs font-mono font-bold text-center ${inputCls}`}
-                          />
-                          {qOptions.length > 2 && (
-                            <button
-                              type="button"
-                              onClick={() => setQOptions((prev) => prev.filter((_, i) => i !== oIdx))}
-                              className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className={`flex flex-wrap items-center ${qAnswerType !== "namaz_options" ? "justify-between" : "justify-end"} gap-2 pt-1`}>
-                  {qAnswerType !== "namaz_options" && (
-                    <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={qBonusEnabled}
-                        onChange={(e) => setQBonusEnabled(e.target.checked)}
-                        className="w-4 h-4 accent-emerald-600"
-                      />
-                      <span>ബോണസ് പോയിന്റ് ചേർക്കുക</span>
-                    </label>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    {editingQId && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold">ചോദ്യം (മലയാളത്തിൽ) *</label>
+                      <input
+                        ref={qTitleInputRef}
+                        type="text"
+                        value={qTitleMl}
+                        onChange={(e) => {
+                          setQTitleMl(e.target.value);
+                          if (qFormError) setQFormError(null);
+                        }}
+                        placeholder="ഉദാ: 5 വക്ത് നിസ്കാരം / നഖം മുറിക്കൽ"
+                        className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-sm font-bold outline-none ${inputCls}`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold">ചെറിയ വിവരണം (ഓപ്ഷണൽ)</label>
+                      <input
+                        type="text"
+                        value={qDescMl}
+                        onChange={(e) => setQDescMl(e.target.value)}
+                        placeholder="രക്ഷിതാവിനോ ഉസ്താദിനോ ഉള്ള നിർദ്ദേശം"
+                        className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-sm outline-none ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold">ആർക്കാണ്?</label>
+                      <select
+                        value={qTarget}
+                        onChange={(e) => setQTarget(e.target.value as TarbiyahQuestionTarget)}
+                        className={`w-full min-h-[44px] px-2.5 rounded-xl border text-base sm:text-xs font-bold ${inputCls}`}
+                      >
+                        <option value="parent">രക്ഷിതാവ്</option>
+                        <option value="teacher">ഉസ്താദ്</option>
+                        <option value="both">ഇരുവരും</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold">ആവർത്തന ഇടവേള</label>
+                      <select
+                        value={qCadenceBucket}
+                        onChange={(e) => {
+                          const nextBucket = e.target.value as TarbiyahCadenceBucketKey;
+                          setQCadenceBucket(nextBucket);
+                          if (nextBucket === "daily") {
+                            setQSpecialForm((prev) => ({
+                              ...prev,
+                              parentDailyStartTime: prev.parentDailyStartTime || parentDailyStartTime,
+                              parentDailyEndTime: prev.parentDailyEndTime || parentDailyEndTime,
+                              teacherDailyStartTime: prev.teacherDailyStartTime || teacherDailyStartTime,
+                              teacherDailyEndTime: prev.teacherDailyEndTime || teacherDailyEndTime,
+                            }));
+                          }
+                        }}
+                        className={`w-full min-h-[44px] px-2.5 rounded-xl border text-base sm:text-xs font-bold ${inputCls}`}
+                      >
+                        {ALL_TARBIYAH_CADENCE_BUCKETS.map((b) => (
+                          <option key={b} value={b}>
+                            {getCadenceLabelMl(b)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold">ഉത്തര രീതി</label>
+                      <select
+                        value={qAnswerType}
+                        onChange={(e) => handleQTypeChange(e.target.value as TarbiyahAnswerType)}
+                        className={`w-full min-h-[44px] px-2.5 rounded-xl border text-base sm:text-xs font-bold ${inputCls}`}
+                      >
+                        <option value="stars">നക്ഷത്രങ്ങൾ (1–10)</option>
+                        <option value="namaz_options">നിസ്കാര ഓപ്ഷനുകൾ</option>
+                        <option value="yes_no">ഉണ്ട് / ഭാഗികം / ഇല്ല</option>
+                        <option value="mcq_points">ഓപ്ഷനുകൾ (ഒരെണ്ണം തിരഞ്ഞെടുക്കാം)</option>
+                        <option value="checklist_points">ടിക്ക് ചെക്ക്‌ലിസ്റ്റ് (ഒന്നിലധികം തിരഞ്ഞെടുക്കാം)</option>
+                        <option value="grade_pills">ഗ്രേഡുകൾ (A+ – D)</option>
+                        <option value="slider">സ്ലൈഡർ</option>
+                        <option value="numeric">നമ്പർ</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Universal Question Special Date-Time & Label (ALL cadences, including Term) */}
+                  <QuestionSpecialWindowEditor
+                    cadenceBucket={qCadenceBucket}
+                    target={qTarget}
+                    value={qSpecialForm}
+                    onChange={setQSpecialForm}
+                    defaultDailyTimes={{
+                      parentStart: parentDailyStartTime,
+                      parentEnd: parentDailyEndTime,
+                      teacherStart: teacherDailyStartTime,
+                      teacherEnd: teacherDailyEndTime,
+                    }}
+                    errorMsg={questionTimeError}
+                    onClearError={() => {
+                      setQuestionTimeError(null);
+                      if (qFormError === questionTimeError) setQFormError(null);
+                    }}
+                    themeDark={themeDark}
+                  />
+
+                  {(qCadenceBucket === "weekly" || isCustomIntervalBucket(qCadenceBucket)) && (
+                    <div className={`px-3 py-2.5 rounded-xl border text-xs font-bold text-emerald-700 dark:text-emerald-300 ${sectionBg}`}>
+                      {getCadenceLabelMl(qCadenceBucket)} ചോദ്യങ്ങൾക്കുള്ള സ്ലോട്ടുകൾ (Task 1, Task 2...) അടുത്ത ഘട്ടമായ '3. പൂർത്തിയാക്കൽ'-ൽ സ്വയം വരും — അവിടെ പേരും തീയതിയും നേരിട്ട് മാറ്റാം.
+                    </div>
+                  )}
+
+                  {qAnswerType === "stars" && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold">എത്ര നക്ഷത്രം (1–10)</label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={10}
+                          value={qStarCountInput}
+                          onChange={(e) => setQStarCountInput(e.target.value)}
+                          onBlur={() => {
+                            const safe = Math.round(parseQPositive(qStarCountInput, 5, 1, 10));
+                            setQStarCount(safe);
+                            setQStarCountInput(String(safe));
+                          }}
+                          className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono font-bold tabular-nums ${inputCls}`}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold">പരമാവധി പോയിന്റ്</label>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min={1}
+                          max={500}
+                          step="any"
+                          value={qMaxPointsInput}
+                          onChange={(e) => setQMaxPointsInput(e.target.value)}
+                          onBlur={() => {
+                            const safe = parseQPositive(qMaxPointsInput, 5, 1, 500);
+                            setQMaxPoints(safe);
+                            setQMaxPointsInput(String(safe));
+                          }}
+                          className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono font-bold tabular-nums ${inputCls}`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {(qAnswerType === "slider" || qAnswerType === "numeric") && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+                        <div className="space-y-1">
+                          <label className="block text-xs font-bold">പരമാവധി പോയിന്റ്</label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min={1}
+                            max={500}
+                            step="any"
+                            value={qMaxPointsInput}
+                            onChange={(e) => setQMaxPointsInput(e.target.value)}
+                            onBlur={() => {
+                              const safe = parseQPositive(qMaxPointsInput, 10, 1, 500);
+                              setQMaxPoints(safe);
+                              setQMaxPointsInput(String(safe));
+                            }}
+                            className={`w-full sm:w-40 min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono font-bold tabular-nums ${inputCls}`}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setQShowAdvanced((v) => !v)}
+                          className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold cursor-pointer ${inputCls}`}
+                        >
+                          {qShowAdvanced ? "അധിക ക്രമീകരണങ്ങൾ മറയ്ക്കുക" : "അധിക ക്രമീകരണങ്ങൾ"}
+                        </button>
+                      </div>
+                      {qShowAdvanced && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <label className="block text-xs font-bold">സ്റ്റെപ്പ് സൈസ്</label>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={1}
+                              max={50}
+                              value={qStepSizeInput}
+                              onChange={(e) => setQStepSizeInput(e.target.value)}
+                              onBlur={() =>
+                                setQStepSizeInput(String(Math.round(parseQPositive(qStepSizeInput, 1, 1, 50))))
+                              }
+                              className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono font-bold tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                          {qAnswerType === "numeric" && (
+                            <div className="space-y-1">
+                              <label className="block text-xs font-bold">ക്വിക്ക് ബട്ടൺ മൂല്യങ്ങൾ</label>
+                              <input
+                                type="text"
+                                value={qPresetsCsv}
+                                onChange={(e) => setQPresetsCsv(e.target.value)}
+                                placeholder="0, 5, 10, 15"
+                                className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono ${inputCls}`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {qAnswerType === "namaz_options" && (
+                    <NamazConfigEditor
+                      value={qNamazConfig}
+                      onChange={setQNamazConfig}
+                      options={qOptions}
+                      themeDark={themeDark}
+                      onOpenGuide={() => setShowNamazGuideModal(true)}
+                    />
+                  )}
+
+                  {qOptions.length > 0 && qAnswerType !== "namaz_options" && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <label className="text-xs font-bold block">ഓപ്ഷനുകൾ & പോയിന്റ്</label>
+                          {qAnswerType === "checklist_points" && (
+                            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              ടിക്ക് ചെയ്യുന്നവയുടെ പോയിന്റ് കൂടും · ആകെ:{" "}
+                              {qOptions.reduce((s, o, i) => {
+                                const raw = qOptionPointDrafts[i];
+                                const n = raw !== undefined && raw.trim() !== "" ? Number(raw) : Number(o.points);
+                                return s + (Number.isFinite(n) ? Math.max(0, n) : 0);
+                              }, 0)}{" "}
+                              pt
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextIdx = qOptions.length + 1;
+                            setQOptions((prev) => [
+                              ...prev,
+                              { label: `opt_${nextIdx}`, labelMl: "പുതിയ ഓപ്ഷൻ", points: 5 },
+                            ]);
+                            setQOptionPointDrafts((prev) => [...prev, "5"]);
+                          }}
+                          className="min-h-[44px] px-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
+                        >
+                          + ഓപ്ഷൻ ചേർക്കുക
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2 px-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                        <span className="flex-1 min-w-0">ഓപ്ഷൻ പേര്</span>
+                        <span className="w-20 text-center shrink-0">പോയിന്റ്</span>
+                        {qOptions.length > 2 && <span className="w-[44px] shrink-0" />}
+                      </div>
+                      <div className="space-y-2">
+                        {qOptions.map((opt, oIdx) => (
+                          <div key={oIdx} className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={opt.labelMl}
+                              onChange={(e) =>
+                                setQOptions((prev) =>
+                                  prev.map((o, i) => (i === oIdx ? { ...o, labelMl: e.target.value } : o))
+                                )
+                              }
+                              aria-label={`ഓപ്ഷൻ ${oIdx + 1} പേര്`}
+                              className={`min-w-0 flex-1 min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-bold ${inputCls}`}
+                            />
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min={0}
+                              max={200}
+                              step="any"
+                              value={qOptionPointDrafts[oIdx] ?? String(opt.points)}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setQOptionPointDrafts((prev) => prev.map((v, i) => (i === oIdx ? raw : v)));
+                                const num = Number(raw);
+                                if (raw.trim() !== "" && Number.isFinite(num)) {
+                                  setQOptions((prev) =>
+                                    prev.map((o, i) => (i === oIdx ? { ...o, points: Math.max(0, num) } : o))
+                                  );
+                                }
+                              }}
+                              onBlur={() => {
+                                const raw = qOptionPointDrafts[oIdx] ?? "";
+                                const num = raw.trim() !== "" ? Number(raw) : 0;
+                                const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
+                                setQOptionPointDrafts((prev) => prev.map((v, i) => (i === oIdx ? String(safe) : v)));
+                                setQOptions((prev) =>
+                                  prev.map((o, i) => (i === oIdx ? { ...o, points: safe } : o))
+                                );
+                              }}
+                              aria-label={`ഓപ്ഷൻ ${oIdx + 1} പോയിന്റ്`}
+                              className={`w-20 min-h-[44px] px-2 rounded-xl border text-base sm:text-xs font-mono font-bold text-center tabular-nums shrink-0 ${inputCls}`}
+                            />
+                            {qOptions.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQOptions((prev) => prev.filter((_, i) => i !== oIdx));
+                                  setQOptionPointDrafts((prev) => prev.filter((_, i) => i !== oIdx));
+                                }}
+                                aria-label={`ഓപ്ഷൻ ${oIdx + 1} നീക്കം ചെയ്യുക`}
+                                className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {qAnswerType !== "namaz_options" && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <label className="flex items-center gap-2.5 min-h-[44px] text-xs font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={qBonusEnabled}
+                          onChange={(e) => setQBonusEnabled(e.target.checked)}
+                          className="w-5 h-5 accent-emerald-600 shrink-0"
+                        />
+                        <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                        <span>ബോണസ് പോയിന്റ് ചേർക്കുക</span>
+                      </label>
+                      {qBonusEnabled && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="sm:col-span-2 space-y-1">
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              ബോണസ് പ്രവർത്തനത്തിന്റെ പേര്
+                            </label>
+                            <input
+                              type="text"
+                              value={qBonusLabelMl}
+                              onChange={(e) => setQBonusLabelMl(e.target.value)}
+                              placeholder="ഉദാ: തഹിയ്യത്തുൽ മസ്ജിദ്"
+                              className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-bold ${inputCls}`}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              ബോണസ് പോയിന്റ്
+                            </label>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min={1}
+                              max={50}
+                              step="any"
+                              value={qBonusPointsInput}
+                              onChange={(e) => setQBonusPointsInput(e.target.value)}
+                              onBlur={() => {
+                                const safe = parseQPositive(qBonusPointsInput, 2, 1, 50);
+                                setQBonusPoints(safe);
+                                setQBonusPointsInput(String(safe));
+                              }}
+                              className={`w-full min-h-[44px] px-3 rounded-xl border text-base sm:text-xs font-mono font-bold tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    {(editingQId || questions.length > 0) && (
                       <button
                         type="button"
-                        onClick={() => resetQuestionCreator()}
-                        className="min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                        onClick={() => {
+                          resetQuestionCreator();
+                          if (questions.length > 0) setQFormOpen(false);
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
                       >
-                        റദ്ദാക്കുക
+                        {editingQId ? "റദ്ദാക്കുക" : "മടക്കുക"}
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={handleAddOrUpdateQuestion}
-                      className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 shrink-0" />
                       <span>{editingQId ? "ചോദ്യം അപ്ഡേറ്റ് ചെയ്യുക" : "ചോദ്യം ലിസ്റ്റിലേക്ക് ചേർക്കുക"}</span>
                     </button>
                   </div>
                 </div>
-
-                {qAnswerType !== "namaz_options" && qBonusEnabled && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={qBonusLabelMl}
-                      onChange={(e) => setQBonusLabelMl(e.target.value)}
-                      placeholder="ബോണസ് പേര് (ഉദാ: തഹിയ്യത്തുൽ മസ്ജിദ്)"
-                      className={`sm:col-span-2 min-h-[40px] px-3 rounded-xl border text-xs font-bold ${inputCls}`}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={qBonusPoints}
-                      onChange={(e) => setQBonusPoints(Math.max(1, Number(e.target.value) || 2))}
-                      className={`min-h-[40px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-                    />
-                  </div>
-                )}
-              </div>
+              )}
 
               {/* Created Questions List */}
               {questions.length === 0 ? (
-                <div className="text-xs text-slate-500 dark:text-slate-400 text-center py-3">
-                  മുകളിലെ ഫോം വഴി നിങ്ങളുടെ സ്വന്തം ചോദ്യങ്ങൾ നിർമ്മിക്കുകയോ സ്റ്റാൻഡേർഡ് മാതൃക ചേർക്കുകയോ ചെയ്യുക.
+                <div className="text-xs text-slate-500 dark:text-slate-400 text-center py-4 leading-relaxed">
+                  മുകളിലെ ഫോം വഴി നിങ്ങളുടെ സ്വന്തം ചോദ്യങ്ങൾ നിർമ്മിക്കുകയോ &quot;സ്റ്റാൻഡേർഡ് മാതൃക&quot; ചേർക്കുകയോ ചെയ്യുക.
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300 tabular-nums">
+                      ചേർത്ത ചോദ്യങ്ങൾ ({questions.length})
+                    </span>
+                    {!qFormOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetQuestionCreator();
+                          setQFormOpen(true);
+                          scrollToQForm(true);
+                        }}
+                        className="text-xs font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer flex items-center gap-1"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>മറ്റൊരു ചോദ്യം</span>
+                      </button>
+                    )}
+                  </div>
                   {questions.map((q, idx) => {
                     const qCardId = `tarbiyah-field-question-${q.id}`;
                     const effMaxPts = computeTarbiyahQuestionMaxPoints(q);
+                    const dailySummary = formatQuestionDailySummaryMl(draftPreviewCycle, q);
                     return (
-                    <div
-                      key={q.id}
-                      id={qCardId}
-                      className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition ${
-                        focusCls(qCardId)
-                      } ${
-                        themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          {q.pinned && <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
-                          <span className="text-xs sm:text-sm font-extrabold truncate">
-                            {idx + 1}. {q.titleMl}
-                          </span>
+                      <div
+                        key={q.id}
+                        id={qCardId}
+                        className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition ${
+                          q.enabled === false ? "opacity-60" : ""
+                        } ${
+                          editingQId === q.id
+                            ? "border-emerald-500 ring-2 ring-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/20"
+                            : focusCls(qCardId)
+                        } ${
+                          themeDark ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start gap-1.5 text-sm font-extrabold leading-snug">
+                            {q.pinned && <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />}
+                            <span className="break-words tabular-nums">
+                              {idx + 1}. {q.titleMl}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                            <span className="font-bold text-slate-700 dark:text-slate-300">
+                              {q.target === "parent" ? "രക്ഷിതാവ്" : q.target === "teacher" ? "ഉസ്താദ്" : "ഇരുവരും"}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{getCadenceShortMl(getQuestionCadenceBucket(q))}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                              {effMaxPts} pt
+                            </span>
+                            {q.answerType !== "namaz_options" && q.bonusConfig?.enabled && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                                  +{q.bonusConfig.points} ബോണസ്
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {(q.answerType === "namaz_options" || dailySummary) && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words tabular-nums">
+                              {[
+                                q.answerType === "namaz_options"
+                                  ? formatNamazConfigSummaryMl(q.namazConfig)
+                                  : "",
+                                dailySummary || "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          )}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                          {q.target === "parent" ? "രക്ഷിതാവ്" : q.target === "teacher" ? "ഉസ്താദ്" : "ഇരുവരും"} ·{" "}
-                          {getCadenceShortMl(getQuestionCadenceBucket(q))} · {effMaxPts} pt
-                          {q.answerType === "namaz_options" ? ` · ${formatNamazConfigSummaryMl(q.namazConfig)}` : ""}
-                          {(() => {
-                            const summary = formatQuestionDailySummaryMl(draftPreviewCycle, q);
-                            return summary ? ` · ${summary}` : "";
-                          })()}
-                          {q.answerType !== "namaz_options" && q.bonusConfig?.enabled ? ` (+${q.bonusConfig.points} ബോണസ്)` : ""}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setQuestions((prev) =>
-                              prev.map((item) =>
-                                item.id === q.id ? { ...item, pinned: !item.pinned } : item
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item) =>
+                                  item.id === q.id ? { ...item, pinned: !item.pinned } : item
+                                )
                               )
-                            )
-                          }
-                          title={q.pinned ? "പിൻ ഒഴിവാക്കുക" : "മുകളിൽ പിൻ ചെയ്യുക"}
-                          className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
-                            q.pinned
-                              ? "bg-amber-500 text-white border-amber-400"
-                              : "border-slate-200 dark:border-slate-700 text-slate-500"
-                          }`}
-                        >
-                          <Pin className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => editQuestion(q)}
-                          className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
-                        >
-                          {q.answerType === "namaz_options" ? "ക്രമീകരിക്കുക / എഡിറ്റ്" : "തിരുത്തുക"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveQuestion(idx, -1)}
-                          className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-30"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === questions.length - 1}
-                          onClick={() => moveQuestion(idx, 1)}
-                          className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-30"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setQuestions((prev) =>
-                              prev.filter((item) => item.id !== q.id).map((item, i) => ({ ...item, order: i + 1 }))
-                            )
-                          }
-                          className="min-h-[38px] min-w-[38px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 flex items-center justify-center cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                            }
+                            title={q.pinned ? "പിൻ ഒഴിവാക്കുക" : "മുകളിൽ പിൻ ചെയ്യുക"}
+                            aria-label={q.pinned ? "പിൻ ഒഴിവാക്കുക" : "മുകളിൽ പിൻ ചെയ്യുക"}
+                            className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                              q.pinned
+                                ? "bg-amber-500 text-white border-amber-400"
+                                : "border-slate-200 dark:border-slate-700 text-slate-500"
+                            }`}
+                          >
+                            <Pin className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item) =>
+                                  item.id === q.id ? { ...item, enabled: item.enabled === false } : item
+                                )
+                              )
+                            }
+                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              q.enabled !== false
+                                ? "bg-emerald-600 text-white border-emerald-500"
+                                : "border-slate-300 dark:border-slate-700 text-slate-500"
+                            }`}
+                          >
+                            {q.enabled !== false ? "സജീവം" : "നിർത്തി"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => editQuestion(q)}
+                            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            {q.answerType === "namaz_options" ? "ക്രമീകരിക്കുക" : "തിരുത്തുക"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveQuestion(idx, -1)}
+                            aria-label="മുകളിലേക്ക് മാറ്റുക"
+                            className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === questions.length - 1}
+                            onClick={() => moveQuestion(idx, 1)}
+                            aria-label="താഴേക്ക് മാറ്റുക"
+                            className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-30"
+                          >
+                            <ArrowDown className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQDeleteConfirm({ id: q.id, titleMl: q.titleMl })}
+                            aria-label="ചോദ്യം നീക്കം ചെയ്യുക"
+                            className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-rose-500 flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
                     );
                   })}
                 </div>
@@ -2183,8 +2452,8 @@ export default function TermWizardModal({
                               const v = e.target.value;
                               const prev = parentDailyStartTime;
                               setParentDailyStartTime(v);
-                              if (!editingQId && (!qParentStartTime || qParentStartTime === prev)) {
-                                setQParentStartTime(v);
+                              if (!editingQId && (!qSpecialForm.parentDailyStartTime || qSpecialForm.parentDailyStartTime === prev)) {
+                                setQSpecialForm((f) => ({ ...f, parentDailyStartTime: v }));
                               }
                             }}
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
@@ -2196,8 +2465,8 @@ export default function TermWizardModal({
                               const v = e.target.value;
                               const prev = parentDailyEndTime;
                               setParentDailyEndTime(v);
-                              if (!editingQId && (!qParentEndTime || qParentEndTime === prev)) {
-                                setQParentEndTime(v);
+                              if (!editingQId && (!qSpecialForm.parentDailyEndTime || qSpecialForm.parentDailyEndTime === prev)) {
+                                setQSpecialForm((f) => ({ ...f, parentDailyEndTime: v }));
                               }
                             }}
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
@@ -2221,8 +2490,8 @@ export default function TermWizardModal({
                               const v = e.target.value;
                               const prev = teacherDailyStartTime;
                               setTeacherDailyStartTime(v);
-                              if (!editingQId && (!qTeacherStartTime || qTeacherStartTime === prev)) {
-                                setQTeacherStartTime(v);
+                              if (!editingQId && (!qSpecialForm.teacherDailyStartTime || qSpecialForm.teacherDailyStartTime === prev)) {
+                                setQSpecialForm((f) => ({ ...f, teacherDailyStartTime: v }));
                               }
                             }}
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
@@ -2234,8 +2503,8 @@ export default function TermWizardModal({
                               const v = e.target.value;
                               const prev = teacherDailyEndTime;
                               setTeacherDailyEndTime(v);
-                              if (!editingQId && (!qTeacherEndTime || qTeacherEndTime === prev)) {
-                                setQTeacherEndTime(v);
+                              if (!editingQId && (!qSpecialForm.teacherDailyEndTime || qSpecialForm.teacherDailyEndTime === prev)) {
+                                setQSpecialForm((f) => ({ ...f, teacherDailyEndTime: v }));
                               }
                             }}
                             className={`w-full min-h-[42px] px-2.5 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
@@ -3039,6 +3308,20 @@ export default function TermWizardModal({
                     )}
                   </div>
                   {renderInlineFieldErrors(["resultPublish"], "tarbiyah-field-resultPublish")}
+                  <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={showParentPoints}
+                      onChange={(e) => setShowParentPoints(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                    />
+                    <div>
+                      <span>രക്ഷിതാവിന് പോയിന്റുകൾ കാണിക്കുക</span>
+                      <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        ഓഫ് ചെയ്താൽ ചോദ്യങ്ങളിലും ഹെഡറിലും സമ്മറിയിലും രസീതിലും പോയിന്റുകളൊന്നും രക്ഷിതാവിന് കാണിക്കില്ല.
+                      </span>
+                    </div>
+                  </label>
                 </div>
 
                 <div className="space-y-2.5 pt-2.5 border-t border-slate-200/70 dark:border-slate-800">
@@ -3061,20 +3344,6 @@ export default function TermWizardModal({
                     <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={showPointsInParentPortal}
-                        onChange={(e) => setShowPointsInParentPortal(e.target.checked)}
-                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
-                      />
-                      <div>
-                        <span>രക്ഷിതാക്കളുടെ പോർട്ടലിൽ പോയിന്റുകൾ (Points) കാണിക്കണോ?</span>
-                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          ഡിഫോൾട്ട് 'ഇല്ല' (No) ആണ്. 'അതെ' നൽകിയാൽ മാത്രമേ രക്ഷിതാക്കൾക്ക് ചോദ്യങ്ങളുടെ പോയിന്റുകളും ആകെ മാർക്കും ദൃശ്യമാകൂ.
-                        </span>
-                      </div>
-                    </label>
-                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
-                      <input
-                        type="checkbox"
                         checked={allowUsthadParentUnlock}
                         onChange={(e) => setAllowUsthadParentUnlock(e.target.checked)}
                         className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
@@ -3089,6 +3358,20 @@ export default function TermWizardModal({
                     <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
                       <input
                         type="checkbox"
+                        checked={showPointsInParentPortal}
+                        onChange={(e) => setShowPointsInParentPortal(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <div>
+                        <span>രക്ഷിതാക്കളുടെ പോർട്ടലിൽ പോയിന്റുകൾ (Points) കാണിക്കണോ?</span>
+                        <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          ഡിഫോൾട്ട് 'ഇല്ല' (No) ആണ്. 'അതെ' നൽകിയാൽ മാത്രമേ രക്ഷിതാക്കൾക്ക് പോയിന്റുകൾ ദൃശ്യമാകൂ.
+                        </span>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-2.5 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
                         checked={allowBackdatedEntries}
                         onChange={(e) => setAllowBackdatedEntries(e.target.checked)}
                         className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
@@ -3096,7 +3379,7 @@ export default function TermWizardModal({
                       <div>
                         <span>പഴയ തീയതികളിലും എൻട്രി അനുവദിക്കുക (Backdated Entry)</span>
                         <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          ഡിഫോൾട്ട് 'ഓൺ' ആണ്. സദർ റിസൾട്ട് പബ്ലിഷ് ചെയ്ത് ലോക്ക് ചെയ്യാത്ത പഴയ തീയതികളിൽ രക്ഷിതാക്കൾക്കും ഉസ്താദുമാർക്കും എൻട്രി നടത്താം.
+                          സദർ ലോക്ക് ചെയ്ത തീയതികൾ ഒഴികെ പഴയ ദിവസങ്ങളിലെ എൻട്രി അനുവദിക്കും.
                         </span>
                       </div>
                     </label>
@@ -3145,77 +3428,143 @@ export default function TermWizardModal({
         </div>
 
         {/* Sticky Step Action Footer */}
-        <div className="px-4 sm:px-6 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          {step === 1 ? (
-            <button
-              type="button"
-              onClick={onClose}
-              className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                themeDark ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-700"
-              }`}
-            >
-              റദ്ദാക്കുക
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => goToStep((step - 1) as WizardStep)}
-              className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                themeDark ? "border-slate-700 text-slate-200" : "border-slate-300 text-slate-700"
-              }`}
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>പിന്നിലേക്ക്</span>
-            </button>
-          )}
-
-          <div className="flex items-center gap-2">
-            {step >= 2 && (!initialEditDraft || initialEditDraft.status === "draft") && (
+        <div className="px-3.5 sm:px-6 py-2.5 sm:py-3 border-t border-slate-200 dark:border-slate-800 space-y-2 sm:space-y-0 sm:flex sm:items-center sm:justify-between sm:gap-2 shrink-0">
+          <div className="flex items-center justify-between gap-2 sm:flex-1">
+            {step === 1 ? (
               <button
                 type="button"
-                disabled={savingWizard}
-                onClick={handleSaveAsDraftCycle}
-                className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70 ${
-                  themeDark
-                    ? "border-slate-700 text-slate-200 hover:bg-slate-800"
-                    : "border-slate-300 text-slate-800 hover:bg-slate-50"
+                onClick={onClose}
+                className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                  themeDark ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-700"
                 }`}
               >
-                <SavingButtonContent
-                  isSaving={savingWizard}
-                  savingLabel="സേവ് ചെയ്യുന്നു..."
-                  idleLabel="ഡ്രാഫ്റ്റായി സേവ് ചെയ്യുക"
-                  icon={<Save className="w-4 h-4 shrink-0" />}
-                />
-              </button>
-            )}
-
-            {step < 3 ? (
-              <button
-                type="button"
-                onClick={() => goToStep((step + 1) as WizardStep)}
-                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span>{step === 1 ? "അടുത്തത് · ചോദ്യങ്ങൾ" : "അടുത്തത് · പൂർത്തിയാക്കൽ"}</span>
-                <ArrowRight className="w-4 h-4" />
+                റദ്ദാക്കുക
               </button>
             ) : (
               <button
                 type="button"
-                disabled={savingWizard}
-                onClick={handlePublishAndOpen}
-                className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70"
+                onClick={() => goToStep((step - 1) as WizardStep)}
+                className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  themeDark ? "border-slate-700 text-slate-200" : "border-slate-300 text-slate-700"
+                }`}
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>
-                  {initialEditDraft && initialEditDraft.status !== "draft"
-                    ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക"
-                    : "സേവ് ചെയ്ത് പ്രസിദ്ധീകരിക്കുക"}
-                </span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>പിന്നിലേക്ക്</span>
               </button>
             )}
+
+            <div className="flex items-center gap-2">
+              {step >= 2 && (!initialEditDraft || initialEditDraft.status === "draft") && (
+                <button
+                  type="button"
+                  disabled={savingWizard}
+                  onClick={handleSaveAsDraftCycle}
+                  className={`hidden sm:flex min-h-[44px] px-3.5 rounded-xl border text-xs font-bold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70 ${
+                    themeDark
+                      ? "border-slate-700 text-slate-200 hover:bg-slate-800"
+                      : "border-slate-300 text-slate-800 hover:bg-slate-50"
+                  }`}
+                >
+                  <SavingButtonContent
+                    isSaving={savingWizard}
+                    savingLabel="സേവ് ചെയ്യുന്നു..."
+                    idleLabel="ഡ്രാഫ്റ്റായി സേവ് ചെയ്യുക"
+                    icon={<Save className="w-4 h-4 shrink-0" />}
+                  />
+                </button>
+              )}
+
+              {step < 3 ? (
+                <button
+                  type="button"
+                  onClick={() => goToStep((step + 1) as WizardStep)}
+                  className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span className="sm:hidden">{step === 1 ? "അടുത്തത്" : "അടുത്തത്"}</span>
+                  <span className="hidden sm:inline">{step === 1 ? "അടുത്തത് · ചോദ്യങ്ങൾ" : "അടുത്തത് · പൂർത്തിയാക്കൽ"}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingWizard}
+                  onClick={handlePublishAndOpen}
+                  className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span className="sm:hidden">
+                    {initialEditDraft && initialEditDraft.status !== "draft" ? "സേവ്" : "പ്രസിദ്ധീകരിക്കുക"}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {initialEditDraft && initialEditDraft.status !== "draft"
+                      ? "മാറ്റങ്ങൾ സേവ് ചെയ്യുക"
+                      : "സേവ് ചെയ്ത് പ്രസിദ്ധീകരിക്കുക"}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {step >= 2 && (!initialEditDraft || initialEditDraft.status === "draft") && (
+            <button
+              type="button"
+              disabled={savingWizard}
+              onClick={handleSaveAsDraftCycle}
+              className={`sm:hidden w-full min-h-[40px] px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70 ${
+                themeDark
+                  ? "border-slate-700 text-slate-200 hover:bg-slate-800"
+                  : "border-slate-300 text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              <SavingButtonContent
+                isSaving={savingWizard}
+                savingLabel="സേവ് ചെയ്യുന്നു..."
+                idleLabel="ഡ്രാഫ്റ്റായി സേവ് ചെയ്യുക"
+                icon={<Save className="w-4 h-4 shrink-0" />}
+              />
+            </button>
+          )}
         </div>
+
+        {/* Delete Question Confirmation Overlay */}
+        {qDeleteConfirm && (
+          <div className="fixed inset-0 z-60 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border p-5 space-y-4 shadow-xl ${modalBg}`}>
+              <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+              <div className="space-y-1.5">
+                <h4 className="text-base font-black">ഈ ചോദ്യം നീക്കം ചെയ്യണോ?</h4>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  &quot;{qDeleteConfirm.titleMl}&quot; എന്ന ചോദ്യം ലിസ്റ്റിൽ നിന്ന് നീക്കം ചെയ്യും.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setQDeleteConfirm(null)}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-bold cursor-pointer"
+                >
+                  വേണ്ട
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = qDeleteConfirm.id;
+                    const targetTitle = qDeleteConfirm.titleMl;
+                    setQuestions((prev) =>
+                      prev.filter((item) => item.id !== targetId).map((item, i) => ({ ...item, order: i + 1 }))
+                    );
+                    if (editingQId === targetId) resetQuestionCreator();
+                    setQDeleteConfirm(null);
+                    showQFeedback(`"${targetTitle}" നീക്കം ചെയ്തു.`);
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-extrabold cursor-pointer"
+                >
+                  നീക്കം ചെയ്യുക
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Pre-Publish Confirmation Overlay with Before -> After Highlight */}
         {confirmPublishCycle && (

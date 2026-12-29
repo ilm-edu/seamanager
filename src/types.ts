@@ -69,10 +69,13 @@ export interface UsthadCohortAssignment {
   division: string; // "All" or "A", "B", etc.
 }
 
+export type UsthadAuthMode = "pin" | "google";
+
 export interface CentralUsthad {
   id: string;
   name: string;
   phone?: string;
+  googleEmail?: string;
   classLevel: string;
   assignedClasses?: string[]; // Multiple assigned classes (e.g. ["Class 1", "Class 5"])
   division?: string; // "All" or "A", "B", etc. (primary/legacy division)
@@ -98,6 +101,7 @@ export interface MadrasaCentralProfile {
   activeExamTerm?: ExamTermType;
   autoCalculateMeeladCategory?: boolean;
   siblingSecurityMode?: SiblingSecurityMode;
+  usthadAuthMode?: UsthadAuthMode;
   seatingPublished?: boolean;
   timetablePublished?: boolean;
   seatingMode?: "fixed" | "daily_shuffle";
@@ -1161,7 +1165,7 @@ export interface AdConfig {
 // TARBIYAH & CONTINUOUS EVALUATION SYSTEM (APP 3)
 // -------------------------------------------------------------
 export type TarbiyahQuestionTarget = "parent" | "teacher" | "both";
-export type TarbiyahAnswerType = "stars" | "scale_10" | "mcq_points" | "yes_no" | "slider" | "grade_pills" | "numeric" | "namaz_options";
+export type TarbiyahAnswerType = "stars" | "scale_10" | "mcq_points" | "checklist_points" | "yes_no" | "slider" | "grade_pills" | "numeric" | "namaz_options";
 
 export interface TarbiyahMcqOption {
   label: string;
@@ -1203,6 +1207,8 @@ export interface TarbiyahPublishCheckpoint {
   fromDate?: string;
   toDate?: string;
   isLocked?: boolean;
+  isDateLocked?: boolean;
+  dateLockRole?: "parent" | "teacher" | "both";
   studentTotals: Record<
     string,
     {
@@ -1280,15 +1286,42 @@ export interface TarbiyahNamazConfig {
   extraWaqtItems?: TarbiyahNamazExtraItem[];
 }
 
+export interface TarbiyahNamazDetailRecord {
+  statuses?: Record<string, string>;
+  simpleSunnathChoice?: Record<string, "yes" | "no" | undefined>;
+  rawatibMap?: Record<string, boolean>;
+  extraMap?: Record<string, boolean>;
+}
+
 export interface TarbiyahPeriodLogEntry {
   score: number;
   bonusScore?: number;
-  namazDetail?: Record<string, {
-    fardStatus?: string; // "jamaath" | "adaa" | "qaza" | "missed" | "yes" | "partial" | "no"
-    rawatib?: Record<string, boolean>; // slotId -> boolean
-    earnedPts?: number;
-  }>;
+  selectedChecklist?: string[];
+  namazDetail?: TarbiyahNamazDetailRecord;
   updatedAt: string;
+}
+
+export interface TarbiyahQuestionSpecialSideWindow {
+  startAt?: string; // YYYY-MM-DDTHH:mm
+  endAt?: string;   // YYYY-MM-DDTHH:mm
+}
+
+export interface TarbiyahQuestionSpecialWindow {
+  enabled?: boolean;
+  labelMl?: string; // Visible ONLY to Sadar Usthad
+  startAt?: string; // Shared start date-time (YYYY-MM-DDTHH:mm)
+  endAt?: string;   // Shared end date-time (YYYY-MM-DDTHH:mm)
+  bySide?: {
+    parent?: TarbiyahQuestionSpecialSideWindow;
+    teacher?: TarbiyahQuestionSpecialSideWindow;
+  };
+}
+
+export type TarbiyahDateLockScope = "parent" | "teacher" | "both";
+
+export interface TarbiyahDateLockCutoff {
+  untilYmd: string; // YYYY-MM-DD inclusive
+  role: TarbiyahDateLockScope;
 }
 
 export interface TarbiyahQuestion {
@@ -1297,7 +1330,7 @@ export interface TarbiyahQuestion {
   titleMl: string;
   descriptionMl?: string;
   target: TarbiyahQuestionTarget; // "parent", "teacher", or "both"
-  answerType: TarbiyahAnswerType; // "stars", "mcq_points", "yes_no", "slider", "grade_pills", "numeric", "namaz_options"
+  answerType: TarbiyahAnswerType; // "stars", "mcq_points", "checklist_points", "yes_no", "slider", "grade_pills", "numeric", "namaz_options"
   maxPoints: number;
   cadence?: TarbiyahQuestionCadence; // Question-level frequency: "daily" | "every_n_days" | "weekly" | "biweekly" | "monthly" | "term"
   intervalDays?: number; // Custom day interval (2..6) when cadence === "every_n_days"
@@ -1306,6 +1339,7 @@ export interface TarbiyahQuestion {
     parent?: TarbiyahDailySideWindow;
     teacher?: TarbiyahDailySideWindow;
   };
+  specialWindow?: TarbiyahQuestionSpecialWindow;
   bonusConfig?: TarbiyahBonusConfig; // Optional bonus sub-action (e.g., Tahiyyatul Masjid +2 pt)
   options?: TarbiyahMcqOption[]; // Custom options for namaz_options, mcq_points, grade_pills, yes_no
   starCount?: number; // For stars: number of stars (1-10)
@@ -1335,6 +1369,8 @@ export interface StudentTarbiyahRecord {
   // Parent answers: questionId -> numeric points (accumulated total across term)
   parentScores: Record<string, number>;
   parentBonusScores?: Record<string, number>;
+  parentChecklistSelections?: Record<string, string[]>;
+  parentNamazDetails?: Record<string, TarbiyahNamazDetailRecord>;
   parentEvaluatedAt?: string;
   termEvaluatedAt?: string;
   parentVerified: boolean;
@@ -1343,6 +1379,8 @@ export interface StudentTarbiyahRecord {
   // Teacher answers: questionId -> numeric points
   teacherScores: Record<string, number>;
   teacherBonusScores?: Record<string, number>;
+  teacherChecklistSelections?: Record<string, string[]>;
+  teacherNamazDetails?: Record<string, TarbiyahNamazDetailRecord>;
   teacherEvaluatedAt?: string;
   teacherEvaluatorName?: string;
 
@@ -1434,6 +1472,8 @@ export interface TarbiyahCadenceSchedule {
   >;
   skippedDates?: string[]; // YYYY-MM-DD holidays excluded from daily pending & max
   skippedWeeks?: string[]; // YYYY-Www weeks excluded from weekly pending & max
+  lockedDates?: Record<string, TarbiyahDateLockScope>; // YYYY-MM-DD -> blocked role(s) ("parent" | "teacher" | "both")
+  dateLockCutoff?: TarbiyahDateLockCutoff; // Bulk cutoff reference applied to lockedDates
   slotPrefixMl?: string; // Custom prefix e.g. "Task", "ആഴ്ച", "ഘട്ടം", "ദിവസം"
   slotLabels?: Record<string, string>; // periodKey -> custom display title e.g. "Task 1"
   slotOverrides?: Record<string, TarbiyahCustomSlotOverride>; // periodKey -> editable dates/times
@@ -1450,6 +1490,7 @@ export interface TarbiyahPortalVisibility {
 export interface TarbiyahResultPublishConfig {
   mode: "manual" | "scheduled" | "auto_after_deadline";
   scheduledAt?: string;
+  showParentPoints?: boolean;
   showTeacherMarks?: boolean;
   showRank?: boolean;
   showRemarks?: boolean;
@@ -1553,11 +1594,15 @@ export function isClassApplicableToTarbiyahCycle(
 ): boolean {
   if (!cycle || !classLevel) return true;
   const app = cycle.applicableClasses;
-  if (!app || app === "ALL") return true;
+  const isAllToken = (v?: string | null) => {
+    const u = String(v || "").trim().toUpperCase();
+    return u === "ALL" || u === "CLASS ALL" || u === "ALL CLASSES";
+  };
+  if (!app || isAllToken(app as string)) return true;
   if (!Array.isArray(app) || app.length === 0) return true;
-  if (app.some((c) => String(c).trim().toUpperCase() === "ALL")) return true;
-  const target = normalizeTarbiyahClassName(classLevel);
-  return app.some((c) => normalizeTarbiyahClassName(c) === target);
+  if (app.some((c) => isAllToken(c))) return true;
+  const target = normalizeTarbiyahClassName(classLevel).toLowerCase();
+  return app.some((c) => normalizeTarbiyahClassName(c).toLowerCase() === target);
 }
 
 export interface TarbiyahPortalVisibilityEval {
@@ -1634,6 +1679,7 @@ export interface TarbiyahResultPublishEval {
   isPublished: boolean;
   reason: "manual" | "scheduled" | "auto_after_deadline" | "unpublished";
   scheduledAt?: string;
+  showParentPoints: boolean;
   showTeacherMarks: boolean;
   showRank: boolean;
   showRemarks: boolean;
@@ -1645,11 +1691,13 @@ export function evaluateTarbiyahResultPublished(
   nowMs: number = Date.now()
 ): TarbiyahResultPublishEval {
   const cfg = cycle?.resultPublishConfig;
+  const showParentPoints = cfg?.showParentPoints !== false;
   const privacy = {
-    showTeacherMarks: cfg?.showTeacherMarks !== false,
+    showParentPoints,
+    showTeacherMarks: showParentPoints && cfg?.showTeacherMarks !== false,
     showRank: cfg?.showRank !== false,
     showRemarks: cfg?.showRemarks !== false,
-    showQuestionBreakdown: cfg?.showQuestionBreakdown !== false,
+    showQuestionBreakdown: showParentPoints && cfg?.showQuestionBreakdown !== false,
   };
 
   if (!cycle) {
@@ -1949,6 +1997,10 @@ export function computeTarbiyahQuestionMaxPoints(q?: Partial<TarbiyahQuestion> |
   if (q.answerType === "namaz_options") {
     return computeTarbiyahNamazBreakdown(q.namazConfig, q.options, q.maxPoints).total;
   }
+  if (q.answerType === "checklist_points" && Array.isArray(q.options) && q.options.length > 0) {
+    const sumOpts = q.options.reduce((s, o) => s + Math.max(0, Number(o?.points) || 0), 0);
+    return sumOpts > 0 ? sumOpts : (Number(q.maxPoints) || 5);
+  }
   if (
     (q.answerType === "mcq_points" ||
       q.answerType === "grade_pills" ||
@@ -2029,6 +2081,7 @@ export function recalculateStudentTarbiyahRecord(
   questions: TarbiyahQuestion[],
   cycle?: Partial<TarbiyahCycle> | null
 ): StudentTarbiyahRecord {
+  const round2 = (n: number): number => (Number.isFinite(n) ? Number(n.toFixed(2)) : 0);
   const enabledTeacherQs = questions.filter(isTarbiyahTeacherQuestion);
   const enabledParentQs = questions.filter(isTarbiyahParentQuestion);
   const qBonus = (q: TarbiyahQuestion) =>
@@ -2068,25 +2121,37 @@ export function recalculateStudentTarbiyahRecord(
       Object.entries(teacherLogs).forEach(([pk, qMap]) => {
         if (doesInlinePeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
           loggedAllCount++;
-          sumBase += Number(qMap[q.id].score) || 0;
-          sumBon += Number(qMap[q.id].bonusScore) || 0;
-          if (!isSlotSkipped(bucket, pk)) nonSkippedCount++;
+          if (isSlotSkipped(bucket, pk)) return;
+          nonSkippedCount++;
+          sumBase += Math.max(0, Number(qMap[q.id].score) || 0);
+          if (qBonusMax > 0) {
+            sumBon += Math.min(qBonusMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0));
+          }
         }
       });
       if (loggedAllCount > 0) {
-        tScores[q.id] = sumBase;
-        if (qBonusMax > 0 || sumBon > 0) tBonus[q.id] = sumBon;
+        tScores[q.id] = round2(sumBase);
+        if (qBonusMax > 0) tBonus[q.id] = round2(sumBon);
+        else delete tBonus[q.id];
+      } else if (qBonusMax === 0) {
+        delete tBonus[q.id];
       }
       const effPeriods = Math.max(1, nonSkippedCount);
       maxTeacherPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
-      const earnedB = loggedAllCount > 0 ? sumBase : Number(tScores[q.id]) || 0;
-      const earnedBon = loggedAllCount > 0 ? sumBon : Number(tBonus[q.id]) || 0;
+      const earnedB = loggedAllCount > 0 ? sumBase : Math.max(0, Number(tScores[q.id]) || 0);
+      const earnedBon =
+        qBonusMax > 0
+          ? loggedAllCount > 0
+            ? sumBon
+            : Math.min(qBonusMax, Math.max(0, Number(tBonus[q.id]) || 0))
+          : 0;
       totalTeacherPoints += earnedB + earnedBon;
       teacherBonusSum += earnedBon;
     } else {
+      if (qBonusMax === 0) delete tBonus[q.id];
       maxTeacherPoints += qBaseMax + qBonusMax;
-      const earnedB = typeof tScores[q.id] === "number" ? Number(tScores[q.id]) || 0 : 0;
-      const earnedBon = Number(tBonus[q.id]) || 0;
+      const earnedB = typeof tScores[q.id] === "number" ? Math.max(0, Number(tScores[q.id]) || 0) : 0;
+      const earnedBon = qBonusMax > 0 ? Math.min(qBonusMax, Math.max(0, Number(tBonus[q.id]) || 0)) : 0;
       totalTeacherPoints += earnedB + earnedBon;
       teacherBonusSum += earnedBon;
     }
@@ -2109,45 +2174,64 @@ export function recalculateStudentTarbiyahRecord(
       Object.entries(parentLogs).forEach(([pk, qMap]) => {
         if (doesInlinePeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
           loggedAllCount++;
-          sumBase += Number(qMap[q.id].score) || 0;
-          sumBon += Number(qMap[q.id].bonusScore) || 0;
-          if (!isSlotSkipped(bucket, pk)) nonSkippedCount++;
+          if (isSlotSkipped(bucket, pk)) return;
+          nonSkippedCount++;
+          sumBase += Math.max(0, Number(qMap[q.id].score) || 0);
+          if (qBonusMax > 0) {
+            sumBon += Math.min(qBonusMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0));
+          }
         }
       });
       if (loggedAllCount > 0) {
-        pScores[q.id] = sumBase;
-        if (qBonusMax > 0 || sumBon > 0) pBonus[q.id] = sumBon;
+        pScores[q.id] = round2(sumBase);
+        if (qBonusMax > 0) pBonus[q.id] = round2(sumBon);
+        else delete pBonus[q.id];
+      } else if (qBonusMax === 0) {
+        delete pBonus[q.id];
       }
       const effPeriods = Math.max(1, nonSkippedCount);
       maxParentPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
-      const earnedB = loggedAllCount > 0 ? sumBase : Number(pScores[q.id]) || 0;
-      const earnedBon = loggedAllCount > 0 ? sumBon : Number(pBonus[q.id]) || 0;
+      const earnedB = loggedAllCount > 0 ? sumBase : Math.max(0, Number(pScores[q.id]) || 0);
+      const earnedBon =
+        qBonusMax > 0
+          ? loggedAllCount > 0
+            ? sumBon
+            : Math.min(qBonusMax, Math.max(0, Number(pBonus[q.id]) || 0))
+          : 0;
       totalParentPoints += earnedB + earnedBon;
       parentBonusSum += earnedBon;
     } else {
+      if (qBonusMax === 0) delete pBonus[q.id];
       maxParentPoints += qBaseMax + qBonusMax;
-      const earnedB = typeof pScores[q.id] === "number" ? Number(pScores[q.id]) || 0 : 0;
-      const earnedBon = Number(pBonus[q.id]) || 0;
+      const earnedB = typeof pScores[q.id] === "number" ? Math.max(0, Number(pScores[q.id]) || 0) : 0;
+      const earnedBon = qBonusMax > 0 ? Math.min(qBonusMax, Math.max(0, Number(pBonus[q.id]) || 0)) : 0;
       totalParentPoints += earnedB + earnedBon;
       parentBonusSum += earnedBon;
     }
   });
 
-  const bonusPointsTotal = teacherBonusSum + parentBonusSum;
-  const maxTotalScore = maxTeacherPoints + maxParentPoints;
-  const totalScore = totalTeacherPoints + totalParentPoints;
-  const percentage = maxTotalScore > 0 ? Math.round((totalScore / maxTotalScore) * 100) : 0;
+  const roundedParent = round2(totalParentPoints);
+  const roundedMaxParent = round2(maxParentPoints);
+  const roundedTeacher = round2(totalTeacherPoints);
+  const roundedMaxTeacher = round2(maxTeacherPoints);
+  const bonusPointsTotal = round2(teacherBonusSum + parentBonusSum);
+  const maxTotalScore = round2(roundedMaxTeacher + roundedMaxParent);
+  const totalScore = round2(roundedTeacher + roundedParent);
+  const percentage =
+    maxTotalScore > 0
+      ? Math.min(100, Math.max(0, Math.round((totalScore / maxTotalScore) * 100)))
+      : 0;
 
   return {
     ...rec,
     parentScores: pScores,
-    ...(Object.keys(pBonus).length > 0 ? { parentBonusScores: pBonus } : {}),
+    parentBonusScores: pBonus,
     teacherScores: tScores,
-    ...(Object.keys(tBonus).length > 0 ? { teacherBonusScores: tBonus } : {}),
-    totalParentPoints,
-    maxParentPoints,
-    totalTeacherPoints,
-    maxTeacherPoints,
+    teacherBonusScores: tBonus,
+    totalParentPoints: roundedParent,
+    maxParentPoints: roundedMaxParent,
+    totalTeacherPoints: roundedTeacher,
+    maxTeacherPoints: roundedMaxTeacher,
     bonusPointsTotal,
     totalScore,
     maxTotalScore,

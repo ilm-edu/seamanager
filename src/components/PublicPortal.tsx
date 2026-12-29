@@ -220,19 +220,11 @@ export default function PublicPortal({ onBackToAdmin, isEmbed = false, initialLa
         hasExcel: !!excelFile
       };
 
-      const res = await fetch("/api/submissions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (data.success) {
-        setSubmittedRegNo(regNo);
-        setIsSubmitted(true);
-      } else {
-        throw new Error(data.error || "Server registration failed");
-      }
+      throw new Error(
+        lang === "ml"
+          ? "പബ്ലിക് സെർവർ രജിസ്ട്രേഷൻ ഒഴിവാക്കിയിരിക്കുന്നു. Google അക്കൗണ്ട് വഴി ലോഗിൻ ചെയ്ത് വിദ്യാർത്ഥികളെ നേരിട്ട് ചേർക്കുക."
+          : "Public server submissions are retired. Please sign in with Google to add students directly."
+      );
     } catch (err: any) {
       showPortalToast(lang === "ml" ? "രജിസ്ട്രേഷൻ പിശക്: " + err.message : "Registration Error: " + err.message, "error");
     } finally {

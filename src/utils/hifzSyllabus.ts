@@ -1,7 +1,6 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { HifzSurahItem, HifzSyllabusData } from "../types";
-import { getSuperAdminAuthHeaders, fetchWithWakeupRetry } from "./adminAuthHeaders";
 import {
   isFirestoreQuotaError,
   isFirestoreWritesPaused,
@@ -134,79 +133,41 @@ export async function fetchHifzSyllabus(forceRefresh: boolean = false): Promise<
     }
   }
 
-  let serverData: HifzSyllabusData | null = null;
   let firestoreData: HifzSyllabusData | null = null;
 
-  // 1. Fetch from Server API (Zero Firestore read cost)
+  // Firestore-only (zero Node server)
+  const fsPath = "system_settings/hifz_syllabus";
   try {
-    const res = await fetchWithWakeupRetry(`/api/hifz-syllabus?t=${Date.now()}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.success && json?.syllabus && typeof json.syllabus.classes === "object") {
-        serverData = {
-          syllabusTitle: json.syllabus.syllabusTitle || "Memorize quran",
-          academicCode: json.syllabus.academicCode || "",
-          classes: json.syllabus.classes || {},
-          updatedAt: json.syllabus.updatedAt,
-          updatedBy: json.syllabus.updatedBy,
+    const docRef = doc(db, "system_settings", "hifz_syllabus");
+    const snap = await Promise.race([
+      getDoc(docRef),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Firestore timeout")), 5000)),
+    ]);
+    if (snap && snap.exists()) {
+      const d = snap.data() as Partial<HifzSyllabusData>;
+      if (d && typeof d.classes === "object") {
+        firestoreData = {
+          syllabusTitle: d.syllabusTitle || "Memorize quran",
+          academicCode: d.academicCode || "",
+          classes: d.classes || {},
+          updatedAt: d.updatedAt,
+          updatedBy: d.updatedBy,
         };
       }
     }
-  } catch (err) {
-    console.warn("Could not fetch Hifz syllabus from server API:", err);
-  }
-
-  // 2. Fallback or sync check against Cloud Firestore if server had no data or forceRefresh requested
-  if (!hasAnyHifzEntries(serverData) || forceRefresh) {
-    const fsPath = "system_settings/hifz_syllabus";
-    try {
-      const docRef = doc(db, "system_settings", "hifz_syllabus");
-      const snap = await Promise.race([
-        getDoc(docRef),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Firestore timeout")), 3000)),
-      ]);
-      if (snap && snap.exists()) {
-        const d = snap.data() as Partial<HifzSyllabusData>;
-        if (d && typeof d.classes === "object") {
-          firestoreData = {
-            syllabusTitle: d.syllabusTitle || "Memorize quran",
-            academicCode: d.academicCode || "",
-            classes: d.classes || {},
-            updatedAt: d.updatedAt,
-            updatedBy: d.updatedBy,
-          };
-        }
-      }
-    } catch (err: any) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes("permission")) {
-        logAndBuildFirestoreError(err, OperationType.GET, fsPath);
-      }
+  } catch (err: any) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes("permission")) {
+      logAndBuildFirestoreError(err, OperationType.GET, fsPath);
     }
   }
 
-  // Pick newer source if both exist
-  let chosen: HifzSyllabusData | null = null;
-  if (firestoreData && serverData) {
-    const fsTime = firestoreData.updatedAt ? Date.parse(firestoreData.updatedAt) : 0;
-    const srvTime = serverData.updatedAt ? Date.parse(serverData.updatedAt) : 0;
-    if (hasAnyHifzEntries(firestoreData) && fsTime > srvTime) {
-      chosen = firestoreData;
-    } else if (hasAnyHifzEntries(serverData)) {
-      chosen = serverData;
-    } else {
-      chosen = firestoreData;
-    }
-  } else {
-    chosen = serverData || firestoreData;
-  }
-
-  if (chosen) {
-    saveLocalHifzSyllabus(chosen);
+  if (firestoreData) {
+    saveLocalHifzSyllabus(firestoreData);
     try {
       sessionStorage.setItem("madrasa_hifz_syllabus_loaded", "1");
     } catch {}
-    return chosen;
+    return firestoreData;
   }
 
   return getLocalHifzSyllabus();
@@ -228,7 +189,6 @@ export async function saveHifzSyllabus(
   saveLocalHifzSyllabus(cleanPayload);
 
   let firestoreSaved = false;
-  let serverSaved = false;
 
   const fsPath = "system_settings/hifz_syllabus";
   if (!isFirestoreWritesPaused()) {
@@ -248,24 +208,10 @@ export async function saveHifzSyllabus(
     }
   }
 
-  try {
-    const headers = await getSuperAdminAuthHeaders(true);
-    const res = await fetch("/api/hifz-syllabus", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(cleanPayload),
-    });
-    if (res.ok) {
-      serverSaved = true;
-    }
-  } catch (err) {
-    console.warn("Could not save Hifz syllabus to server API:", err);
-  }
-
   return {
-    success: firestoreSaved || serverSaved,
+    success: firestoreSaved,
     firestoreSaved,
-    serverSaved,
+    serverSaved: false,
     syllabus: cleanPayload,
   };
 }

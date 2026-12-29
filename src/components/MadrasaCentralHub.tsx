@@ -67,7 +67,15 @@ import {
   isClassApplicableToTarbiyahCycle,
   hasTarbiyahTeacherProgress,
   hasTarbiyahParentCompleted,
+  UsthadAuthMode,
 } from "../types";
+import { auth } from "../firebase";
+import {
+  getLocalUsthadAuthMode,
+  saveLocalUsthadAuthMode,
+  syncStaffAllowlistToFirestore,
+  updateSnapshotUsthadAuthMode,
+} from "../utils/serverlessPortalSync";
 import { loadTarbiyahV2Store } from "../utils/tarbiyahStore";
 import {
   SuperAdminBoardGroup,
@@ -352,6 +360,11 @@ export default function MadrasaCentralHub({
   };
 
   const [usthadPinError, setUsthadPinError] = useState<string | null>(null);
+  const [uGoogleEmail, setUGoogleEmail] = useState("");
+  const [usthadAuthMode, setUsthadAuthMode] = useState<UsthadAuthMode>(() =>
+    getLocalUsthadAuthMode(auth?.currentUser?.uid || madrasaRegNo || undefined)
+  );
+  const [isSyncingStaffAuth, setIsSyncingStaffAuth] = useState(false);
 
 
 
@@ -930,6 +943,7 @@ export default function MadrasaCentralHub({
       setEditingUsthadId(existing.id);
       setUName(existing.name || "");
       setUPhone(existing.phone || "");
+      setUGoogleEmail(existing.googleEmail || "");
       const cohorts = getUsthadAssignedCohorts(existing);
       setUAssignedCohorts(cohorts.length > 0 ? cohorts : [{ classLevel: "Class 1", division: "All" }]);
       setUPin(existing.pin || "");
@@ -944,6 +958,7 @@ export default function MadrasaCentralHub({
       setEditingUsthadId(null);
       setUName("");
       setUPhone("");
+      setUGoogleEmail("");
       setUAssignedCohorts([{ classLevel: "Class 1", division: "All" }]);
       setUPin(generateUnique6DigitPin(null));
       setUPermissions({ ...DEFAULT_USTHAD_PERMISSIONS });
@@ -995,10 +1010,21 @@ export default function MadrasaCentralHub({
     const finalClasses: string[] = Array.from(new Set(normalizedCohorts.map((c) => c.classLevel)));
     const primaryCohort = normalizedCohorts[0] || { classLevel: "Class 1", division: "All" };
 
+    const cleanGoogleEmail = uGoogleEmail.trim().toLowerCase();
+    if (usthadAuthMode === "google" && !cleanGoogleEmail) {
+      showToast("Google ലോഗിൻ മോഡിൽ ഉസ്താദിന്റെ Google Email നിർബന്ധമാണ്.");
+      return;
+    }
+    if (cleanGoogleEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanGoogleEmail)) {
+      showToast("സാധുവായ Google Email നൽകുക (ഉദാ: teacher@gmail.com).");
+      return;
+    }
+
     const record: CentralUsthad = {
       id: editingUsthadId || `ust-${Date.now().toString(36)}`,
       name: uName.trim(),
       phone: uPhone.trim(),
+      ...(cleanGoogleEmail ? { googleEmail: cleanGoogleEmail } : {}),
       classLevel: primaryCohort.classLevel,
       assignedClasses: finalClasses,
       division: primaryCohort.division,
@@ -1019,6 +1045,10 @@ export default function MadrasaCentralHub({
       : [...usthads, record];
     onSaveUsthads(next);
     setIsUsthadEditorOpen(false);
+    const ownerUid = auth?.currentUser?.uid;
+    if (ownerUid) {
+      void syncStaffAllowlistToFirestore(ownerUid, next);
+    }
     setTimeout(() => {
       onEnsureSnapshotPublished?.();
       onSyncToCloud?.();
@@ -4003,6 +4033,103 @@ export default function MadrasaCentralHub({
                       })}
                     </div>
                   </div>
+
+                  {/* Usthad Portal Login Mode Selector (Serverless Dual-Mode) */}
+                  <div className={`mt-4 pt-4 border-t ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                      <div>
+                        <h4 className="text-xs font-bold flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                          ഉസ്താദ് പോർട്ടൽ ലോഗിൻ രീതി
+                        </h4>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                          സെർവർ ഇല്ലാതെ പ്രവർത്തിക്കുന്ന 2 രീതികളിൽ ഒന്ന് തിരഞ്ഞെടുക്കാം.
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        {usthadAuthMode === "google" ? "Google Login (ഉയർന്ന സുരക്ഷ)" : "PIN Login (Default)"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {[
+                        {
+                          id: "pin" as UsthadAuthMode,
+                          label: "PIN ലോഗിൻ (Default)",
+                          badge: "ലളിതം",
+                          desc: "6-അക്ക PIN ഉപയോഗിച്ച് ഉടൻ കയറാം. മാറ്റങ്ങൾ സദറിന്റെ ഇൻബോക്സ് (create-only queue) വഴി merge ആകും. സ്വകാര്യ വിവരങ്ങൾ snapshot-ൽ വെക്കില്ല.",
+                        },
+                        {
+                          id: "google" as UsthadAuthMode,
+                          label: "Google ലോഗിൻ",
+                          badge: "ഉയർന്ന സുരക്ഷ",
+                          desc: "സദർ ചേർത്ത Google Email ഉള്ള ഉസ്താദുമാർക്ക് മാത്രമേ കയറാനും നേരിട്ട് മാർക്കും ഹാജരും സേവ് ചെയ്യാനും Firestore അനുവാദം നൽകൂ.",
+                        },
+                      ].map((modeOpt) => {
+                        const isModeSel = usthadAuthMode === modeOpt.id;
+                        return (
+                          <button
+                            key={modeOpt.id}
+                            type="button"
+                            disabled={!isSadarView || isSyncingStaffAuth}
+                            onClick={() => {
+                              if (!isSadarView || usthadAuthMode === modeOpt.id) return;
+                              const missingEmails =
+                                modeOpt.id === "google"
+                                  ? usthads.filter((u) => !u.googleEmail || !u.googleEmail.trim()).length
+                                  : 0;
+                              setPendingHubConfirm({
+                                title: `ഉസ്താദ് ലോഗിൻ "${modeOpt.label}" ആക്കണോ?`,
+                                description:
+                                  modeOpt.id === "google"
+                                    ? missingEmails > 0
+                                      ? `${missingEmails} ഉസ്താദുമാർക്ക് ഇതുവരെ Google Email ചേർത്തിട്ടില്ല. ഉസ്താദ് ലിസ്റ്റിൽ നിന്ന് അവരുടെ Gmail ചേർത്ത ശേഷം മാത്രം അവർക്ക് ലോഗിൻ ചെയ്യാനാകും.`
+                                      : "അംഗീകൃത Google ഇമെയിൽ ഉള്ള ഉസ്താദുമാർക്ക് നേരിട്ട് Firestore-ലേക്ക് മാറ്റങ്ങൾ സേവ് ചെയ്യാം."
+                                    : "ഉസ്താദുമാർ 6-അക്ക PIN ഉപയോഗിച്ച് ലോഗിൻ ചെയ്യും. അയക്കുന്ന മാറ്റങ്ങൾ create-only queue വഴി സദർ തുറക്കുമ്പോൾ merge ആകും.",
+                                confirmLabel: "സ്ഥിരീകരിച്ച് മാറ്റുക",
+                                onConfirm: async () => {
+                                  setIsSyncingStaffAuth(true);
+                                  try {
+                                    const ownerUid = auth?.currentUser?.uid;
+                                    setUsthadAuthMode(modeOpt.id);
+                                    saveLocalUsthadAuthMode(modeOpt.id, ownerUid || madrasaRegNo || undefined);
+                                    const ids = [ownerUid || "", madrasaRegNo || ""].filter(Boolean);
+                                    if (ownerUid) {
+                                      await syncStaffAllowlistToFirestore(ownerUid, usthads);
+                                    }
+                                    await updateSnapshotUsthadAuthMode(ids, modeOpt.id);
+                                    onEnsureSnapshotPublished?.();
+                                    showToast(`ഉസ്താദ് ലോഗിൻ രീതി "${modeOpt.label}" ആയി മാറ്റി.`);
+                                  } finally {
+                                    setIsSyncingStaffAuth(false);
+                                  }
+                                },
+                              });
+                            }}
+                            className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between min-h-[44px] ${
+                              !isSadarView ? "opacity-75 cursor-not-allowed" : "cursor-pointer"
+                            } ${
+                              isModeSel
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-950 dark:text-emerald-200 font-bold ring-1 ring-emerald-500/30"
+                                : isDark
+                                ? "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700"
+                                : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between w-full gap-1">
+                              <span className="text-xs font-bold">{modeOpt.label}</span>
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white shrink-0">
+                                {modeOpt.badge}
+                              </span>
+                            </div>
+                            <span className="text-[11px] opacity-85 font-normal mt-1.5 leading-snug">
+                              {modeOpt.desc}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -4877,6 +5004,25 @@ export default function MadrasaCentralHub({
                   {usthadPinError && (
                     <p className="text-[11px] font-bold text-rose-600 mt-1">{usthadPinError}</p>
                   )}
+                </div>
+
+                <div className="sm:col-span-2 md:col-span-3">
+                  <label className="block text-xs font-bold mb-1">
+                    ഉസ്താദിന്റെ Google Email {usthadAuthMode === "google" ? "*" : "(Google Login മോഡിന് മാത്രം — ഓപ്ഷണൽ)"}
+                  </label>
+                  <input
+                    type="email"
+                    required={usthadAuthMode === "google"}
+                    value={uGoogleEmail}
+                    onChange={(e) => setUGoogleEmail(e.target.value)}
+                    placeholder="teacher@gmail.com"
+                    className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-medium outline-none ${
+                      isDark ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"
+                    }`}
+                  />
+                  <p className={`text-[11px] mt-1 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    Google Login മോഡിൽ ഈ ഇമെയിൽ ഐഡി വഴി മാത്രമേ ഉസ്താദിന് പോർട്ടൽ തുറക്കാൻ സാധിക്കൂ.
+                  </p>
                 </div>
 
                 <div className="space-y-2 sm:col-span-2 md:col-span-3 pt-1">

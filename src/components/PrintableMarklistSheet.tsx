@@ -17,6 +17,7 @@ interface PrintableMarklistSheetProps {
   orientation?: "portrait" | "landscape";
   classSignatureLabel?: string;
   headSignatureLabel?: string;
+  embeddedPrintAll?: boolean;
 }
 
 export default function PrintableMarklistSheet({
@@ -33,6 +34,7 @@ export default function PrintableMarklistSheet({
   orientation = "portrait",
   classSignatureLabel,
   headSignatureLabel,
+  embeddedPrintAll = false,
 }: PrintableMarklistSheetProps) {
   const defaultSigs = getDefaultSignatureLabels(madrasaName);
   const resolvedClassSig = (classSignatureLabel || "").trim() || defaultSigs.classSignatureLabel;
@@ -52,30 +54,49 @@ export default function PrintableMarklistSheet({
   const isLandscape = orientation === "landscape";
 
   return (
-    <div className={isPreview ? "bg-white text-black text-xs font-sans w-full flex flex-col items-center" : "absolute -left-[9999px] top-0 print:block print:relative bg-white text-black text-xs font-sans w-full"}>
-      {/* Inject CSS @page rules for precise A4 print geometry */}
-      <style>{`
-        @page {
-          size: A4 ${orientation};
-          margin: 6mm;
-        }
-        @media print {
-          html, body {
-            width: ${isLandscape ? "297mm" : "210mm"};
-            height: ${isLandscape ? "210mm" : "297mm"};
-            background: white !important;
+    <div
+      className={
+        isPreview || embeddedPrintAll
+          ? "bg-white text-black text-xs font-sans w-full flex flex-col items-center"
+          : "absolute -left-[9999px] top-0 print:block print:relative bg-white text-black text-xs font-sans w-full"
+      }
+    >
+      {/* Inject CSS @page rules only when standalone (not embedded inside ResultManager's Tabulation tab) */}
+      {!embeddedPrintAll && (
+        <style>{`
+          @page {
+            size: A4 ${orientation};
+            margin: 6mm;
           }
-          .marklist-sheet-container {
-            width: 100% !important;
-            max-width: ${isLandscape ? "285mm" : "198mm"} !important;
-            margin: 0 auto !important;
-            padding: 0 !important;
-            box-sizing: border-box !important;
+          @media print {
+            html, body {
+              width: ${isLandscape ? "297mm" : "210mm"};
+              height: ${isLandscape ? "210mm" : "297mm"};
+              background: white !important;
+            }
+            .marklist-sheet-container {
+              width: 100% !important;
+              max-width: ${isLandscape ? "285mm" : "198mm"} !important;
+              margin: 0 auto !important;
+              padding: 0 !important;
+              box-sizing: border-box !important;
+            }
           }
-        }
-      `}</style>
+        `}</style>
+      )}
 
-      {classesList.map((cls) => {
+      {classesList
+        .filter((cls) => {
+          if (selectedDivision === "All") return true;
+          const rawStudents = resultsData.classes[cls] || [];
+          return rawStudents.some((st) => {
+            const ws = getStudentDetails(st.admissionNumber, st.studentId);
+            const div = (ws?.division || (st as any).division || "A").trim();
+            return div.toUpperCase() === selectedDivision.toUpperCase();
+          });
+        })
+        .map((cls, clsIdx, visibleClasses) => {
+        const isLastSheet = clsIdx === visibleClasses.length - 1;
         const rawStudents = resultsData.classes[cls] || [];
         const subjects = getSubjectsForClass(cls).map(s => s.nameMl);
         const allowPrintSplits = examSettings?.showSubColumnsInPrintMarklist !== false;
@@ -172,10 +193,12 @@ export default function PrintableMarklistSheet({
         return (
           <div 
             key={cls} 
-            className={`marklist-sheet-container bg-white text-slate-900 border border-slate-300 print:border-none p-3 sm:p-5 rounded-xl shadow-xs print:shadow-none mb-8 page-break-after break-after-page box-sizing-border overflow-hidden ${
+            className={`marklist-sheet-container bg-white text-slate-900 border border-slate-300 print:border-none p-3 sm:p-5 rounded-xl shadow-xs print:shadow-none ${
+              isLastSheet ? "mb-0" : "mb-8 page-break-after break-after-page"
+            } box-sizing-border overflow-hidden ${
               isLandscape ? "max-w-[285mm] w-full" : "max-w-[198mm] w-full"
             }`}
-            style={{ pageBreakAfter: "always", breakAfter: "page" }}
+            style={isLastSheet ? undefined : { pageBreakAfter: "always", breakAfter: "page" }}
           >
             {/* Header */}
             <div className={`text-center border-b-2 border-black ${headerPadding}`}>

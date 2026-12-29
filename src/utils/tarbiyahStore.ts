@@ -1,3 +1,4 @@
+import { logError } from "./logError";
 import {
   StudentTarbiyahRecord,
   TarbiyahCycle,
@@ -52,7 +53,7 @@ export function dispatchTarbiyahSyncEvents(): void {
   try {
     window.dispatchEvent(new CustomEvent("tarbiyah-hub-updated"));
     window.dispatchEvent(new CustomEvent("central-hub-updated"));
-  } catch {}
+  } catch (e) { logError("dispatchTarbiyahSyncEvents", e); }
 }
 
 export function loadTarbiyahV2Store(madrasaId?: string | null): TarbiyahV2Store {
@@ -140,7 +141,7 @@ export function saveTarbiyahV2StoreLocally(
       const key = getTarbiyahV2StorageKey(madrasaId);
       localStorage.setItem(key, JSON.stringify(normalized));
       localStorage.setItem(TARBIYAH_V2_CLEAN_SLATE_KEY, "1");
-    } catch {}
+    } catch (e) { logError("saveTarbiyahV2StoreLocally", e); }
     dispatchTarbiyahSyncEvents();
   }
   return normalized;
@@ -335,7 +336,7 @@ export function formatTarbiyahPersistenceErrorMl(rawErr: unknown): string {
       if (parsed && typeof parsed === "object" && parsed.error) {
         innerMsg = String(parsed.error);
       }
-    } catch {}
+    } catch (e) { logError("formatTarbiyahPersistenceErrorMl", e); }
   }
 
   const lower = innerMsg.toLowerCase();
@@ -460,7 +461,7 @@ export async function syncTarbiyahCycleToFirestore(
     try {
       prevFp = localStorage.getItem(fpKey) || "";
       lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
-    } catch {}
+    } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
 
     if (!isLarge && prevFp === digest && lastSuccess) {
       inflightTarbiyahCycleWrites.delete(cycle.id);
@@ -477,7 +478,7 @@ export async function syncTarbiyahCycleToFirestore(
       try {
         localStorage.setItem(fpKey, digest);
         localStorage.setItem(lastSuccessKey, "1");
-      } catch {}
+      } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
     }
 
     let anySubdocPending = false;
@@ -507,7 +508,7 @@ export async function syncTarbiyahCycleToFirestore(
         try {
           prevClsFp = localStorage.getItem(clsFpKey) || "";
           clsOk = localStorage.getItem(clsOkKey) === "1";
-        } catch {}
+        } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
 
         if (prevClsFp === clsDigest && clsOk) {
           continue;
@@ -542,11 +543,11 @@ export async function syncTarbiyahCycleToFirestore(
             try {
               localStorage.setItem(item.clsFpKey, item.clsDigest);
               localStorage.setItem(item.clsOkKey, "1");
-            } catch {}
+            } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
           });
         } catch (subErr: any) {
           pendingSubdocs.forEach((item) => {
-            try { localStorage.removeItem(item.clsOkKey); } catch {}
+            try { localStorage.removeItem(item.clsOkKey); } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
           });
           const subErrStr = String(subErr?.message || subErr || "");
           if (subErrStr.includes("timeout") || subErr === "timeout" || subErrStr.includes("deadline-exceeded")) {
@@ -574,7 +575,7 @@ export async function syncTarbiyahCycleToFirestore(
     try {
       localStorage.removeItem(`tarbiyah_cycle_fp_${cycle.id}`);
       localStorage.removeItem(`tarbiyah_cycle_success_${cycle.id}`);
-    } catch {}
+    } catch (e) { logError("syncTarbiyahCycleToFirestore", e); }
 
     const errCode = err?.code || (err?.message?.includes("document-too-large") ? "document-too-large" : "write-failed");
     if (isFirestoreQuotaError(err)) {
@@ -646,7 +647,7 @@ export async function deleteTarbiyahCycleFromFirestore(
       if (!subSnap.empty) {
         await Promise.allSettled(subSnap.docs.map((d) => deleteDoc(d.ref)));
       }
-    } catch {}
+    } catch (e) { logError("deleteTarbiyahCycleFromFirestore", e); }
 
     await withAsyncTimeout(
       deleteDoc(doc(db, "tarbiyah_cycles", cycleId)),
@@ -665,7 +666,7 @@ export async function deleteTarbiyahCycleFromFirestore(
         if (k && (k.startsWith(prefixFp) || k.startsWith(prefixOk))) rmKeys.push(k);
       }
       rmKeys.forEach((k) => localStorage.removeItem(k));
-    } catch {}
+    } catch (e) { logError("deleteTarbiyahCycleFromFirestore", e); }
     return { ok: true };
   } catch (err: any) {
     if (err?.code === "not-found") return { ok: true };
@@ -692,41 +693,11 @@ export interface PersistTarbiyahResult {
 }
 
 export async function syncTarbiyahStoreToServer(
-  madrasaId: string,
-  store: TarbiyahV2Store
+  _madrasaId: string,
+  _store: TarbiyahV2Store
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof window === "undefined") return { success: true };
-  try {
-    const headers = await getFirebaseAuthHeaders();
-    const activeCycle =
-      store.cycles.find((c) => c.id === store.activeCycleId) || store.cycles[0] || null;
-    const res = await fetchWithTimeout(
-      `/api/tarbiyah/${encodeURIComponent(madrasaId)}`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          schemaVersion: 2,
-          activeCycleId: store.activeCycleId,
-          cycle: activeCycle,
-          cycles: store.cycles,
-          deletedIds: store.deletedIds,
-        }),
-      },
-      15_000
-    );
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => null);
-      if (res.status === 401 && errJson?.code === "DEVICE_REVOKED") {
-        dispatchDeviceRevokedSignal();
-      }
-      const rawMsg = errJson?.error || `സെർവർ പിശക് (${res.status} ${res.statusText})`;
-      return { success: false, error: formatTarbiyahPersistenceErrorMl(rawMsg) };
-    }
-    return { success: true };
-  } catch (err: any) {
-    return { success: false, error: formatTarbiyahPersistenceErrorMl(err) };
-  }
+  // Zero-server mode: Tarbiyah syncs directly to Firestore (legacy Node endpoint retired)
+  return { success: true };
 }
 
 function sanitizeTarbiyahCycleForPortal(cycle: any): any {
@@ -886,7 +857,7 @@ export async function persistTarbiyahV2Store(params: {
           prevTarFp = localStorage.getItem(tarSnapFpKey) || "";
           tarLastSuccess = localStorage.getItem(tarLastSuccessKey) === "1";
           tarLastActive = localStorage.getItem(tarLastActiveKey) || "";
-        } catch {}
+        } catch (e) { logError("persistTarbiyahV2Store", e); }
 
         const activeId = safePrimary?.id || "";
         const canSkipTarSnap =
@@ -920,13 +891,13 @@ export async function persistTarbiyahV2Store(params: {
             localStorage.setItem(tarSnapFpKey, tarSnapDigest);
             localStorage.setItem(tarLastSuccessKey, "1");
             if (activeId) localStorage.setItem(tarLastActiveKey, activeId);
-          } catch {}
+          } catch (e) { logError("persistTarbiyahV2Store", e); }
         }
       } catch (snapErr: any) {
         try {
           localStorage.removeItem(`portal_tarbiyah_fp_${uid}`);
           localStorage.removeItem(`portal_tarbiyah_success_${uid}`);
-        } catch {}
+        } catch (e) { logError("persistTarbiyahV2Store", e); }
         if (isFirestoreQuotaError(snapErr)) {
           tripFirestoreQuotaCircuitBreaker(snapErr);
           cloudError = cloudError || "ഫയർസ്റ്റോർ ക്വാട്ട പരിധിയിലെത്തി [Firebase: quota-exceeded]";
@@ -980,12 +951,12 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
       keysToRemove.forEach((k) => {
         try {
           localStorage.removeItem(k);
-        } catch {}
+        } catch (e) { logError("purgeLegacyTarbiyahStorageAndCloud", e); }
       });
       localStorage.setItem(TARBIYAH_V2_CLEAN_SLATE_KEY, "1");
       dispatchTarbiyahSyncEvents();
     }
-  } catch {}
+  } catch (e) { logError("purgeLegacyTarbiyahStorageAndCloud", e); }
 
   const uid = options?.ownerUid || auth?.currentUser?.uid || null;
   if (!uid || !db || isFirestoreWritesPaused()) return;
@@ -993,7 +964,7 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
   const cloudFlagKey = `tarbiyah_cloud_v2_purged_${uid}`;
   try {
     if (localStorage.getItem(cloudFlagKey) === "1") return;
-  } catch {}
+  } catch (e) { logError("purgeLegacyTarbiyahStorageAndCloud", e); }
 
   try {
     let snap = await withAsyncTimeout(getDoc(doc(db, "portal_snapshots", `${uid}__tarbiyah`)), 8_000, "Legacy cleanup read timed out", "timeout");
@@ -1060,6 +1031,6 @@ export async function purgeLegacyTarbiyahStorageAndCloud(options?: {
 
     try {
       localStorage.setItem(cloudFlagKey, "1");
-    } catch {}
-  } catch {}
+    } catch (e) { logError("purgeLegacyTarbiyahStorageAndCloud", e); }
+  } catch (e) { logError("purgeLegacyTarbiyahStorageAndCloud", e); }
 }

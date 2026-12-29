@@ -75,7 +75,6 @@ if (typeof window !== "undefined") {
       reasonStr.includes("client will operate in offline mode") ||
       reasonStr.includes("The operation could not be completed")
     ) {
-      event.preventDefault();
       console.warn("Handled background IndexedDB/Offline Firestore notice:", reasonStr);
     }
   });
@@ -94,7 +93,6 @@ if (typeof window !== "undefined") {
       errorMsg.includes("client will operate in offline mode") ||
       errorMsg.includes("The operation could not be completed")
     ) {
-      event.preventDefault();
       console.warn("Handled global offline Firestore warning:", errorMsg);
     }
   });
@@ -121,6 +119,7 @@ try {
   dbInstance = initializeFirestore(
     app,
     {
+      experimentalAutoDetectLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
@@ -186,36 +185,68 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (
+    !firebaseConfig?.projectId ||
+    !firebaseConfig?.apiKey ||
+    !firebaseConfig?.firestoreDatabaseId ||
+    firebaseConfig.projectId === "remixed-project-id"
+  ) {
+    console.error("Please check your Firebase configuration.");
+    return;
+  }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return;
   }
+  const CONN_CHECK_KEY = "fs_conn_checked_v2";
+  const CONN_CHECK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   try {
-    if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("fs_conn_checked_v1") === "1") {
-      return;
+    if (typeof localStorage !== "undefined") {
+      const lastChecked = Number(localStorage.getItem(CONN_CHECK_KEY) || "0");
+      if (lastChecked > 0 && Date.now() - lastChecked < CONN_CHECK_TTL_MS) {
+        return;
+      }
     }
   } catch {}
+
+  const markReachable = () => {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(CONN_CHECK_KEY, String(Date.now()));
+      }
+    } catch {}
+  };
+
+  const isReachableError = (err: unknown): boolean => {
+    const code = (err as any)?.code || "";
+    const msg = err instanceof Error ? err.message : String(err || "");
+    return code === "permission-denied" || msg.includes("permission-denied") || msg.includes("Missing or insufficient permissions");
+  };
+
   try {
     await getDocFromServer(doc(db, "test", "connection"));
-    try {
-      if (typeof sessionStorage !== "undefined") sessionStorage.setItem("fs_conn_checked_v1", "1");
-    } catch {}
+    markReachable();
   } catch (error) {
-    if (error instanceof Error && error.message.includes("the client is offline")) {
-      // Retry once after connection settles to avoid false positives during initial iframe / proxy handshake
+    if (isReachableError(error)) {
+      // Firestore server responded and enforced security rules cleanly
+      markReachable();
+      return;
+    }
+    const msg = error instanceof Error ? error.message : String(error || "");
+    if (msg.includes("the client is offline") || msg.includes("unavailable")) {
+      // Retry once after connection settles (e.g., WebChannel -> long-polling fallback in iframes)
       try {
-        await new Promise((res) => setTimeout(res, 1500));
+        await new Promise((res) => setTimeout(res, 3500));
         if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         await getDocFromServer(doc(db, "test", "connection"));
-        try {
-          if (typeof sessionStorage !== "undefined") sessionStorage.setItem("fs_conn_checked_v1", "1");
-        } catch {}
+        markReachable();
       } catch (retryError) {
-        if (
-          retryError instanceof Error &&
-          retryError.message.includes("the client is offline") &&
-          navigator.onLine !== false
-        ) {
-          console.error("Please check your Firebase configuration.");
+        if (isReachableError(retryError)) {
+          markReachable();
+          return;
+        }
+        const retryMsg = retryError instanceof Error ? retryError.message : String(retryError || "");
+        if (retryMsg.includes("the client is offline") && navigator.onLine !== false) {
+          console.warn("Firestore initial connection delayed; continuing with local cache.");
         }
       }
     }

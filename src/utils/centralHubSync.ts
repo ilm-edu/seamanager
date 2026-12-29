@@ -1,3 +1,4 @@
+import { logError } from "./logError";
 import {
   Student,
   CentralUsthad,
@@ -26,6 +27,13 @@ import { doc, getDoc, setDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import { getFirebaseAuthHeaders, withAsyncTimeout, fetchWithTimeout, fetchWithWakeupRetry } from "./adminAuthHeaders";
 import { collectStoredTarbiyahCycles as collectTarbiyahV2Cycles } from "./tarbiyahStore";
+import {
+  getLocalUsthadAuthMode,
+  fetchPendingUsthadInboxPatches,
+  deleteUsthadInboxPatch,
+  fetchPendingParentInboxEntries,
+  deleteParentInboxEntry,
+} from "./serverlessPortalSync";
 import {
   computeFastDigest,
   isFirestoreQuotaError,
@@ -826,7 +834,7 @@ export function dispatchHubSyncEvent(source: string, type: string = "hub_updated
   if (typeof window === "undefined") return;
   try {
     window.dispatchEvent(new CustomEvent("madrasa_hub_sync", { detail: { source, type, ts: Date.now() } }));
-  } catch {}
+  } catch (e) { logError("dispatchHubSyncEvent", e); }
 }
 
 export function getAutoMeeladCategorySetting(): boolean {
@@ -843,7 +851,7 @@ export function setAutoMeeladCategorySetting(enabled: boolean): void {
   try {
     localStorage.setItem(HUB_KEYS.AUTO_MEELAD_CATEGORY, enabled ? "true" : "false");
     dispatchHubSyncEvent("hub", "settings_updated");
-  } catch {}
+  } catch (e) { logError("setAutoMeeladCategorySetting", e); }
 }
 
 export function getDeletedTombstones(): TombstoneEntry[] {
@@ -853,7 +861,7 @@ export function getDeletedTombstones(): TombstoneEntry[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
-  } catch {}
+  } catch (e) { logError("getDeletedTombstones", e); }
   return [];
 }
 
@@ -862,7 +870,7 @@ export function saveDeletedTombstones(list: TombstoneEntry[]): void {
     // Keep only last 1000 tombstones to stay lean
     const trimmed = list.slice(-1000);
     localStorage.setItem(HUB_KEYS.DELETED_TOMBSTONES, JSON.stringify(trimmed));
-  } catch {}
+  } catch (e) { logError("saveDeletedTombstones", e); }
 }
 
 export function appendTombstones(entries: TombstoneEntry[]): TombstoneEntry[] {
@@ -905,7 +913,7 @@ export function loadCentralUsthads(madrasaId?: string): CentralUsthad[] {
         }
       }
     }
-  } catch {}
+  } catch (e) { logError("loadCentralUsthads", e); }
   return [];
 }
 
@@ -926,7 +934,7 @@ export function saveCentralUsthads(usthads: CentralUsthad[], madrasaId?: string)
       localStorage.setItem(`madrasa_usthads_${madrasaId}`, JSON.stringify(cleanList));
     }
     dispatchHubSyncEvent("hub", "usthads_updated");
-  } catch {}
+  } catch (e) { logError("saveCentralUsthads", e); }
   return cleanList;
 }
 
@@ -949,7 +957,7 @@ export function runZeroGhostStartupMigration(): Student[] {
       const parsed = JSON.parse(rawMain);
       if (Array.isArray(parsed)) mainList = parsed;
     }
-  } catch {}
+  } catch (e) { logError("runZeroGhostStartupMigration", e); }
 
   try {
     const rawV2 = localStorage.getItem(HUB_KEYS.LEGACY_STUDENTS_V2);
@@ -957,7 +965,7 @@ export function runZeroGhostStartupMigration(): Student[] {
       const parsedV2 = JSON.parse(rawV2);
       if (Array.isArray(parsedV2)) v2List = parsedV2;
     }
-  } catch {}
+  } catch (e) { logError("runZeroGhostStartupMigration", e); }
 
   const merged = mergeMasterStudents(mainList, v2List, tombstones, {
     autoCalculateMeeladCategory: autoCat,
@@ -968,7 +976,7 @@ export function runZeroGhostStartupMigration(): Student[] {
     if (localStorage.getItem(HUB_KEYS.LEGACY_STUDENTS_V2) !== null) {
       localStorage.removeItem(HUB_KEYS.LEGACY_STUDENTS_V2);
     }
-  } catch {}
+  } catch (e) { logError("runZeroGhostStartupMigration", e); }
 
   return merged;
 }
@@ -1444,7 +1452,7 @@ export async function sha256Hex(text: string): Promise<string> {
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
     }
-  } catch {}
+  } catch (e) { logError("sha256Hex", e); }
   return "";
 }
 
@@ -1916,9 +1924,30 @@ export function splitPortalSnapshotModules(
       usthads: cleanPayload.usthads,
       classDivisionsMap: cleanPayload.classDivisionsMap,
       feeRules: cleanPayload.feeRules,
+      usthadAuthMode: getLocalUsthadAuthMode(ownerUid || instId),
       updatedAt: nowIso,
     })
   );
+
+  const activeTermKey = cleanPayload.examTerm;
+  let slimResultsByTerm = cleanPayload.resultsByTerm;
+  if (
+    activeTermKey &&
+    cleanPayload.resultsClasses &&
+    Object.keys(cleanPayload.resultsClasses).length > 0 &&
+    cleanPayload.resultsByTerm &&
+    typeof cleanPayload.resultsByTerm === "object" &&
+    cleanPayload.resultsByTerm[activeTermKey] &&
+    typeof cleanPayload.resultsByTerm[activeTermKey] === "object"
+  ) {
+    slimResultsByTerm = {
+      ...cleanPayload.resultsByTerm,
+      [activeTermKey]: {
+        ...cleanPayload.resultsByTerm[activeTermKey],
+        classes: {},
+      },
+    };
+  }
 
   const resultsDoc = trimDocToFirestoreLimit(
     stripUndefinedDeep({
@@ -1931,7 +1960,7 @@ export function splitPortalSnapshotModules(
       examSettings: cleanPayload.examSettings,
       resultsClasses: cleanPayload.resultsClasses,
       classSubmissions: cleanPayload.classSubmissions,
-      resultsByTerm: cleanPayload.resultsByTerm,
+      resultsByTerm: slimResultsByTerm,
       updatedAt: nowIso,
     }),
     cleanPayload.examTerm
@@ -2003,11 +2032,34 @@ export async function fetchModularPortalSnapshotFromFirestore(
     return snap.exists() ? (snap.data() as Record<string, any>) : null;
   };
 
-  let coreData = await readOne(cleanKey);
-  if (!coreData && !cleanKey.startsWith("alias__")) {
-    const aliasKey = sanitizeAliasDocKey(cleanKey);
-    if (aliasKey) {
-      coreData = await readOne(`alias__${aliasKey}`);
+  const ALIAS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const aliasCacheKey = `portal_alias_res_v1_${cleanKey.toLowerCase()}`;
+  let cachedTargetId = "";
+  try {
+    const raw = localStorage.getItem(aliasCacheKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { id?: string; ts?: number };
+      if (parsed?.id && parsed?.ts && Date.now() - parsed.ts < ALIAS_CACHE_TTL_MS) {
+        cachedTargetId = parsed.id;
+      }
+    }
+  } catch {}
+
+  let coreData: Record<string, any> | null = null;
+  if (cachedTargetId) {
+    coreData = await readOne(cachedTargetId);
+    if (!coreData) {
+      try { localStorage.removeItem(aliasCacheKey); } catch {}
+    }
+  }
+
+  if (!coreData) {
+    coreData = await readOne(cleanKey);
+    if (!coreData && !cleanKey.startsWith("alias__")) {
+      const aliasKey = sanitizeAliasDocKey(cleanKey);
+      if (aliasKey) {
+        coreData = await readOne(`alias__${aliasKey}`);
+      }
     }
   }
   if (!coreData) return null;
@@ -2018,6 +2070,12 @@ export async function fetchModularPortalSnapshotFromFirestore(
     const targetData = await readOne(resolvedInstId);
     if (!targetData) return null;
     coreData = targetData;
+  }
+
+  if (resolvedInstId && resolvedInstId !== cleanKey) {
+    try {
+      localStorage.setItem(aliasCacheKey, JSON.stringify({ id: resolvedInstId, ts: Date.now() }));
+    } catch {}
   }
 
   if (coreData.splitModules === true && modules.length > 0) {
@@ -2052,6 +2110,28 @@ export async function fetchModularPortalSnapshotFromFirestore(
       if (matchedPrimary) {
         merged.tarbiyahCycle = { ...merged.tarbiyahCycle, records: matchedPrimary.records };
       }
+    }
+    // Re-hydrate deduplicated active-term classes from merged.resultsClasses
+    const activeTermKey = merged.examTerm;
+    if (
+      activeTermKey &&
+      merged.resultsClasses &&
+      typeof merged.resultsClasses === "object" &&
+      Object.keys(merged.resultsClasses).length > 0 &&
+      merged.resultsByTerm &&
+      typeof merged.resultsByTerm === "object" &&
+      merged.resultsByTerm[activeTermKey] &&
+      typeof merged.resultsByTerm[activeTermKey] === "object" &&
+      (!merged.resultsByTerm[activeTermKey].classes ||
+        Object.keys(merged.resultsByTerm[activeTermKey].classes).length === 0)
+    ) {
+      merged.resultsByTerm = {
+        ...merged.resultsByTerm,
+        [activeTermKey]: {
+          ...merged.resultsByTerm[activeTermKey],
+          classes: merged.resultsClasses,
+        },
+      };
     }
     merged.id = resolvedInstId;
     merged.targetInstId = resolvedInstId;
@@ -2145,7 +2225,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
     try {
       lastSuccess = localStorage.getItem(lastSuccessKey) === "1";
       lastActiveCycle = localStorage.getItem(lastCycleKey) || "";
-    } catch {}
+    } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
 
     const modBatch = writeBatch(db);
     let modWriteCount = 0;
@@ -2162,7 +2242,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       try {
         prevModFp = localStorage.getItem(modFpKey) || "";
         prevModOk = localStorage.getItem(modOkKey) === "1";
-      } catch {}
+      } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
 
       const cycleChanged = modName === "tarbiyah" && Boolean(currentActiveCycleId && lastActiveCycle !== currentActiveCycleId);
       const canSkipMod = !forceWrite && !cycleChanged && prevModFp === modHash && prevModOk;
@@ -2192,7 +2272,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         if (currentActiveCycleId) {
           localStorage.setItem(lastCycleKey, currentActiveCycleId);
         }
-      } catch {}
+      } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
     }
 
     if (isFirestoreWritesPaused()) return { ok: true };
@@ -2216,7 +2296,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
       const aliasFpKey = `portal_alias_fp_${aliasDocId}`;
       try {
         if (!forceWrite && localStorage.getItem(aliasFpKey) === instId && lastSuccess) continue;
-      } catch {}
+      } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
       const aliasPayload = {
         id: aliasDocId,
         ownerUid,
@@ -2236,7 +2316,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
           "timeout"
         );
         pendingAliasMarkers.forEach(({ fpKey, val }) => {
-          try { localStorage.setItem(fpKey, val); } catch {}
+          try { localStorage.setItem(fpKey, val); } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
         });
       } catch (aliasErr: any) {
         // Fallback to single writes so one conflicting alias does not block the other valid alias
@@ -2258,7 +2338,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
               "Portal alias write timed out",
               "timeout"
             );
-            try { localStorage.setItem(aliasFpKey, instId); } catch {}
+            try { localStorage.setItem(aliasFpKey, instId); } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
           } catch (singleAliasErr: any) {
             console.warn(`[Portal Snapshot] Alias write skipped or failed for ${aliasDocId}:`, singleAliasErr || aliasErr);
             aliasWarning = "റജിസ്ട്രേഷൻ നമ്പർ / പേരിലുള്ള ക്വിക്ക് ലിങ്ക് സേവ് ചെയ്യാനായില്ല [alias-write-failed]. പ്രധാന ഡാറ്റ സേവായിട്ടുണ്ട്.";
@@ -2274,7 +2354,7 @@ export async function publishSanitizedPortalSnapshotToFirestore(
         localStorage.removeItem(`portal_snap_ok_${instId}_${m}`);
       });
       localStorage.removeItem(`portal_snapshot_last_success_${instId}`);
-    } catch {}
+    } catch (e) { logError("publishSanitizedPortalSnapshotToFirestore", e); }
 
     const errorCode = err?.code || (err?.message?.includes("document-too-large") ? "document-too-large" : "write-failed");
     if (isFirestoreQuotaError(err)) {
@@ -2328,74 +2408,95 @@ export async function pushSadarSnapshotToServer(
     !options?.serverOnly && signedInUid && !instId.startsWith("demo_") && !instId.startsWith("superadmin_")
   );
 
-  const firestorePromise = shouldSyncFirestore
-    ? publishSanitizedPortalSnapshotToFirestore(instId, signedInUid!, snapshot, Boolean(options?.forceFirestore))
-    : Promise.resolve({ ok: true } as { ok: boolean; error?: string; errorCode?: string; aliasWarning?: string });
+  const fsRes = shouldSyncFirestore
+    ? await publishSanitizedPortalSnapshotToFirestore(instId, signedInUid!, snapshot, Boolean(options?.forceFirestore))
+    : ({ ok: true } as { ok: boolean; error?: string; errorCode?: string; aliasWarning?: string });
 
-  const serverPromise = (async () => {
-    try {
-      const headers = await getFirebaseAuthHeaders(true);
-      const res = await fetchWithWakeupRetry(
-        `/api/usthad-portal/${encodeURIComponent(instId)}/publish-snapshot`,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify(snapshot),
-        },
-        { timeoutMs: 15_000, maxRetries: 3 }
-      );
-      if (!res.ok) return { ok: false, data: null as any };
-      const data = await res.json();
-      return { ok: Boolean(data?.success ?? true), data };
-    } catch {
-      return { ok: false, data: null as any };
-    }
-  })();
-
-  const [fsRes, srvRes] = await Promise.all([firestorePromise, serverPromise]);
-  const overallSuccess = srvRes.ok && (fsRes.ok || !shouldSyncFirestore);
   return {
-    success: overallSuccess,
+    success: fsRes.ok,
     firestoreOk: fsRes.ok,
-    serverOk: srvRes.ok,
+    serverOk: false,
     firestoreError: fsRes.error,
     firestoreErrorCode: fsRes.errorCode,
     aliasWarning: fsRes.aliasWarning,
-    pendingPatches: srvRes.data?.pendingPatches,
+    pendingPatches: undefined,
   };
 }
 
 export async function pullSadarPendingPatches(instId: string): Promise<UsthadSyncPatch[]> {
   if (!instId) return [];
-  try {
-    const headers = await getFirebaseAuthHeaders(false);
-    const res = await fetchWithWakeupRetry(
-      `/api/usthad-portal/${encodeURIComponent(instId)}/sadar-patches`,
-      { headers },
-      { timeoutMs: 15_000 }
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data.patches) ? data.patches : [];
-  } catch {
-    return [];
+  const merged: UsthadSyncPatch[] = [];
+  const seenIds = new Set<string>();
+
+  // 1. Firestore-first: pull pending PIN-mode patches from create-only inbox
+  const ownerUid = auth?.currentUser?.uid;
+  if (ownerUid) {
+    try {
+      const inboxDocs = await fetchPendingUsthadInboxPatches(ownerUid);
+      for (const d of inboxDocs) {
+        if (!d?.id || seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
+        const rawPayload = d.payload && typeof d.payload === "object" ? { ...d.payload } : {};
+        const restoredKind = (rawPayload._originalKind as UsthadSyncPatch["kind"]) || (d.patchType as any) || "marks";
+        const restoredClassLevel = String(rawPayload._classLevel || d.classKey || "");
+        const restoredDivision = String(rawPayload._division || "All");
+        merged.push({
+          id: d.id,
+          usthadId: d.usthadId,
+          usthadName: d.usthadName || "",
+          classLevel: restoredClassLevel,
+          division: restoredDivision,
+          kind: restoredKind,
+          classKey: d.classKey || restoredClassLevel,
+          payload: rawPayload,
+          createdAt: d.createdAt,
+        } as UsthadSyncPatch);
+      }
+      const parentDocs = await fetchPendingParentInboxEntries(ownerUid);
+      for (const pd of parentDocs) {
+        if (!pd?.id || seenIds.has(pd.id)) continue;
+        seenIds.add(pd.id);
+        const rawPayload = pd.payload && typeof pd.payload === "object" ? { ...pd.payload } : {};
+        const mappedKind: UsthadSyncPatch["kind"] =
+          pd.entryType === "pin_reset_request" ? "parent_pin_reset" : "parent_tarbiyah_submit";
+        merged.push({
+          id: pd.id,
+          usthadId: "parent_portal",
+          usthadName: String(rawPayload.parentName || "Parent Portal"),
+          classLevel: String(rawPayload.classLevel || ""),
+          division: String(rawPayload.division || "All"),
+          kind: mappedKind,
+          classKey: String(rawPayload.classLevel || ""),
+          payload: {
+            ...rawPayload,
+            studentId: pd.studentId,
+            ...(pd.entryType === "pin_reset_request" && rawPayload.newPin
+              ? { newPin: String(rawPayload.newPin).trim(), isParentRequest: true }
+              : {}),
+          },
+          createdAt: pd.createdAt,
+        } as UsthadSyncPatch);
+      }
+    } catch (e) {
+      logError("pullSadarPendingPatches.firestoreInbox", e);
+    }
   }
+
+  return merged;
 }
 
 export async function ackSadarPatches(instId: string, patchIds: string[]): Promise<void> {
   if (!instId || patchIds.length === 0) return;
-  try {
-    const headers = await getFirebaseAuthHeaders(true);
-    await fetchWithWakeupRetry(
-      `/api/usthad-portal/${encodeURIComponent(instId)}/ack-patches`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ patchIds }),
-      },
-      { timeoutMs: 15_000, maxRetries: 3 }
-    );
-  } catch {}
+
+  // Delete acknowledged Firestore inbox patches (Usthad + Parent drop-boxes)
+  const usthadInboxIds = patchIds.filter((id) => id.startsWith("up_"));
+  for (const id of usthadInboxIds) {
+    await deleteUsthadInboxPatch(id);
+  }
+  const parentInboxIds = patchIds.filter((id) => id.startsWith("pi_"));
+  for (const id of parentInboxIds) {
+    await deleteParentInboxEntry(id);
+  }
 }
 
 

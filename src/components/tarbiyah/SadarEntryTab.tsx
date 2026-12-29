@@ -3,15 +3,17 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
-  FileSpreadsheet,
   KeyRound,
   Lock,
   Pin,
   Search,
   Star,
   Unlock,
+  Upload,
   UserPlus,
   Volume2,
   VolumeX,
@@ -21,13 +23,13 @@ import {
   Student,
   StudentPinSourceType,
   StudentTarbiyahRecord,
+  TarbiyahCadenceBucketKey,
   TarbiyahCycle,
   computeTarbiyahQuestionMaxPoints,
   evaluateParentEntryLockStatus,
   getEffectiveStudentPinInfo,
   hasTarbiyahParentCompleted,
   hasTarbiyahTeacherCompleted,
-  hasTarbiyahTeacherProgress,
   isClassApplicableToTarbiyahCycle,
   isTarbiyahTeacherQuestion,
   normalizeTarbiyahClassName,
@@ -51,21 +53,32 @@ import {
   triggerTarbiyahHaptic,
 } from "../../utils/tarbiyahGamifiedFeedback";
 import {
+  ALL_TARBIYAH_CADENCE_BUCKETS,
+  TarbiyahAvailabilityEvalOptions,
   buildPeriodHistoryTimeline,
-  evaluateSideActivePeriodCompletion,
+  doesPeriodKeyMatchBucket,
+  evaluateTarbiyahQuestionAvailability,
   formatPeriodKeyMl,
+  formatQuestionSpecialSummaryMl,
+  formatYmdWithWeekdayMl,
   getCadenceShortMl,
   getIstWallDate,
   getLocalPeriodKey,
   getLoggedPeriodCountForQuestion,
   getQuestionCadenceBucket,
   isPeriodicBucket,
-  isTarbiyahPeriodPublishLocked,
   mergeSidePeriodSubmission,
   partitionQuestionsByPendingPriority,
   resolveActivePeriodKeyForQuestion,
+  resolveCycleTermDateBounds,
+  shiftYmd,
   sortQuestionsPinnedFirst,
+  ymdToMiddayIstMs,
 } from "../../utils/tarbiyahCadence";
+import {
+  compareStudentsByRollAndName,
+  formatCadenceBucketsMl,
+} from "../../utils/whatsappReminder";
 
 interface SadarEntryTabProps {
   cycle: TarbiyahCycle;
@@ -73,8 +86,8 @@ interface SadarEntryTabProps {
   availableClasses: string[];
   defaultEvaluatorName?: string;
   onUpdateCycle: (updater: (prev: TarbiyahCycle) => TarbiyahCycle) => void;
-  onOpenQuickAdd: () => void;
-  onOpenCsvImporter: () => void;
+  onOpenQuickAdd?: () => void;
+  onOpenCsvImporter?: () => void;
   onUpsertStudentPin?: (student: Student, customPin: string) => void;
   themeDark?: boolean;
 }
@@ -116,20 +129,45 @@ export default function SadarEntryTab({
   const [unlockDayChoice, setUnlockDayChoice] = useState<"latest" | "yesterday" | "custom">("latest");
   const [unlockCustomDate, setUnlockCustomDate] = useState<string>("");
   const [unlockDurationHours, setUnlockDurationHours] = useState<24 | 48 | 168>(24);
+  const termBounds = useMemo(() => resolveCycleTermDateBounds(cycle, "teacher"), [cycle]);
+  const [selectedDateYmd, setSelectedDateYmd] = useState<string>(() => termBounds.maxEditableYmd);
+  const clampedDateYmd = useMemo(() => {
+    let d = selectedDateYmd || termBounds.maxEditableYmd;
+    if (d < termBounds.startYmd) d = termBounds.startYmd;
+    if (d > termBounds.maxEditableYmd) d = termBounds.maxEditableYmd;
+    return d;
+  }, [selectedDateYmd, termBounds.startYmd, termBounds.maxEditableYmd]);
+  const isBackdatedDate = clampedDateYmd < termBounds.maxEditableYmd;
+  const evalMs = useMemo(
+    () => (isBackdatedDate ? ymdToMiddayIstMs(clampedDateYmd) : Date.now()),
+    [isBackdatedDate, clampedDateYmd]
+  );
+  const evalOptions = useMemo<TarbiyahAvailabilityEvalOptions>(
+    () => ({
+      ignoreDateLock: true,
+      targetPeriodKeyOverride: clampedDateYmd,
+      ...(isBackdatedDate ? { backdatedBypassTimeWindow: true } : {}),
+    }),
+    [isBackdatedDate, clampedDateYmd]
+  );
+  // Pending status/badges MUST respect date locks (matching Reminders tab), unlike Sadar's override editor.
+  const statusEvalOptions = useMemo<TarbiyahAvailabilityEvalOptions>(
+    () => ({
+      targetPeriodKeyOverride: clampedDateYmd,
+      ...(isBackdatedDate ? { backdatedBypassTimeWindow: true } : {}),
+    }),
+    [isBackdatedDate, clampedDateYmd]
+  );
+  const isSkippedSelectedDate = useMemo(
+    () => (cycle.cadenceSchedules?.daily?.skippedDates || []).includes(clampedDateYmd),
+    [cycle.cadenceSchedules?.daily?.skippedDates, clampedDateYmd]
+  );
+  const selectedDateLockScope = cycle.cadenceSchedules?.daily?.lockedDates?.[clampedDateYmd];
+
   const isGamifiedTerm = cycle?.uiStyle === "gamified";
   const [sfxMuted, setSfxMuted] = useState<boolean>(() => isTarbiyahSfxMuted());
   const [particles, setParticles] = useState<TarbiyahFloatingParticle[]>([]);
   const particleIdRef = React.useRef(1);
-  const todayWallYmd = useMemo(() => getLocalPeriodKey("daily", getIstWallDate()), []);
-  const [selectedEvalDateYmd, setSelectedEvalDateYmd] = useState<string>(() =>
-    getLocalPeriodKey("daily", getIstWallDate())
-  );
-  const isPastEvalDate = selectedEvalDateYmd < todayWallYmd;
-  const evalNowMs = useMemo(() => {
-    if (!isPastEvalDate) return Date.now();
-    const parsed = Date.parse(`${selectedEvalDateYmd}T12:00:00+05:30`);
-    return Number.isNaN(parsed) ? Date.now() : parsed;
-  }, [isPastEvalDate, selectedEvalDateYmd]);
 
   const handleToggleSfxMute = () => {
     setSfxMuted((prev) => {
@@ -167,41 +205,144 @@ export default function SadarEntryTab({
     return ["ALL", ...Array.from(set).sort()];
   }, [students, effectiveClass]);
 
-  const classStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return students
-      .filter((s) => {
-        if (!s || s.isActive === false) return false;
-        if (normalizeTarbiyahClassName(s.classLevel) !== effectiveClass) return false;
-        if (selectedDiv !== "ALL" && String(s.division || "A").toUpperCase() !== selectedDiv) return false;
-        if (q) {
-          const matchName = s.name.toLowerCase().includes(q);
-          const matchAdm = String(s.admissionNumber || "").toLowerCase().includes(q);
-          const matchRoll = String(s.rollNo ?? s.rollNumber ?? "").toLowerCase().includes(q);
-          if (!matchName && !matchAdm && !matchRoll) return false;
-        }
-        const rec = cycle.records?.[effectiveClass]?.[s.id];
-        const tEval = evaluateSideActivePeriodCompletion(cycle.questions, rec, "teacher", cycle);
-        const pEval = evaluateSideActivePeriodCompletion(cycle.questions, rec, "parent", cycle);
-        const tDone = tEval.openQuestionCount > 0 ? tEval.isDone : hasTarbiyahTeacherCompleted(rec, cycle.questions);
-        const pDone = pEval.openQuestionCount > 0 ? pEval.isDone : hasTarbiyahParentCompleted(rec);
+  // Precompute open questions and active period keys ONCE per side (matches Reminders tab logic & avoids O(students * questions) Date stalls).
+  const precomputedStatusSlots = useMemo(() => {
+    const cleanOverride = clampedDateYmd.trim();
+    const qs = cycle.questions || [];
+    const build = (side: "parent" | "teacher") => {
+      const byBucket = new Map<
+        TarbiyahCadenceBucketKey,
+        Array<{ id: string; isPeriodic: boolean; periodKey: string }>
+      >();
+      let openCount = 0;
+      qs.forEach((q) => {
+        if (!q || q.enabled !== false) return;
+        if (q.target !== "both" && q.target !== side) return;
+        const avail = evaluateTarbiyahQuestionAvailability(cycle, q, side, evalMs, statusEvalOptions);
+        if (!avail.isOpen) return;
+        const bucket = getQuestionCadenceBucket(q);
+        const periodic = isPeriodicBucket(bucket);
+        const periodKey = periodic
+          ? cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride)
+            ? cleanOverride
+            : resolveActivePeriodKeyForQuestion(cycle, q, side, evalMs)
+          : "term";
+        const slot = { id: q.id, isPeriodic: periodic, periodKey };
+        const arr = byBucket.get(bucket);
+        if (arr) arr.push(slot);
+        else byBucket.set(bucket, [slot]);
+        openCount++;
+      });
+      const openBuckets = ALL_TARBIYAH_CADENCE_BUCKETS.filter((b) => byBucket.has(b));
+      return { byBucket, openBuckets, openCount };
+    };
+    return { parent: build("parent"), teacher: build("teacher") };
+  }, [cycle, evalMs, statusEvalOptions, clampedDateYmd]);
 
-        if (expandedStudentId === s.id) {
-          return true;
+  const { classStudents, entryFilterCounts, studentStatusMap } = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const statusMap = new Map<
+      string,
+      {
+        pDone: boolean;
+        tDone: boolean;
+        pendingParentCount: number;
+        pendingTeacherCount: number;
+        pendingParentLabel: string;
+        pendingTeacherLabel: string;
+      }
+    >();
+    const counts = {
+      all: 0,
+      teacher_pending: 0,
+      parent_pending: 0,
+      completed: 0,
+    };
+
+    const evalSide = (
+      rec: StudentTarbiyahRecord | undefined,
+      side: "parent" | "teacher"
+    ) => {
+      const cfg = side === "parent" ? precomputedStatusSlots.parent : precomputedStatusSlots.teacher;
+      const pendingBuckets: TarbiyahCadenceBucketKey[] = [];
+      let pendingCount = 0;
+      const sideLogs = rec?.periodLogs?.[side];
+      const sideScores = side === "parent" ? rec?.parentScores : rec?.teacherScores;
+
+      for (let i = 0; i < cfg.openBuckets.length; i++) {
+        const bucket = cfg.openBuckets[i];
+        const slots = cfg.byBucket.get(bucket);
+        if (!slots || slots.length === 0) continue;
+        let completedInBucket = 0;
+        let pendingInBucket = 0;
+        for (let j = 0; j < slots.length; j++) {
+          const s = slots[j];
+          const submitted = s.isPeriodic
+            ? Boolean(sideLogs?.[s.periodKey]?.[s.id])
+            : typeof sideScores?.[s.id] === "number" && !Number.isNaN(sideScores[s.id]);
+          if (submitted) completedInBucket++;
+          else pendingInBucket++;
         }
-        if (entryFilter === "teacher_pending") {
-          return !tDone;
+        if (pendingInBucket > 0 || completedInBucket === 0) {
+          pendingBuckets.push(bucket);
+          pendingCount += pendingInBucket;
         }
-        if (entryFilter === "parent_pending") {
-          return !pDone;
-        }
-        if (entryFilter === "completed") {
-          return tDone && pDone;
-        }
-        return true;
-      })
-      .sort((a, b) => Number(a.rollNo ?? a.rollNumber ?? 999) - Number(b.rollNo ?? b.rollNumber ?? 999));
-  }, [students, effectiveClass, selectedDiv, searchQuery, entryFilter, cycle, expandedStudentId]);
+      }
+
+      const legacyDone =
+        side === "parent"
+          ? hasTarbiyahParentCompleted(rec)
+          : hasTarbiyahTeacherCompleted(rec, cycle.questions);
+      const isDone = cfg.openCount > 0 ? pendingBuckets.length === 0 : legacyDone;
+      const label = !isDone
+        ? formatCadenceBucketsMl(pendingBuckets.length > 0 ? pendingBuckets : cfg.openBuckets)
+        : "";
+      return { isDone, pendingCount, label };
+    };
+
+    const filtered: Student[] = [];
+    students.forEach((s) => {
+      if (!s || s.isActive === false) return;
+      if (normalizeTarbiyahClassName(s.classLevel) !== effectiveClass) return;
+      if (selectedDiv !== "ALL" && String(s.division || "A").toUpperCase() !== selectedDiv) return;
+      if (q) {
+        const matchName = s.name.toLowerCase().includes(q);
+        const matchAdm = String(s.admissionNumber || "").toLowerCase().includes(q);
+        const matchRoll = String(s.rollNo ?? s.rollNumber ?? "").toLowerCase().includes(q);
+        if (!matchName && !matchAdm && !matchRoll) return;
+      }
+
+      // Check both normalized class key and raw legacy class key so older submissions aren't miscounted as pending.
+      const rec = cycle.records?.[effectiveClass]?.[s.id] || cycle.records?.[s.classLevel]?.[s.id];
+      const pRes = evalSide(rec, "parent");
+      const tRes = evalSide(rec, "teacher");
+      statusMap.set(s.id, {
+        pDone: pRes.isDone,
+        tDone: tRes.isDone,
+        pendingParentCount: pRes.pendingCount,
+        pendingTeacherCount: tRes.pendingCount,
+        pendingParentLabel: pRes.label,
+        pendingTeacherLabel: tRes.label,
+      });
+
+      counts.all++;
+      if (!tRes.isDone) counts.teacher_pending++;
+      if (!pRes.isDone) counts.parent_pending++;
+      if (tRes.isDone && pRes.isDone) counts.completed++;
+
+      if (entryFilter === "teacher_pending" && tRes.isDone) return;
+      if (entryFilter === "parent_pending" && pRes.isDone) return;
+      if (entryFilter === "completed" && !(tRes.isDone && pRes.isDone)) return;
+      filtered.push(s);
+    });
+
+    filtered.sort(compareStudentsByRollAndName);
+    return {
+      classStudents: filtered,
+      entryFilterCounts: counts,
+      studentStatusMap: statusMap,
+    };
+  }, [students, effectiveClass, selectedDiv, searchQuery, entryFilter, cycle, precomputedStatusSlots]);
 
   const parentQs = useMemo(
     () =>
@@ -212,16 +353,11 @@ export default function SadarEntryTab({
   );
 
   const classLockEval = evaluateParentEntryLockStatus(cycle, effectiveClass);
-  const isSelectedEvalDatePublishLocked = useMemo(
-    () => isTarbiyahPeriodPublishLocked(cycle, effectiveClass, selectedEvalDateYmd),
-    [cycle, effectiveClass, selectedEvalDateYmd]
-  );
-
   const getDraftScoreForPeriod = (rec: StudentTarbiyahRecord | undefined, q: TarbiyahCycle["questions"][number]) => {
     if (!rec) return undefined;
     const bucket = getQuestionCadenceBucket(q);
     if (isPeriodicBucket(bucket)) {
-      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalNowMs);
+      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalMs);
       return rec.periodLogs?.teacher?.[pk]?.[q.id]?.score;
     }
     return rec.teacherScores?.[q.id];
@@ -231,10 +367,23 @@ export default function SadarEntryTab({
     if (!rec) return false;
     const bucket = getQuestionCadenceBucket(q);
     if (isPeriodicBucket(bucket)) {
-      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalNowMs);
+      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalMs);
       return (rec.periodLogs?.teacher?.[pk]?.[q.id]?.bonusScore || 0) > 0;
     }
     return (rec.teacherBonusScores?.[q.id] || 0) > 0;
+  };
+
+  const getDraftChecklistForPeriod = (
+    rec: StudentTarbiyahRecord | undefined,
+    q: TarbiyahCycle["questions"][number]
+  ): string[] | undefined => {
+    if (!rec) return undefined;
+    const bucket = getQuestionCadenceBucket(q);
+    if (isPeriodicBucket(bucket)) {
+      const pk = resolveActivePeriodKeyForQuestion(cycle, q, "teacher", evalMs);
+      return rec.periodLogs?.teacher?.[pk]?.[q.id]?.selectedChecklist;
+    }
+    return rec.teacherChecklistSelections?.[q.id];
   };
 
   const handleTeacherChange = (
@@ -242,24 +391,31 @@ export default function SadarEntryTab({
     qId: string,
     val: number,
     isBonusToggle?: boolean,
-    bonusChecked?: boolean
+    bonusChecked?: boolean,
+    checklistKeys?: string[]
   ) => {
     onUpdateCycle((prev) => {
       const cls = normalizeTarbiyahClassName(student.classLevel);
-      const existingRec = prev.records?.[cls]?.[student.id];
+      const existingRec = prev.records?.[cls]?.[student.id] || prev.records?.[student.classLevel]?.[student.id];
       const baseMap: Record<string, number> = {};
       const bonusMap: Record<string, boolean> = {};
+      const checklistMap: Record<string, string[]> = {};
 
       (prev.questions || []).filter(isTarbiyahTeacherQuestion).forEach((q) => {
         const cur = getDraftScoreForPeriod(existingRec, q);
         if (typeof cur === "number") baseMap[q.id] = cur;
         bonusMap[q.id] = getBonusCheckedForPeriod(existingRec, q);
+        const curChecklist = getDraftChecklistForPeriod(existingRec, q);
+        if (Array.isArray(curChecklist)) checklistMap[q.id] = curChecklist;
       });
 
       if (isBonusToggle) {
         bonusMap[qId] = Boolean(bonusChecked);
       } else {
         baseMap[qId] = val;
+        if (Array.isArray(checklistKeys)) {
+          checklistMap[qId] = checklistKeys;
+        }
       }
 
       const merged = mergeSidePeriodSubmission({
@@ -268,10 +424,12 @@ export default function SadarEntryTab({
         side: "teacher",
         periodBaseScores: baseMap,
         periodBonusChecked: bonusMap,
+        periodChecklistSelections: checklistMap,
         skippedDates: prev.cadenceSchedules?.daily?.skippedDates,
         skippedWeeks: prev.cadenceSchedules?.weekly?.skippedWeeks,
         cycle: prev,
-        nowMs: evalNowMs,
+        nowMs: evalMs,
+        targetPeriodKeyOverride: isBackdatedDate ? clampedDateYmd : undefined,
         studentMeta: {
           studentId: student.id,
           studentName: student.name,
@@ -300,7 +458,7 @@ export default function SadarEntryTab({
   const handleRemarksChange = (student: Student, remarks: string) => {
     onUpdateCycle((prev) => {
       const cls = normalizeTarbiyahClassName(student.classLevel);
-      const existingRec = prev.records?.[cls]?.[student.id];
+      const existingRec = prev.records?.[cls]?.[student.id] || prev.records?.[student.classLevel]?.[student.id];
       const base: StudentTarbiyahRecord = existingRec || {
         studentId: student.id,
         studentName: student.name,
@@ -430,26 +588,6 @@ export default function SadarEntryTab({
               {classLockEval.isLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
               <span>{classLockEval.isLocked ? `${effectiveClass} പാരന്റ് ലോക്ക് (അൺലോക്ക് ചെയ്യുക)` : `${effectiveClass} പാരന്റ് തുറന്നത്`}</span>
             </button>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="date"
-                aria-label="വിലയിരുത്തൽ തീയതി"
-                value={selectedEvalDateYmd}
-                min={String(cycle.startDate || "").slice(0, 10) || undefined}
-                max={todayWallYmd}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val) setSelectedEvalDateYmd(val > todayWallYmd ? todayWallYmd : val);
-                }}
-                className={`min-h-[44px] px-3 rounded-xl border text-xs font-mono font-bold ${inputCls}`}
-              />
-              {isSelectedEvalDatePublishLocked && (
-                <span className="px-2.5 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-[11px] font-extrabold text-amber-800 dark:text-amber-300 flex items-center gap-1 whitespace-nowrap">
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>പബ്ലിഷ് ലോക്ക് (സദറിന് തിരുത്താം)</span>
-                </span>
-              )}
-            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -461,26 +599,30 @@ export default function SadarEntryTab({
               aria-label="വിലയിരുത്തുന്ന ആളുടെ പേര്"
               className={`min-h-[44px] w-44 px-3 rounded-xl border text-xs font-bold ${inputCls}`}
             />
-            <button
-              type="button"
-              onClick={onOpenQuickAdd}
-              className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <UserPlus className="w-4 h-4 text-emerald-600" />
-              <span>+ കുട്ടി</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenCsvImporter}
-              className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-              <span>CSV ഇംപോർട്ട്</span>
-            </button>
+            {onOpenQuickAdd && (
+              <button
+                type="button"
+                onClick={onOpenQuickAdd}
+                className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>+ കുട്ടി</span>
+              </button>
+            )}
+            {onOpenCsvImporter && (
+              <button
+                type="button"
+                onClick={onOpenCsvImporter}
+                className={`min-h-[44px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  themeDark ? "border-slate-700 text-slate-200 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            )}
             {isGamifiedTerm && (
               <button
                 type="button"
@@ -501,6 +643,86 @@ export default function SadarEntryTab({
           </div>
         </div>
 
+        {/* Term-bounded Back-Date Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 mr-1">
+              <CalendarDays className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>വിലയിരുത്തൽ തീയതി:</span>
+            </span>
+            <button
+              type="button"
+              disabled={clampedDateYmd <= termBounds.startYmd}
+              onClick={() => setSelectedDateYmd(shiftYmd(clampedDateYmd, -1))}
+              className={`min-h-[40px] min-w-[40px] px-2 rounded-xl border disabled:opacity-40 flex items-center justify-center cursor-pointer transition ${inputCls}`}
+              title="മുൻ ദിവസം"
+              aria-label="മുൻ ദിവസം"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <input
+              type="date"
+              value={clampedDateYmd}
+              min={termBounds.startYmd}
+              max={termBounds.maxEditableYmd}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (/^\d{4}-\d{2}-\d{2}$/.test(v)) setSelectedDateYmd(v);
+              }}
+              aria-label="വിലയിരുത്തൽ തീയതി തിരഞ്ഞെടുക്കുക"
+              className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-mono font-extrabold outline-none focus:border-emerald-500 tabular-nums ${inputCls}`}
+            />
+            <button
+              type="button"
+              disabled={clampedDateYmd >= termBounds.maxEditableYmd}
+              onClick={() => setSelectedDateYmd(shiftYmd(clampedDateYmd, 1))}
+              className={`min-h-[40px] min-w-[40px] px-2 rounded-xl border disabled:opacity-40 flex items-center justify-center cursor-pointer transition ${inputCls}`}
+              title="അടുത്ത ദിവസം"
+              aria-label="അടുത്ത ദിവസം"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            {isBackdatedDate && (
+              <button
+                type="button"
+                onClick={() => setSelectedDateYmd(termBounds.maxEditableYmd)}
+                className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer transition"
+              >
+                ഇന്ന്
+              </button>
+            )}
+          </div>
+          <div className="text-xs font-bold tabular-nums flex flex-wrap items-center gap-2">
+            {isSkippedSelectedDate ? (
+              <span className="text-rose-600 dark:text-rose-400">
+                {formatYmdWithWeekdayMl(clampedDateYmd)} · അവധി / ഒഴിവാക്കിയ ദിനം
+              </span>
+            ) : isBackdatedDate ? (
+              <span className="text-sky-700 dark:text-sky-300">
+                മുൻ ദിവസത്തെ എൻട്രി: {formatYmdWithWeekdayMl(clampedDateYmd)}
+              </span>
+            ) : (
+              <span className="text-slate-500 dark:text-slate-400">
+                ഇന്നത്തെ ദിനം · {formatYmdWithWeekdayMl(clampedDateYmd)}
+              </span>
+            )}
+            {selectedDateLockScope && (
+              <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  ലോക്ക് (
+                  {selectedDateLockScope === "both"
+                    ? "രക്ഷിതാവും ഉസ്താദും"
+                    : selectedDateLockScope === "parent"
+                    ? "രക്ഷിതാവ്"
+                    : "ഉസ്താദ്"}
+                  ) · സദറിന് എഡിറ്റ് ചെയ്യാം
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -515,21 +737,24 @@ export default function SadarEntryTab({
           <div className={`flex items-center gap-1 p-1 rounded-xl border overflow-x-auto ${inputCls}`}>
             {(
               [
-                { id: "all", label: "എല്ലാവരും" },
-                { id: "teacher_pending", label: "ഉസ്താദ് ബാക്കി" },
-                { id: "parent_pending", label: "രക്ഷിതാവ് ബാക്കി" },
-                { id: "completed", label: "പൂർത്തിയായത്" },
-              ] as Array<{ id: EntryFilter; label: string }>
+                { id: "all", label: "എല്ലാവരും", count: entryFilterCounts.all },
+                { id: "teacher_pending", label: "ഉസ്താദ് ബാക്കി", count: entryFilterCounts.teacher_pending },
+                { id: "parent_pending", label: "രക്ഷിതാവ് ബാക്കി", count: entryFilterCounts.parent_pending },
+                { id: "completed", label: "പൂർത്തിയായത്", count: entryFilterCounts.completed },
+              ] as Array<{ id: EntryFilter; label: string; count: number }>
             ).map((f) => (
               <button
                 key={f.id}
                 type="button"
-                onClick={() => setEntryFilter(f.id)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                onClick={() => {
+                  setEntryFilter(f.id);
+                  setExpandedStudentId(null);
+                }}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer tabular-nums ${
                   entryFilter === f.id ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                 }`}
               >
-                {f.label}
+                {f.label} ({f.count})
               </button>
             ))}
           </div>
@@ -545,16 +770,16 @@ export default function SadarEntryTab({
         <div className="space-y-3">
           {classStudents.map((st, idx) => {
             const cls = normalizeTarbiyahClassName(st.classLevel);
-            const rec = cycle.records?.[cls]?.[st.id];
+            const rec = cycle.records?.[cls]?.[st.id] || cycle.records?.[st.classLevel]?.[st.id];
             const isExpanded = expandedStudentId === st.id;
             const studentRoleView = roleViewByStudent[st.id] || "teacher";
-            const pEval = evaluateSideActivePeriodCompletion(cycle.questions, rec, "parent", cycle);
-            const tEval = evaluateSideActivePeriodCompletion(cycle.questions, rec, "teacher", cycle);
-            const pDone = pEval.openQuestionCount > 0 ? pEval.isDone : hasTarbiyahParentCompleted(rec);
-            const tDone =
-              tEval.openQuestionCount > 0
-                ? tEval.isDone
-                : hasTarbiyahTeacherCompleted(rec, cycle.questions) || hasTarbiyahTeacherProgress(rec, cycle.questions);
+            const cachedStatus = studentStatusMap.get(st.id);
+            const pDone = cachedStatus ? cachedStatus.pDone : hasTarbiyahParentCompleted(rec);
+            const tDone = cachedStatus ? cachedStatus.tDone : hasTarbiyahTeacherCompleted(rec, cycle.questions);
+            const pendingParentCount = cachedStatus?.pendingParentCount ?? 0;
+            const pendingTeacherCount = cachedStatus?.pendingTeacherCount ?? 0;
+            const pendingParentLabel = cachedStatus?.pendingParentLabel || "";
+            const pendingTeacherLabel = cachedStatus?.pendingTeacherLabel || "";
             const stOv = cycle.unlockedParentStudentIds?.[st.id] as
               | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string; targetPeriodKey?: string }
               | undefined;
@@ -608,11 +833,11 @@ export default function SadarEntryTab({
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                       {cls} {st.division || "A"} ·{" "}
                       <span className={pDone ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-amber-600 dark:text-amber-400"}>
-                        രക്ഷിതാവ് {pDone ? "✓" : "ബാക്കി"}
+                        രക്ഷിതാവ് {pDone ? "✓" : pendingParentLabel ? `ബാക്കി (${pendingParentLabel})` : "ബാക്കി"}
                       </span>{" "}
                       ·{" "}
                       <span className={tDone ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-amber-600 dark:text-amber-400"}>
-                        ഉസ്താദ് {tDone ? "✓" : "ബാക്കി"}
+                        ഉസ്താദ് {tDone ? "✓" : pendingTeacherLabel ? `ബാക്കി (${pendingTeacherLabel})` : "ബാക്കി"}
                       </span>
                       {pinInfo.pin && (
                         <>
@@ -645,14 +870,14 @@ export default function SadarEntryTab({
                             {rec?.totalScore || 0}/{rec?.maxTotalScore || 0}
                           </span>
                         </span>
-                        <span className="text-[10px] font-mono text-slate-500">{rec?.percentage || 0}%</span>
+                        <span className="text-[10px] font-mono text-slate-500">സമർപ്പിച്ച ദി. {rec?.percentage || 0}%</span>
                       </div>
                     ) : (
                       <div className="text-right tabular-nums">
                         <div className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">
                           {rec?.totalScore || 0}/{rec?.maxTotalScore || 0}
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500">{rec?.percentage || 0}%</div>
+                        <div className="text-[11px] font-mono text-slate-500">സമർപ്പിച്ച ദി. {rec?.percentage || 0}%</div>
                       </div>
                     )}
                     {isExpanded ? <ChevronUp className="w-5 h-5 text-slate-400" /> : <ChevronDown className="w-5 h-5 text-slate-400" />}
@@ -671,7 +896,7 @@ export default function SadarEntryTab({
                             studentRoleView === "teacher" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          ഉസ്താദ് മൂല്യനിർണ്ണയം {tEval.pendingCount > 0 ? `(${tEval.pendingCount} ബാക്കി)` : ""}
+                          ഉസ്താദ് മൂല്യനിർണ്ണയം {pendingTeacherCount > 0 ? `(${pendingTeacherCount} ബാക്കി)` : ""}
                         </button>
                         <button
                           type="button"
@@ -680,7 +905,7 @@ export default function SadarEntryTab({
                             studentRoleView === "parent" ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-slate-300"
                           }`}
                         >
-                          രക്ഷിതാവ് (കാണാൻ മാത്രം) {pEval.pendingCount > 0 ? `(${pEval.pendingCount} ബാക്കി)` : ""}
+                          രക്ഷിതാവ് (കാണാൻ മാത്രം) {pendingParentCount > 0 ? `(${pendingParentCount} ബാക്കി)` : ""}
                         </button>
                       </div>
 
@@ -725,7 +950,7 @@ export default function SadarEntryTab({
                             type="button"
                             onClick={() => {
                               setPinEditStudent(st);
-                              setPinDraftValue(st.customPin || st.accessPin || "");
+                              setPinDraftValue(st.customPin || "");
                             }}
                             className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                               themeDark ? "border-slate-700 text-slate-300" : "border-slate-200 text-slate-700"
@@ -740,40 +965,14 @@ export default function SadarEntryTab({
 
                     {studentRoleView === "teacher" ? (
                       (() => {
-                        const basePart = partitionQuestionsByPendingPriority(cycle.questions || [], rec, "teacher", cycle, evalNowMs);
-                        const part = isPastEvalDate
-                          ? (() => {
-                              const skippedDaily = new Set(cycle.cadenceSchedules?.daily?.skippedDates || []);
-                              const skippedWeekly = new Set(cycle.cadenceSchedules?.weekly?.skippedWeeks || []);
-                              const nextOpen = [...basePart.fixedOpen];
-                              const nextPending = [...basePart.pendingPriority];
-                              const nextCompleted = [...basePart.completedCurrent];
-                              const remainingClosed: typeof basePart.lockedOrClosed = [];
-                              basePart.lockedOrClosed.forEach((item) => {
-                                const pk = resolveActivePeriodKeyForQuestion(cycle, item.q, "teacher", evalNowMs);
-                                const isSkipped =
-                                  (item.bucket === "daily" && skippedDaily.has(pk)) ||
-                                  (item.bucket === "weekly" && skippedWeekly.has(pk)) ||
-                                  (cycle.cadenceSchedules?.[item.bucket]?.skippedSlots || []).includes(pk);
-                                if (!isSkipped) {
-                                  const existingVal = getDraftScoreForPeriod(rec, item.q);
-                                  const sub = typeof existingVal === "number";
-                                  const openItem = { ...item, avail: { ...item.avail, isOpen: true }, submittedCurrent: sub };
-                                  nextOpen.push(openItem);
-                                  if (sub) nextCompleted.push(openItem);
-                                  else nextPending.push(openItem);
-                                } else {
-                                  remainingClosed.push(item);
-                                }
-                              });
-                              return {
-                                fixedOpen: nextOpen,
-                                pendingPriority: nextPending,
-                                completedCurrent: nextCompleted,
-                                lockedOrClosed: remainingClosed,
-                              };
-                            })()
-                          : basePart;
+                        const part = partitionQuestionsByPendingPriority(
+                          cycle.questions || [],
+                          rec,
+                          "teacher",
+                          cycle,
+                          evalMs,
+                          evalOptions
+                        );
                         const orderedActive = part.fixedOpen;
                         const timeline = buildPeriodHistoryTimeline(rec, "teacher", cycle, 8);
                         return (
@@ -833,6 +1032,14 @@ export default function SadarEntryTab({
                                               {q.descriptionMl && (
                                                 <p className="text-[11px] text-slate-500 mt-0.5">{q.descriptionMl}</p>
                                               )}
+                                              {(() => {
+                                                const spSummary = formatQuestionSpecialSummaryMl(q);
+                                                return spSummary ? (
+                                                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5 tabular-nums">
+                                                    {spSummary}
+                                                  </p>
+                                                ) : null;
+                                              })()}
                                             </div>
                                             <div className="text-right shrink-0 tabular-nums flex flex-col items-end gap-0.5">
                                               {isGamifiedTerm ? (
@@ -861,13 +1068,16 @@ export default function SadarEntryTab({
                                               </span>
                                             </div>
                                           </div>
-                                          {renderQuestionInputWidget(
+                                           {renderQuestionInputWidget(
                                             q,
                                             currentVal,
                                             (v) => handleTeacherChange(st, q.id, v),
                                             themeDark,
                                             {
-                                              widgetKey: `${st.id}_${q.id}`,
+                                              widgetKey: `${st.id}_${q.id}_${clampedDateYmd}`,
+                                              selectedChecklist: getDraftChecklistForPeriod(rec, q),
+                                              onChecklistChange: (keys, totalScore) =>
+                                                handleTeacherChange(st, q.id, totalScore, false, undefined, keys),
                                               ...(isGamifiedTerm
                                                 ? { uiStyle: "gamified", onFeedback: fireGamifiedWidgetFeedback }
                                                 : {}),
@@ -893,7 +1103,7 @@ export default function SadarEntryTab({
                                   <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1.5 opacity-80">
                                     <div className="text-xs font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
                                       <Clock className="w-3.5 h-3.5" />
-                                      <span>നിലവിൽ തുറന്നിട്ടില്ലാത്ത / ഒഴിവാക്കിയ വിഭാഗങ്ങൾ ({part.lockedOrClosed.length})</span>
+                                      <span>നിലവിൽ തുറന്നിട്ടില്ലാത്ത വിഭാഗങ്ങൾ ({part.lockedOrClosed.length})</span>
                                     </div>
                                     <div className="text-[11px] text-slate-500 space-y-0.5">
                                       {part.lockedOrClosed.map(({ q, avail }) => (
@@ -908,16 +1118,44 @@ export default function SadarEntryTab({
                             )}
 
                             {timeline.length > 0 && (
-                              <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                              <div className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs space-y-1.5">
                                 <div className="font-bold text-slate-600 dark:text-slate-300">
-                                  മുൻ പിരീഡ് രേഖകൾ
+                                  മുൻ പിരീഡ് രേഖകൾ (ദിവസം തുറക്കാൻ ടാപ്പ് ചെയ്യുക)
                                 </div>
-                                <div className="flex flex-wrap gap-2 text-[11px] font-mono text-slate-500 tabular-nums">
-                                  {timeline.map((item) => (
-                                    <span key={item.periodKey}>
-                                      {item.labelMl}: {item.status === "skipped" ? "അവധി" : `${item.earnedPoints} pt`}
-                                    </span>
-                                  ))}
+                                <div className="flex flex-wrap gap-1.5 text-[11px] font-mono tabular-nums">
+                                  {timeline.map((item) => {
+                                    const isDailyYmd =
+                                      /^\d{4}-\d{2}-\d{2}$/.test(item.periodKey) &&
+                                      item.periodKey >= termBounds.startYmd &&
+                                      item.periodKey <= termBounds.maxEditableYmd;
+                                    const isSelectedDay = item.periodKey === clampedDateYmd;
+                                    if (isDailyYmd) {
+                                      return (
+                                        <button
+                                          key={item.periodKey}
+                                          type="button"
+                                          onClick={() => setSelectedDateYmd(item.periodKey)}
+                                          className={`min-h-[30px] px-2.5 rounded-lg border cursor-pointer transition ${
+                                            isSelectedDay
+                                              ? "bg-emerald-600 text-white border-emerald-600 font-extrabold"
+                                              : themeDark
+                                                ? "border-slate-700 text-slate-300 hover:bg-slate-800"
+                                                : "border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100"
+                                          }`}
+                                        >
+                                          {item.labelMl}: {item.status === "skipped" ? "അവധി" : `${item.earnedPoints} pt`}
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <span
+                                        key={item.periodKey}
+                                        className="px-2 py-1 text-slate-500"
+                                      >
+                                        {item.labelMl}: {item.status === "skipped" ? "അവധി" : `${item.earnedPoints} pt`}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             )}

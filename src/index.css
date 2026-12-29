@@ -305,6 +305,46 @@ textarea:focus-visible {
   padding-top: env(safe-area-inset-top, 0rem);
 }
 
+/* Readable micro-text scales (floor at 11px so Malayalam diacritics remain crisp) */
+.text-3xs {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+.text-2xs {
+  font-size: 0.75rem;
+  line-height: 1.0625rem;
+}
+
+/* Thin scrollbar helper */
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+/* Lightweight compositor-only modal/toast entrance animations */
+@keyframes uiFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes uiZoomIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-in {
+  animation-duration: 160ms;
+  animation-fill-mode: both;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.fade-in {
+  animation-name: uiFadeIn;
+}
+.zoom-in,
+.zoom-in-95 {
+  animation-name: uiZoomIn;
+}
+
+
 /* Custom Scrollbar for Desktop Software Feel */
 @media (min-width: 768px) {
   ::-webkit-scrollbar {
@@ -536,6 +576,41 @@ textarea:focus-visible {
   body.printing-hifz-sheet .hifz-print-sheet-page:last-child {
     page-break-after: auto !important;
     break-after: auto !important;
+  }
+
+  /* Isolated multi-class marklist printing for Result Suite "Print All" */
+  body.print-landscape #real-print-content,
+  body.printing-all-marklists #printable-marklist-all {
+    page: print-landscape-mode !important;
+    max-width: 297mm !important;
+    width: 100% !important;
+  }
+
+  body.printing-all-marklists #real-print-content {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.printing-all-marklists #printable-marklist-all {
+    display: block !important;
+    visibility: visible !important;
+    position: static !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 297mm !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: white !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+  }
+
+  body.printing-all-marklists #printable-marklist-all * {
+    visibility: visible !important;
+    opacity: 1 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }
 

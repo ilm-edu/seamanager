@@ -20,6 +20,7 @@ import {
   DocumentData,
 } from "firebase/firestore";
 import { getSuperAdminAuthHeaders } from "../utils/adminAuthHeaders";
+import { logError } from "../utils/logError";
 
 interface AdminCleanupModalProps {
   isOpen: boolean;
@@ -80,6 +81,15 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
     return () => { active = false; };
   }, [isOpen, scope]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isProcessing) onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isOpen, isProcessing, onClose]);
+
   if (!isOpen) return null;
 
   const handleCleanup = async () => {
@@ -121,6 +131,7 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
         return collected;
       };
 
+      const warnings: string[] = [];
       if (scope === "global") {
         const collectionsToClean = ["madrasa_results", "tarbiyah_cycles", "suggestions"];
         for (const colName of collectionsToClean) {
@@ -133,7 +144,9 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
                   try {
                     const subDocs = await collectPaginatedDocs(collection(db, colName, docSnap.id, "classes"));
                     subDocs.forEach((sd) => pushUniqueRef(sd.ref));
-                  } catch {}
+                  } catch (subErr: any) {
+                    warnings.push(`${colName}/${docSnap.id}/classes: ${subErr?.message || "read error"}`);
+                  }
                 }
                 pushUniqueRef(docSnap.ref);
               })
@@ -142,42 +155,50 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
         }
       } else {
         const [ownResults, ownCyclesByOwner, ownCyclesByMadrasa] = await Promise.all([
-          getDocs(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid), limit(200))),
-          getDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid), limit(200))),
-          getDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.uid), limit(200))).catch(() => ({ docs: [] as any[] }))
+          collectPaginatedDocs(query(collection(db, "madrasa_results"), where("ownerUid", "==", user.uid))),
+          collectPaginatedDocs(query(collection(db, "tarbiyah_cycles"), where("ownerUid", "==", user.uid))),
+          collectPaginatedDocs(query(collection(db, "tarbiyah_cycles"), where("madrasaId", "==", user.uid))).catch((err: any) => {
+            warnings.push(`tarbiyah_cycles(madrasaId): ${err?.message || "query error"}`);
+            return [] as QueryDocumentSnapshot<DocumentData>[];
+          })
         ]);
-        const resultDocsToPurge = [...ownResults.docs];
-        for (const d of resultDocsToPurge) {
+        for (const d of ownResults) {
           try {
-            const subSnap = await getDocs(query(collection(db, "madrasa_results", d.id, "classes"), where("ownerUid", "==", user.uid), limit(200)));
+            const subSnap = await collectPaginatedDocs(query(collection(db, "madrasa_results", d.id, "classes"), where("ownerUid", "==", user.uid)));
             subSnap.forEach((sd) => pushUniqueRef(sd.ref));
-          } catch {}
-          pushUniqueRef(d.ref);
-        }
-        try {
-          const directResSub = await getDocs(query(collection(db, "madrasa_results", user.uid, "classes"), where("ownerUid", "==", user.uid), limit(200)));
-          directResSub.forEach((sd) => pushUniqueRef(sd.ref));
-        } catch {}
-        pushUniqueRef(doc(db, "madrasa_results", user.uid));
-
-        const cycleDocsSeen = new Set<string>();
-        for (const d of [...ownCyclesByOwner.docs, ...ownCyclesByMadrasa.docs]) {
-          if (!cycleDocsSeen.has(d.id)) {
-            cycleDocsSeen.add(d.id);
-            try {
-              const subSnap = await getDocs(query(collection(db, "tarbiyah_cycles", d.id, "classes"), where("ownerUid", "==", user.uid), limit(200)));
-              subSnap.forEach((sd) => pushUniqueRef(sd.ref));
-            } catch {}
+          } catch (subErr: any) {
+            warnings.push(`madrasa_results/${d.id}/classes: ${subErr?.message || "read error"}`);
           }
           pushUniqueRef(d.ref);
         }
-      }
+        try {
+          const directResSub = await collectPaginatedDocs(query(collection(db, "madrasa_results", user.uid, "classes"), where("ownerUid", "==", user.uid)));
+          directResSub.forEach((sd) => pushUniqueRef(sd.ref));
+        } catch (subErr: any) {
+          warnings.push(`madrasa_results/${user.uid}/classes: ${subErr?.message || "read error"}`);
+        }
+        pushUniqueRef(doc(db, "madrasa_results", user.uid));
 
-      // Clear current institution modular data docs & legacy examMaster doc if present
-      ["roster", "timetables", "seating", "settings", "examMaster"].forEach((modDocId) => {
-        pushUniqueRef(doc(db, "institutions", user.uid, "data", modDocId));
-      });
-      pushUniqueRef(doc(db, "portal_snapshots", `${user.uid}__tarbiyah`));
+        const cycleDocsSeen = new Set<string>();
+        for (const d of [...ownCyclesByOwner, ...ownCyclesByMadrasa]) {
+          if (!cycleDocsSeen.has(d.id)) {
+            cycleDocsSeen.add(d.id);
+            try {
+              const subSnap = await collectPaginatedDocs(query(collection(db, "tarbiyah_cycles", d.id, "classes"), where("ownerUid", "==", user.uid)));
+              subSnap.forEach((sd) => pushUniqueRef(sd.ref));
+            } catch (subErr: any) {
+              warnings.push(`tarbiyah_cycles/${d.id}/classes: ${subErr?.message || "read error"}`);
+            }
+          }
+          pushUniqueRef(d.ref);
+        }
+
+        // Workspace-only cleanup clears only the signed-in admin's own institution modular data
+        ["roster", "timetables", "seating", "settings", "examMaster"].forEach((modDocId) => {
+          pushUniqueRef(doc(db, "institutions", user.uid, "data", modDocId));
+        });
+        pushUniqueRef(doc(db, "portal_snapshots", `${user.uid}__tarbiyah`));
+      }
 
       // Chunk writes cleanly below Firestore's 500-op batch limit
       const CHUNK_SIZE = 400;
@@ -186,21 +207,6 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
         const batch = writeBatch(db);
         chunk.forEach((ref) => batch.delete(ref));
         await batch.commit();
-      }
-
-      // Purge Express server JSON caches (tarbiyah_cycles.json & published_results.json)
-      const authHeaders = await getSuperAdminAuthHeaders(true);
-      const cacheRes = await fetch("/api/admin/cleanup-cache", {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({
-          scope: scope === "global" ? "all" : "workspace",
-          madrasaId: user.uid
-        })
-      });
-      if (!cacheRes.ok) {
-        const errData = await cacheRes.json().catch(() => ({}));
-        throw new Error(errData?.error || `സെർവർ കാഷ് ക്ലീനപ്പ് പരാജയപ്പെട്ടു (HTTP ${cacheRes.status})`);
       }
 
       // Purge stale Tarbiyah cache keys from browser storage
@@ -227,14 +233,20 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
           }
         }
         sessionKeysToRemove.forEach((k) => sessionStorage.removeItem(k));
-      } catch {}
+      } catch (e) {
+        logError("AdminCleanupModal.storageCleanup", e);
+      }
 
       setConfirmation("");
       setFeedback({
-        text: `ക്ലീനപ്പ് പൂർത്തിയായി! (${refsToDelete.length} ഫയർസ്റ്റോർ രേഖകളും സെർവർ കാഷും നീക്കം ചെയ്തു)`,
-        type: "success"
+        text: warnings.length > 0
+          ? `ക്ലീനപ്പ് ഭാഗികമായി പൂർത്തിയായി (${refsToDelete.length} രേഖകൾ നീക്കി, ${warnings.length} മുന്നറിയിപ്പുകൾ).`
+          : `ക്ലീനപ്പ് പൂർത്തിയായി! (${refsToDelete.length} ഫയർസ്റ്റോർ രേഖകളും ലോക്കൽ കാഷും നീക്കം ചെയ്തു)`,
+        type: warnings.length > 0 ? "info" : "success"
       });
-      setTimeout(onClose, 1800);
+      if (warnings.length === 0) {
+        setTimeout(onClose, 1800);
+      }
     } catch (e: any) {
       setFeedback({
         text: "പിശക്: " + (e?.message || "ക്ലീനപ്പ് പരാജയപ്പെട്ടു"),
@@ -246,21 +258,30 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 w-full max-w-md space-y-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in"
+      onClick={() => { if (!isProcessing) onClose(); }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="admin-cleanup-title"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 w-full max-w-md max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl animate-in zoom-in-95"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+          <h2 id="admin-cleanup-title" className="text-base font-bold text-slate-900 flex items-center gap-2">
             <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
-            <span>അഡ്മിൻ ഡാറ്റ ക്ലീനപ്പ് (Data Cleanup)</span>
+            <span>അഡ്മിൻ ഡാറ്റ ക്ലീനപ്പ്</span>
           </h2>
           <button
             type="button"
             onClick={onClose}
             disabled={isProcessing}
-            className="p-1 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] -mr-2 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl hover:bg-slate-100 cursor-pointer"
             aria-label="അടയ്ക്കുക"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -305,7 +326,7 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
                   <span>മുഴുവൻ റിസൾട്ട് & തർബിയ്യത്ത് ഡാറ്റയും (Global Reset)</span>
                 </div>
                 <p className="text-[11px] text-rose-700 mt-0.5">
-                  ഔദ്യോഗിക ടൈംടേബിളുകൾ ഒഴികെ എല്ലാ മദ്റസകളുടെയും റിസൾട്ട്, തർബിയ്യത്ത്, നിർദ്ദേശങ്ങൾ, സെർവർ കാഷ് എന്നിവ നീക്കം ചെയ്യും!
+                  ഔദ്യോഗിക ടൈംടേബിളുകൾ ഒഴികെ എല്ലാ മദ്റസകളുടെയും റിസൾട്ട്, തർബിയ്യത്ത്, നിർദ്ദേശങ്ങൾ, ലോക്കൽ കാഷ് എന്നിവ നീക്കം ചെയ്യും!
                 </p>
               </div>
             </label>
@@ -327,17 +348,18 @@ export default function AdminCleanupModal({ isOpen, onClose }: AdminCleanupModal
           )}
         </div>
 
-        <p className="text-xs text-slate-600 leading-relaxed">
+        <label htmlFor="admin-cleanup-confirm-input" className="block text-xs text-slate-600 leading-relaxed">
           തുടരാൻ താഴെ{" "}
           <strong className="font-mono text-rose-700">DELETE</strong> എന്ന് ടൈപ്പ് ചെയ്യുക.
-        </p>
+        </label>
 
         <input
+          id="admin-cleanup-confirm-input"
           type="text"
           value={confirmation}
           onChange={(e) => setConfirmation(e.target.value)}
           placeholder="Type DELETE"
-          className="w-full min-h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs text-slate-900 outline-none focus:ring-2 focus:ring-rose-500"
+          className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-xs text-slate-900 outline-none focus:ring-2 focus:ring-rose-500"
         />
 
         <div className="flex gap-2 pt-1">

@@ -1,13 +1,18 @@
 import {
   computeTarbiyahNamazBreakdown,
-  normalizeTarbiyahClassName,
+  computeTarbiyahQuestionMaxPoints,
+  isTarbiyahParentQuestion,
+  isTarbiyahTeacherQuestion,
   type StudentTarbiyahRecord,
   type TarbiyahCadenceBucketKey,
   type TarbiyahCycle,
+  type TarbiyahDateLockScope,
   type TarbiyahPeriodLogEntry,
+  type TarbiyahNamazDetailRecord,
   type TarbiyahPublishCheckpoint,
   type TarbiyahQuestion,
   type TarbiyahQuestionCadence,
+  normalizeTarbiyahClassName,
 } from "../types";
 
 export const ALL_TARBIYAH_CADENCE_BUCKETS: TarbiyahCadenceBucketKey[] = [
@@ -205,255 +210,6 @@ export function resolvePeriodKeyBucket(pk: string): TarbiyahCadenceBucketKey | n
   return null;
 }
 
-export function getIsoWeekBoundsYmd(weekKey: string): { startYmd: string; endYmd: string } | null {
-  const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || "").trim());
-  if (!m) return null;
-  const isoYear = Number(m[1]);
-  const isoWeek = Number(m[2]);
-  if (!Number.isFinite(isoYear) || !Number.isFinite(isoWeek) || isoWeek < 1 || isoWeek > 53) {
-    return null;
-  }
-  const jan4 = new Date(isoYear, 0, 4);
-  const jan4IsoDay = jan4.getDay() || 7;
-  const week1Monday = new Date(isoYear, 0, 4 - (jan4IsoDay - 1));
-  const targetMonday = new Date(
-    week1Monday.getFullYear(),
-    week1Monday.getMonth(),
-    week1Monday.getDate() + (isoWeek - 1) * 7
-  );
-  const targetSunday = new Date(
-    targetMonday.getFullYear(),
-    targetMonday.getMonth(),
-    targetMonday.getDate() + 6
-  );
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  return { startYmd: fmt(targetMonday), endYmd: fmt(targetSunday) };
-}
-
-export function resolvePeriodKeyDateBounds(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  periodKey: string
-): { startYmd: string; endYmd: string } | null {
-  const pk = String(periodKey || "").trim();
-  if (!pk) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(pk)) {
-    return { startYmd: pk, endYmd: pk };
-  }
-  if (/^\d{4}-W\d{2}$/.test(pk)) {
-    const ovMap = cycle?.cadenceSchedules?.weekly?.weekOverrides?.[pk];
-    const candStart = ovMap?.parent?.startYmd || ovMap?.teacher?.startYmd;
-    const candEnd = ovMap?.parent?.endYmd || ovMap?.teacher?.endYmd;
-    if (candStart && candEnd) {
-      return candStart <= candEnd ? { startYmd: candStart, endYmd: candEnd } : { startYmd: candEnd, endYmd: candStart };
-    }
-    return getIsoWeekBoundsYmd(pk);
-  }
-  const bucket = resolvePeriodKeyBucket(pk);
-  if (bucket && isCustomIntervalBucket(bucket)) {
-    const slots = enumerateBucketIntervalSlots(cycle, bucket);
-    const hit = slots.find((s) => s.slotKey === pk);
-    if (hit) {
-      return { startYmd: hit.startYmd, endYmd: hit.endYmd };
-    }
-    if (bucket === "monthly" && /^\d{4}-\d{2}$/.test(pk)) {
-      const [yStr, mStr] = pk.split("-");
-      const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
-      return { startYmd: `${pk}-01`, endYmd: `${pk}-${String(lastDay).padStart(2, "0")}` };
-    }
-  }
-  if (pk === "term") {
-    const s = String(cycle?.startDate || "").slice(0, 10);
-    const e = String(cycle?.endDate || "").slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && /^\d{4}-\d{2}-\d{2}$/.test(e)) {
-      return s <= e ? { startYmd: s, endYmd: e } : { startYmd: e, endYmd: s };
-    }
-  }
-  return null;
-}
-
-export function doesPeriodKeyOverlapDateRange(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  periodKey: string,
-  fromDateRaw?: string | null,
-  toDateRaw?: string | null
-): boolean {
-  const fromYmd = String(fromDateRaw || "").trim().slice(0, 10);
-  const toYmd = String(toDateRaw || "").trim().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
-    return false;
-  }
-  const s = fromYmd <= toYmd ? fromYmd : toYmd;
-  const e = fromYmd <= toYmd ? toYmd : fromYmd;
-  if (periodKey === "term") {
-    const cycEnd = String(cycle?.endDate || "").trim().slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(cycEnd)) {
-      return e >= cycEnd;
-    }
-    return false;
-  }
-  const bounds = resolvePeriodKeyDateBounds(cycle, periodKey);
-  if (!bounds) return false;
-  return bounds.startYmd <= e && bounds.endYmd >= s;
-}
-
-export function getMatchingPublishLockCheckpoint(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  classLevel: string | null | undefined,
-  periodKeyOrYmd: string | null | undefined
-): TarbiyahPublishCheckpoint | null {
-  if (!cycle || !periodKeyOrYmd) return null;
-  const history = Array.isArray(cycle.publishHistory) ? cycle.publishHistory : [];
-  if (history.length === 0) return null;
-  const normCls = classLevel ? normalizeTarbiyahClassName(classLevel) : "";
-  const pk = String(periodKeyOrYmd).trim();
-
-  for (let i = history.length - 1; i >= 0; i--) {
-    const cp = history[i];
-    if (!cp || cp.isLocked === false) continue;
-    const fromYmd = String(cp.fromDate || "").trim().slice(0, 10);
-    const toYmd = String(cp.toDate || "").trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) continue;
-    const cpCls = String(cp.classLevel || "ALL").trim();
-    const classMatches =
-      !normCls ||
-      cpCls === "ALL" ||
-      normalizeTarbiyahClassName(cpCls) === normCls;
-    if (!classMatches) continue;
-    if (doesPeriodKeyOverlapDateRange(cycle, pk, fromYmd, toYmd)) {
-      return cp;
-    }
-  }
-  return null;
-}
-
-export function isTarbiyahPeriodPublishLocked(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  classLevel: string | null | undefined,
-  periodKeyOrYmd: string | null | undefined
-): boolean {
-  return Boolean(getMatchingPublishLockCheckpoint(cycle, classLevel, periodKeyOrYmd));
-}
-
-export function isTarbiyahPeriodBackdatedEditable(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  classLevel: string | null | undefined,
-  periodKey: string | null | undefined,
-  nowMs: number = Date.now()
-): boolean {
-  if (!cycle || cycle.allowBackdatedEntries === false || !periodKey) return false;
-  if (isTarbiyahPeriodPublishLocked(cycle, classLevel, periodKey)) return false;
-
-  const pk = String(periodKey).trim();
-  const bucket = resolvePeriodKeyBucket(pk);
-  if (!bucket || bucket === "term") return false;
-
-  const todayYmd = getLocalPeriodKey("daily", getIstWallDate(nowMs));
-  const rawStart = String(cycle.parentStartDate || cycle.startDate || "").slice(0, 10);
-  const rawEnd = String(cycle.parentDeadline || cycle.endDate || "").slice(0, 10);
-  const maxAllowedYmd = rawEnd && /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd < todayYmd ? rawEnd : todayYmd;
-
-  if (bucket === "daily") {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(pk)) return false;
-    if (pk > maxAllowedYmd) return false;
-    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && pk < rawStart) return false;
-    const skipped = cycle.cadenceSchedules?.daily?.skippedDates || [];
-    return !skipped.includes(pk);
-  }
-
-  if (bucket === "weekly") {
-    const skipped = cycle.cadenceSchedules?.weekly?.skippedWeeks || [];
-    if (skipped.includes(pk)) return false;
-    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
-    if (!bounds) return false;
-    if (bounds.startYmd > maxAllowedYmd) return false;
-    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
-    return true;
-  }
-
-  if (isCustomIntervalBucket(bucket)) {
-    const skipped = cycle.cadenceSchedules?.[bucket]?.skippedSlots || [];
-    if (skipped.includes(pk)) return false;
-    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
-    if (!bounds) return false;
-    if (bounds.startYmd > maxAllowedYmd) return false;
-    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
-    return true;
-  }
-
-  return false;
-}
-
-export interface ActiveUnlockOverrideMatch {
-  source: "student" | "class";
-  unlockedAt: string;
-  unlockedAtMs: number;
-  until?: string;
-  unlockedByName?: string;
-  targetPeriodKey?: string;
-}
-
-export function getActiveUnlockOverridesForStudent(
-  cycle: Partial<TarbiyahCycle> | null | undefined,
-  studentId: string,
-  classLevel?: string | null,
-  nowMs: number = Date.now()
-): ActiveUnlockOverrideMatch[] {
-  if (!cycle) return [];
-  const candidates: ActiveUnlockOverrideMatch[] = [];
-
-  const checkEntry = (
-    source: "student" | "class",
-    ov:
-      | {
-          isOpen?: boolean;
-          unlockedAt?: string;
-          unlockedUntil?: string;
-          extendedUntil?: string;
-          unlockedByName?: string;
-          targetPeriodKey?: string;
-        }
-      | undefined
-  ) => {
-    if (!ov) return;
-    if (source === "class" && ov.isOpen === false) return;
-    if (!ov.unlockedAt) return;
-    const until = ov.unlockedUntil || ov.extendedUntil;
-    if (until) {
-      const untilMs = parseBoundaryMs(until, true);
-      if (untilMs !== null && nowMs > untilMs) return;
-    }
-    const unlockedAtMs = Date.parse(ov.unlockedAt);
-    if (Number.isNaN(unlockedAtMs)) return;
-    const cleanTargetPk = typeof ov.targetPeriodKey === "string" ? ov.targetPeriodKey.trim() : "";
-    if (cleanTargetPk && isTarbiyahPeriodPublishLocked(cycle, classLevel, cleanTargetPk)) {
-      return;
-    }
-    candidates.push({
-      source,
-      unlockedAt: ov.unlockedAt,
-      unlockedAtMs,
-      ...(until ? { until } : {}),
-      ...(ov.unlockedByName ? { unlockedByName: ov.unlockedByName } : {}),
-      ...(cleanTargetPk ? { targetPeriodKey: cleanTargetPk } : {}),
-    });
-  };
-
-  if (studentId && cycle.unlockedParentStudentIds?.[studentId]) {
-    checkEntry("student", cycle.unlockedParentStudentIds[studentId]);
-  }
-  if (classLevel && cycle.classParentOverrides) {
-    const rawCls = String(classLevel).trim();
-    const normCls = normalizeTarbiyahClassName(rawCls);
-    const clsOv = cycle.classParentOverrides[normCls] || cycle.classParentOverrides[rawCls];
-    if (clsOv) {
-      checkEntry("class", clsOv);
-    }
-  }
-
-  return candidates.sort((a, b) => b.unlockedAtMs - a.unlockedAtMs);
-}
-
 export function resolveSlotDisplayLabel(
   cycle: Partial<TarbiyahCycle> | null | undefined,
   bucket: TarbiyahCadenceBucketKey,
@@ -527,6 +283,9 @@ export function computeQuestionBaseMaxPoints(q: TarbiyahQuestion): number {
   if (q.answerType === "namaz_options") {
     return computeTarbiyahNamazBreakdown(q.namazConfig, q.options, q.maxPoints).total;
   }
+  if (q.answerType === "checklist_points" && Array.isArray(q.options) && q.options.length > 0) {
+    return q.options.reduce((s, o) => s + Math.max(0, Number(o.points) || 0), 0);
+  }
   if (
     (q.answerType === "mcq_points" || q.answerType === "grade_pills" || q.answerType === "yes_no") &&
     Array.isArray(q.options) &&
@@ -589,7 +348,7 @@ export interface ProgramWeekSlot {
   rangeLabel: string;
 }
 
-function formatYmdShortMl(ymd: string): string {
+export function formatYmdShortMl(ymd: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
   if (!m) return ymd;
   const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -607,6 +366,83 @@ function parseYmdToLocalDate(ymd?: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || "").trim());
   if (!m) return null;
   return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+export function extractYmdFromBoundary(val?: string | null): string | null {
+  const s = String(val || "").trim();
+  if (!s) return null;
+  const prefixMatch = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (prefixMatch && !s.includes("Z") && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+    return prefixMatch[1];
+  }
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) {
+    return getLocalPeriodKey("daily", getIstWallDate(parsed));
+  }
+  return prefixMatch ? prefixMatch[1] : null;
+}
+
+export function ymdToMiddayIstMs(ymd?: string | null, fallbackMs: number = Date.now()): number {
+  const clean = extractYmdFromBoundary(ymd);
+  if (!clean) return fallbackMs;
+  const ms = Date.parse(`${clean}T12:00:00.000+05:30`);
+  return Number.isNaN(ms) ? fallbackMs : ms;
+}
+
+export function formatYmdWithWeekdayMl(ymd: string): string {
+  const dt = parseYmdToLocalDate(ymd);
+  if (!dt) return ymd;
+  const datePart = dt.toLocaleDateString("ml-IN", { day: "numeric", month: "short" });
+  const weekday = WEEKDAY_LABELS_ML[dt.getDay()] || "";
+  return weekday ? `${datePart} (${weekday})` : datePart;
+}
+
+export function shiftYmd(ymd: string, deltaDays: number): string {
+  const dt = parseYmdToLocalDate(ymd);
+  if (!dt) return ymd;
+  const shifted = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + deltaDays);
+  return toYmd(shifted);
+}
+
+export interface CycleTermDateBounds {
+  startYmd: string;
+  endYmd: string;
+  maxEditableYmd: string;
+  todayYmd: string;
+}
+
+export function resolveCycleTermDateBounds(
+  cycle: (Partial<TarbiyahCycle> & {
+    parentDeadline?: string;
+    rawParentDeadline?: string;
+    parentStartDate?: string;
+  }) | null | undefined,
+  side: "parent" | "teacher" = "parent",
+  nowMs: number = Date.now()
+): CycleTermDateBounds {
+  const todayYmd = getLocalPeriodKey("daily", getIstWallDate(nowMs));
+  const dailySched = cycle?.cadenceSchedules?.daily;
+  const rawStart =
+    dailySched?.startDate ||
+    (side === "teacher" ? cycle?.teacherStartDate : cycle?.parentStartDate) ||
+    cycle?.startDate;
+  const rawEnd =
+    dailySched?.endDate ||
+    cycle?.endDate ||
+    (side === "teacher" ? cycle?.teacherDeadline : cycle?.rawParentDeadline || cycle?.parentDeadline);
+
+  const parsedStart = extractYmdFromBoundary(rawStart) || todayYmd;
+  const parsedEnd = extractYmdFromBoundary(rawEnd) || todayYmd;
+  const startYmd = parsedStart <= parsedEnd ? parsedStart : parsedEnd;
+  const endYmd = parsedEnd >= startYmd ? parsedEnd : startYmd;
+  const maxEditableYmd = endYmd < todayYmd ? endYmd : todayYmd;
+
+  return {
+    startYmd,
+    endYmd,
+    maxEditableYmd: maxEditableYmd < startYmd ? startYmd : maxEditableYmd,
+    todayYmd,
+  };
 }
 
 export function enumerateProgramWeeks(startDate?: string, endDate?: string): ProgramWeekSlot[] {
@@ -1061,6 +897,8 @@ export function mergeSidePeriodSubmission(params: {
   side: "parent" | "teacher";
   periodBaseScores: Record<string, number>;
   periodBonusChecked: Record<string, boolean>;
+  periodChecklistSelections?: Record<string, string[]>;
+  periodNamazDetails?: Record<string, TarbiyahNamazDetailRecord>;
   studentMeta: {
     studentId: string;
     studentName: string;
@@ -1084,6 +922,8 @@ export function mergeSidePeriodSubmission(params: {
     side,
     periodBaseScores,
     periodBonusChecked,
+    periodChecklistSelections,
+    periodNamazDetails,
     studentMeta,
     evaluatorName,
     cadenceFilter,
@@ -1109,6 +949,23 @@ export function mergeSidePeriodSubmission(params: {
   const nextBonusScores: Record<string, number> = {
     ...(side === "parent" ? existingRec?.parentBonusScores : existingRec?.teacherBonusScores),
   };
+  const nextChecklistSelections: Record<string, string[]> = {
+    ...(side === "parent" ? existingRec?.parentChecklistSelections : existingRec?.teacherChecklistSelections),
+  };
+  const nextNamazDetails: Record<string, TarbiyahNamazDetailRecord> = {
+    ...(side === "parent" ? existingRec?.parentNamazDetails : existingRec?.teacherNamazDetails),
+  };
+
+  const round2 = (n: number): number => (Number.isFinite(n) ? Number(n.toFixed(2)) : 0);
+  const skippedDatesSet = new Set(params.skippedDates || params.cycle?.cadenceSchedules?.daily?.skippedDates || []);
+  const skippedWeeksSet = new Set(params.skippedWeeks || params.cycle?.cadenceSchedules?.weekly?.skippedWeeks || []);
+
+  const isSlotSkippedForBucket = (bucket: TarbiyahCadenceBucketKey, pk: string): boolean => {
+    if (bucket === "daily") return skippedDatesSet.has(pk);
+    if (bucket === "weekly") return skippedWeeksSet.has(pk);
+    const customSkips = params.cycle?.cadenceSchedules?.[bucket]?.skippedSlots;
+    return Array.isArray(customSkips) && customSkips.includes(pk);
+  };
 
   let touchedParentTerm = false;
 
@@ -1124,10 +981,13 @@ export function mergeSidePeriodSubmission(params: {
       if (!matchesFilter) return;
     }
 
+    const qBonusMax = computeQuestionBonusMaxPoints(q);
     const hasIncomingScore = periodBaseScores[q.id] !== undefined;
-    const baseScore = Number(periodBaseScores[q.id] ?? 0) || 0;
+    const baseScore = Math.max(0, Number(periodBaseScores[q.id] ?? 0) || 0);
     const bonusPts =
-      q.bonusConfig?.enabled && periodBonusChecked[q.id] ? Number(q.bonusConfig.points) || 0 : 0;
+      qBonusMax > 0 && periodBonusChecked[q.id] ? qBonusMax : 0;
+    const incomingChecklist = periodChecklistSelections?.[q.id];
+    const incomingNamazDetail = periodNamazDetails?.[q.id];
 
     if (isPeriodicBucket(bucket)) {
       const cleanOverridePk = typeof targetPeriodKeyOverride === "string" ? targetPeriodKeyOverride.trim() : "";
@@ -1135,43 +995,69 @@ export function mergeSidePeriodSubmission(params: {
         cleanOverridePk && doesPeriodKeyMatchBucket(bucket, cleanOverridePk)
           ? cleanOverridePk
           : resolveActivePeriodKeyForQuestion(params.cycle, q, side, safeNowMs);
-      if (hasIncomingScore || periodBonusChecked[q.id] !== undefined) {
+      const prevEntry = nextSidePeriodLogs[pk]?.[q.id];
+      if (hasIncomingScore || periodBonusChecked[q.id] !== undefined || incomingChecklist !== undefined || incomingNamazDetail !== undefined) {
+        const resolvedChecklist = incomingChecklist !== undefined ? incomingChecklist : prevEntry?.selectedChecklist;
+        const resolvedNamazDetail = incomingNamazDetail !== undefined ? incomingNamazDetail : prevEntry?.namazDetail;
+        const nextBonusVal =
+          qBonusMax > 0
+            ? periodBonusChecked[q.id] !== undefined
+              ? bonusPts
+              : Math.min(qBonusMax, Math.max(0, Number(prevEntry?.bonusScore) || 0))
+            : 0;
         nextSidePeriodLogs[pk] = {
           ...(nextSidePeriodLogs[pk] || {}),
           [q.id]: {
-            score: baseScore,
-            bonusScore: bonusPts,
+            score: round2(hasIncomingScore ? baseScore : Math.max(0, Number(prevEntry?.score) || 0)),
+            bonusScore: round2(nextBonusVal),
+            ...(resolvedChecklist ? { selectedChecklist: resolvedChecklist } : {}),
+            ...(resolvedNamazDetail ? { namazDetail: resolvedNamazDetail } : {}),
             updatedAt: nowIso,
           },
         };
       }
-      // Sum across all matching periods in nextSidePeriodLogs
+      // Sum across all non-skipped matching periods in nextSidePeriodLogs
       let sumBase = 0;
       let sumBonus = 0;
       let foundPeriod = false;
       Object.entries(nextSidePeriodLogs).forEach(([logKey, qMap]) => {
         if (doesPeriodKeyMatchBucket(bucket, logKey) && qMap?.[q.id]) {
           foundPeriod = true;
-          sumBase += Number(qMap[q.id].score) || 0;
-          sumBonus += Number(qMap[q.id].bonusScore) || 0;
+          if (isSlotSkippedForBucket(bucket, logKey)) return;
+          sumBase += Math.max(0, Number(qMap[q.id].score) || 0);
+          if (qBonusMax > 0) {
+            sumBonus += Math.min(qBonusMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0));
+          }
         }
       });
       if (foundPeriod) {
-        nextScores[q.id] = sumBase;
-        if (q.bonusConfig?.enabled) {
-          nextBonusScores[q.id] = sumBonus;
-        }
+        nextScores[q.id] = round2(sumBase);
+        if (qBonusMax > 0) nextBonusScores[q.id] = round2(sumBonus);
+        else delete nextBonusScores[q.id];
       } else if (hasIncomingScore) {
-        nextScores[q.id] = baseScore;
-        if (q.bonusConfig?.enabled) nextBonusScores[q.id] = bonusPts;
+        nextScores[q.id] = round2(baseScore);
+        if (qBonusMax > 0) nextBonusScores[q.id] = round2(bonusPts);
+        else delete nextBonusScores[q.id];
+      } else if (qBonusMax === 0) {
+        delete nextBonusScores[q.id];
       }
     } else {
       if (side === "parent") touchedParentTerm = true;
       if (hasIncomingScore) {
-        nextScores[q.id] = baseScore;
+        nextScores[q.id] = round2(baseScore);
       }
-      if (q.bonusConfig?.enabled && periodBonusChecked[q.id] !== undefined) {
-        nextBonusScores[q.id] = bonusPts;
+      if (qBonusMax > 0) {
+        if (periodBonusChecked[q.id] !== undefined) {
+          nextBonusScores[q.id] = round2(bonusPts);
+        }
+      } else {
+        delete nextBonusScores[q.id];
+      }
+      if (incomingChecklist !== undefined) {
+        nextChecklistSelections[q.id] = incomingChecklist;
+      }
+      if (incomingNamazDetail !== undefined) {
+        nextNamazDetails[q.id] = incomingNamazDetail;
       }
     }
   });
@@ -1190,63 +1076,113 @@ export function mergeSidePeriodSubmission(params: {
   let maxTeacherPoints = 0;
   let bonusPointsTotal = 0;
 
-  const skippedDatesSet = new Set(params.skippedDates || params.cycle?.cadenceSchedules?.daily?.skippedDates || []);
-  const skippedWeeksSet = new Set(params.skippedWeeks || params.cycle?.cadenceSchedules?.weekly?.skippedWeeks || []);
-
-  const isSlotSkippedForBucket = (bucket: TarbiyahCadenceBucketKey, pk: string): boolean => {
-    if (bucket === "daily") return skippedDatesSet.has(pk);
-    if (bucket === "weekly") return skippedWeeksSet.has(pk);
-    const customSkips = params.cycle?.cadenceSchedules?.[bucket]?.skippedSlots;
-    return Array.isArray(customSkips) && customSkips.includes(pk);
-  };
-
   activeQuestions.forEach((q) => {
     const bucket = getQuestionCadenceBucket(q);
     const qBaseMax = computeQuestionBaseMaxPoints(q);
     const qBonusMax = computeQuestionBonusMaxPoints(q);
 
     if (q.target === "parent" || q.target === "both") {
-      const earnedBase = Number(finalParentScores[q.id]) || 0;
-      const earnedBonus = Number(finalParentBonus[q.id]) || 0;
-      totalParentPoints += earnedBase + earnedBonus;
-      bonusPointsTotal += earnedBonus;
-
       if (isPeriodicBucket(bucket)) {
         let pCount = 0;
+        let logBase = 0;
+        let logBonus = 0;
+        let loggedAny = false;
         Object.entries(parentPeriodLogs || {}).forEach(([pk, qMap]) => {
-          if (isSlotSkippedForBucket(bucket, pk)) return;
-          if (doesPeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) pCount++;
+          if (doesPeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
+            loggedAny = true;
+            if (isSlotSkippedForBucket(bucket, pk)) return;
+            pCount++;
+            logBase += Math.max(0, Number(qMap[q.id].score) || 0);
+            if (qBonusMax > 0) {
+              logBonus += Math.min(qBonusMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0));
+            }
+          }
         });
+        if (loggedAny) {
+          finalParentScores[q.id] = round2(logBase);
+          if (qBonusMax > 0) finalParentBonus[q.id] = round2(logBonus);
+          else delete finalParentBonus[q.id];
+        } else if (qBonusMax === 0) {
+          delete finalParentBonus[q.id];
+        }
+        const earnedBase = loggedAny ? logBase : Math.max(0, Number(finalParentScores[q.id]) || 0);
+        const earnedBonus =
+          qBonusMax > 0
+            ? loggedAny
+              ? logBonus
+              : Math.min(qBonusMax, Math.max(0, Number(finalParentBonus[q.id]) || 0))
+            : 0;
+        totalParentPoints += earnedBase + earnedBonus;
+        bonusPointsTotal += earnedBonus;
         const effPeriods = Math.max(1, pCount);
         maxParentPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
       } else {
+        if (qBonusMax === 0) delete finalParentBonus[q.id];
+        const earnedBase = Math.max(0, Number(finalParentScores[q.id]) || 0);
+        const earnedBonus = qBonusMax > 0 ? Math.min(qBonusMax, Math.max(0, Number(finalParentBonus[q.id]) || 0)) : 0;
+        totalParentPoints += earnedBase + earnedBonus;
+        bonusPointsTotal += earnedBonus;
         maxParentPoints += qBaseMax + qBonusMax;
       }
     }
 
     if (q.target === "teacher" || q.target === "both") {
-      const earnedBase = Number(finalTeacherScores[q.id]) || 0;
-      const earnedBonus = Number(finalTeacherBonus[q.id]) || 0;
-      totalTeacherPoints += earnedBase + earnedBonus;
-      bonusPointsTotal += earnedBonus;
-
       if (isPeriodicBucket(bucket)) {
         let pCount = 0;
+        let logBase = 0;
+        let logBonus = 0;
+        let loggedAny = false;
         Object.entries(teacherPeriodLogs || {}).forEach(([pk, qMap]) => {
-          if (isSlotSkippedForBucket(bucket, pk)) return;
-          if (doesPeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) pCount++;
+          if (doesPeriodKeyMatchBucket(bucket, pk) && qMap?.[q.id]) {
+            loggedAny = true;
+            if (isSlotSkippedForBucket(bucket, pk)) return;
+            pCount++;
+            logBase += Math.max(0, Number(qMap[q.id].score) || 0);
+            if (qBonusMax > 0) {
+              logBonus += Math.min(qBonusMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0));
+            }
+          }
         });
+        if (loggedAny) {
+          finalTeacherScores[q.id] = round2(logBase);
+          if (qBonusMax > 0) finalTeacherBonus[q.id] = round2(logBonus);
+          else delete finalTeacherBonus[q.id];
+        } else if (qBonusMax === 0) {
+          delete finalTeacherBonus[q.id];
+        }
+        const earnedBase = loggedAny ? logBase : Math.max(0, Number(finalTeacherScores[q.id]) || 0);
+        const earnedBonus =
+          qBonusMax > 0
+            ? loggedAny
+              ? logBonus
+              : Math.min(qBonusMax, Math.max(0, Number(finalTeacherBonus[q.id]) || 0))
+            : 0;
+        totalTeacherPoints += earnedBase + earnedBonus;
+        bonusPointsTotal += earnedBonus;
         const effPeriods = Math.max(1, pCount);
         maxTeacherPoints += qBaseMax * effPeriods + qBonusMax * effPeriods;
       } else {
+        if (qBonusMax === 0) delete finalTeacherBonus[q.id];
+        const earnedBase = Math.max(0, Number(finalTeacherScores[q.id]) || 0);
+        const earnedBonus = qBonusMax > 0 ? Math.min(qBonusMax, Math.max(0, Number(finalTeacherBonus[q.id]) || 0)) : 0;
+        totalTeacherPoints += earnedBase + earnedBonus;
+        bonusPointsTotal += earnedBonus;
         maxTeacherPoints += qBaseMax + qBonusMax;
       }
     }
   });
 
-  const totalScore = totalParentPoints + totalTeacherPoints;
-  const maxTotalScore = maxParentPoints + maxTeacherPoints;
-  const percentage = maxTotalScore > 0 ? Math.round((totalScore / maxTotalScore) * 100) : 0;
+  const roundedParent = round2(totalParentPoints);
+  const roundedMaxParent = round2(maxParentPoints);
+  const roundedTeacher = round2(totalTeacherPoints);
+  const roundedMaxTeacher = round2(maxTeacherPoints);
+  const roundedBonus = round2(bonusPointsTotal);
+  const totalScore = round2(roundedParent + roundedTeacher);
+  const maxTotalScore = round2(roundedMaxParent + roundedMaxTeacher);
+  const percentage =
+    maxTotalScore > 0
+      ? Math.min(100, Math.max(0, Math.round((totalScore / maxTotalScore) * 100)))
+      : 0;
 
   return {
     ...(existingRec || {
@@ -1268,6 +1204,16 @@ export function mergeSidePeriodSubmission(params: {
     parentBonusScores: finalParentBonus,
     teacherScores: finalTeacherScores,
     teacherBonusScores: finalTeacherBonus,
+    ...(Object.keys(nextChecklistSelections).length > 0
+      ? side === "parent"
+        ? { parentChecklistSelections: nextChecklistSelections }
+        : { teacherChecklistSelections: nextChecklistSelections }
+      : {}),
+    ...(Object.keys(nextNamazDetails).length > 0
+      ? side === "parent"
+        ? { parentNamazDetails: nextNamazDetails }
+        : { teacherNamazDetails: nextNamazDetails }
+      : {}),
     periodLogs: {
       ...(parentPeriodLogs ? { parent: parentPeriodLogs } : {}),
       ...(teacherPeriodLogs ? { teacher: teacherPeriodLogs } : {}),
@@ -1286,11 +1232,11 @@ export function mergeSidePeriodSubmission(params: {
           teacherEvaluatedAt: nowIso,
           teacherEvaluatorName: evaluatorName || existingRec?.teacherEvaluatorName || "ഉസ്താദ്",
         }),
-    totalParentPoints,
-    maxParentPoints,
-    totalTeacherPoints,
-    maxTeacherPoints,
-    bonusPointsTotal,
+    totalParentPoints: roundedParent,
+    maxParentPoints: roundedMaxParent,
+    totalTeacherPoints: roundedTeacher,
+    maxTeacherPoints: roundedMaxTeacher,
+    bonusPointsTotal: roundedBonus,
     totalScore,
     maxTotalScore,
     percentage,
@@ -1357,8 +1303,8 @@ export function computeStudentPublishBreakdown(
     const pSnap = cp.periodTotals?.[studentId];
     const snapScore = snap ? Number(snap.totalScore) || 0 : runningPrev;
     const snapMax = snap ? Number(snap.maxTotalScore) || 0 : runningPrevMax;
-    const deltaScore = pSnap ? Number(pSnap.totalScore) || 0 : Math.max(0, snapScore - runningPrev);
-    const deltaMaxScore = pSnap ? Number(pSnap.maxTotalScore) || 0 : Math.max(0, snapMax - runningPrevMax);
+    const deltaScore = pSnap ? Number(pSnap.totalScore) || 0 : Number((snapScore - runningPrev).toFixed(2));
+    const deltaMaxScore = pSnap ? Number(pSnap.maxTotalScore) || 0 : Number((snapMax - runningPrevMax).toFixed(2));
     runningPrev = snapScore;
     runningPrevMax = snapMax;
     return {
@@ -1390,11 +1336,261 @@ export function computeStudentPublishBreakdown(
     previousMaxScore,
     latestDeltaScore,
     latestDeltaMaxScore,
-    totalScore: Math.max(liveTotalScore, latest.totalScore),
-    totalMaxScore: Math.max(liveMaxTotalScore, latest.maxTotalScore),
-    unPublishedDeltaScore: Math.max(0, liveTotalScore - latest.totalScore),
-    unPublishedDeltaMaxScore: Math.max(0, liveMaxTotalScore - latest.maxTotalScore),
+    totalScore: liveTotalScore,
+    totalMaxScore: liveMaxTotalScore,
+    unPublishedDeltaScore: Number((liveTotalScore - latest.totalScore).toFixed(2)),
+    unPublishedDeltaMaxScore: Number((liveMaxTotalScore - latest.maxTotalScore).toFixed(2)),
     lastPublishedAt: latest.publishedAt,
+  };
+}
+
+export interface TarbiyahPeriodScoreBreakdown {
+  parentPoints: number;
+  teacherPoints: number;
+  bonusPoints: number;
+  totalScore: number;
+  maxTotalScore: number;
+  percentage: number;
+}
+
+export function computeStudentPeriodMarksBetweenDates(
+  rec: StudentTarbiyahRecord | undefined,
+  questions: TarbiyahQuestion[],
+  cycle: TarbiyahCycle,
+  fromYmd: string,
+  toYmd: string,
+  fallbackPrevSnap?: {
+    parentPoints?: number;
+    teacherPoints?: number;
+    bonusPoints?: number;
+    totalScore?: number;
+    maxTotalScore?: number;
+  }
+): TarbiyahPeriodScoreBreakdown {
+  if (!rec) {
+    return {
+      parentPoints: 0,
+      teacherPoints: 0,
+      bonusPoints: 0,
+      totalScore: 0,
+      maxTotalScore: 0,
+      percentage: 0,
+    };
+  }
+
+  const round2 = (n: number): number => (Number.isFinite(n) ? Number(n.toFixed(2)) : 0);
+  const enabledTeacherQs = questions.filter(isTarbiyahTeacherQuestion);
+  const enabledParentQs = questions.filter(isTarbiyahParentQuestion);
+
+  const cleanFrom = String(fromYmd || "").trim();
+  const rawCleanTo = String(toYmd || "").trim();
+  const todayYmd = getLocalPeriodKey("daily", getIstWallDate());
+  const cleanTo = rawCleanTo && rawCleanTo > todayYmd ? todayYmd : rawCleanTo || todayYmd;
+
+  const programDays = enumerateProgramDays(cycle.startDate, cycle.endDate);
+  const skippedDatesSet = new Set(cycle.cadenceSchedules?.daily?.skippedDates || []);
+  const skippedWeeksSet = new Set(cycle.cadenceSchedules?.weekly?.skippedWeeks || []);
+  const activeDaysInWindow = programDays.filter((d) => {
+    if (cleanFrom && d.ymd < cleanFrom) return false;
+    if (cleanTo && d.ymd > cleanTo) return false;
+    if (skippedDatesSet.has(d.ymd)) return false;
+    return true;
+  });
+
+  const activeWeekKeys = new Set<string>();
+  activeDaysInWindow.forEach((d) => {
+    const dt = parseYmdToLocalDate(d.ymd);
+    if (!dt) return;
+    const wk = getLocalIsoWeekKey(dt);
+    if (!skippedWeeksSet.has(wk)) activeWeekKeys.add(wk);
+  });
+
+  const countActiveBucketSlotsInWindow = (bucket: TarbiyahCadenceBucketKey): number => {
+    if (bucket === "weekly") return activeWeekKeys.size;
+    if (!isCustomIntervalBucket(bucket)) return 0;
+    const customSkips = new Set(cycle.cadenceSchedules?.[bucket]?.skippedSlots || []);
+    return enumerateBucketIntervalSlots(cycle, bucket).filter((slot) => {
+      if (customSkips.has(slot.slotKey)) return false;
+      if (cleanFrom && slot.endYmd < cleanFrom) return false;
+      if (cleanTo && slot.startYmd > cleanTo) return false;
+      return true;
+    }).length;
+  };
+
+  const isBucketSlotInWindow = (bucket: TarbiyahCadenceBucketKey, pk: string): boolean => {
+    if (bucket === "daily") {
+      if (skippedDatesSet.has(pk)) return false;
+      if (cleanFrom && pk < cleanFrom) return false;
+      if (cleanTo && pk > cleanTo) return false;
+      return true;
+    }
+    if (bucket === "weekly") {
+      if (skippedWeeksSet.has(pk)) return false;
+      return activeWeekKeys.size === 0 || activeWeekKeys.has(pk);
+    }
+    const customSkips = cycle.cadenceSchedules?.[bucket]?.skippedSlots;
+    if (Array.isArray(customSkips) && customSkips.includes(pk)) return false;
+    const slots = enumerateBucketIntervalSlots(cycle, bucket);
+    const slot = slots.find((s) => s.slotKey === pk);
+    if (!slot) return true;
+    if (cleanFrom && slot.endYmd < cleanFrom) return false;
+    if (cleanTo && slot.startYmd > cleanTo) return false;
+    return true;
+  };
+
+  const parentLogs = rec.periodLogs?.parent || {};
+  const teacherLogs = rec.periodLogs?.teacher || {};
+
+  let parentBaseSum = 0;
+  let parentBonusSum = 0;
+  let teacherBaseSum = 0;
+  let teacherBonusSum = 0;
+
+  let maxParentPoints = 0;
+  let maxTeacherPoints = 0;
+
+  let hasAnyLogsInWindow = false;
+
+  const accumulateSide = (
+    qs: TarbiyahQuestion[],
+    logs: Record<string, Record<string, TarbiyahPeriodLogEntry>>,
+    scoresFallback: Record<string, number> | undefined,
+    bonusFallback: Record<string, number> | undefined,
+    isParent: boolean
+  ) => {
+    qs.forEach((q) => {
+      const bucket = getQuestionCadenceBucket(q);
+      const baseMax = computeTarbiyahQuestionMaxPoints(q);
+      const bonMax = computeQuestionBonusMaxPoints(q);
+
+      if (bucket === "daily") {
+        activeDaysInWindow.forEach((d) => {
+          const entry = logs[d.ymd]?.[q.id];
+          if (isParent) maxParentPoints += baseMax + bonMax;
+          else maxTeacherPoints += baseMax + bonMax;
+          if (entry) {
+            hasAnyLogsInWindow = true;
+            const b = Math.max(0, Number(entry.score) || 0);
+            const bn = bonMax > 0 ? Math.min(bonMax, Math.max(0, Number(entry.bonusScore) || 0)) : 0;
+            if (isParent) {
+              parentBaseSum += b;
+              parentBonusSum += bn;
+            } else {
+              teacherBaseSum += b;
+              teacherBonusSum += bn;
+            }
+          }
+        });
+      } else if (isPeriodicBucket(bucket)) {
+        let matchedCount = 0;
+        Object.entries(logs).forEach(([pk, qMap]) => {
+          if (!doesPeriodKeyMatchBucket(bucket, pk) || !qMap?.[q.id]) return;
+          if (!isBucketSlotInWindow(bucket, pk)) return;
+          hasAnyLogsInWindow = true;
+          matchedCount++;
+          const b = Math.max(0, Number(qMap[q.id].score) || 0);
+          const bn = bonMax > 0 ? Math.min(bonMax, Math.max(0, Number(qMap[q.id].bonusScore) || 0)) : 0;
+          if (isParent) {
+            parentBaseSum += b;
+            parentBonusSum += bn;
+          } else {
+            teacherBaseSum += b;
+            teacherBonusSum += bn;
+          }
+        });
+        const effSlots = Math.max(matchedCount, countActiveBucketSlotsInWindow(bucket));
+        if (isParent) maxParentPoints += (baseMax + bonMax) * effSlots;
+        else maxTeacherPoints += (baseMax + bonMax) * effSlots;
+      } else {
+        // Non-periodic term question — include if there is a score or when no previous checkpoint already counted it
+        const prevAlreadyCounted = Boolean(fallbackPrevSnap && (fallbackPrevSnap.maxTotalScore || 0) > 0);
+        if (!prevAlreadyCounted && typeof scoresFallback?.[q.id] === "number") {
+          hasAnyLogsInWindow = true;
+          const b = Math.max(0, Number(scoresFallback[q.id]) || 0);
+          const bn = bonMax > 0 ? Math.min(bonMax, Math.max(0, Number(bonusFallback?.[q.id]) || 0)) : 0;
+          if (isParent) {
+            parentBaseSum += b;
+            parentBonusSum += bn;
+            maxParentPoints += baseMax + bonMax;
+          } else {
+            teacherBaseSum += b;
+            teacherBonusSum += bn;
+            maxTeacherPoints += baseMax + bonMax;
+          }
+        }
+      }
+    });
+  };
+
+  accumulateSide(enabledParentQs, parentLogs, rec.parentScores, rec.parentBonusScores, true);
+  accumulateSide(enabledTeacherQs, teacherLogs, rec.teacherScores, rec.teacherBonusScores, false);
+
+  if (hasAnyLogsInWindow) {
+    const totalParentPoints = round2(parentBaseSum + parentBonusSum);
+    const totalTeacherPoints = round2(teacherBaseSum + teacherBonusSum);
+    const bonusPoints = round2(parentBonusSum + teacherBonusSum);
+    const totalScore = round2(totalParentPoints + totalTeacherPoints);
+    const maxTotalScore = round2(Math.max(1, maxParentPoints + maxTeacherPoints));
+    const percentage = Math.min(100, Math.max(0, Math.round((totalScore / maxTotalScore) * 100)));
+    return {
+      parentPoints: totalParentPoints,
+      teacherPoints: totalTeacherPoints,
+      bonusPoints,
+      totalScore,
+      maxTotalScore,
+      percentage,
+    };
+  }
+
+  // Fallback: If sequential checkpoint with delta from previous checkpoint snapshot:
+  const cumParent = rec.totalParentPoints || 0;
+  const cumTeacher = rec.totalTeacherPoints || 0;
+  const cumBonus = rec.bonusPointsTotal || 0;
+  const cumTotal = rec.totalScore || 0;
+  const cumMaxTotal = rec.maxTotalScore || 1;
+
+  const deltaParent = round2(Math.max(0, cumParent - (fallbackPrevSnap?.parentPoints || 0)));
+  const deltaTeacher = round2(Math.max(0, cumTeacher - (fallbackPrevSnap?.teacherPoints || 0)));
+  const deltaBonus = round2(Math.max(0, cumBonus - (fallbackPrevSnap?.bonusPoints || 0)));
+  const deltaTotal = round2(Math.max(0, cumTotal - (fallbackPrevSnap?.totalScore || 0)));
+  const deltaMaxTotal = round2(Math.max(1, cumMaxTotal - (fallbackPrevSnap?.maxTotalScore || 0)));
+  const pct = Math.min(100, Math.max(0, Math.round((deltaTotal / deltaMaxTotal) * 100)));
+
+  return {
+    parentPoints: deltaParent,
+    teacherPoints: deltaTeacher,
+    bonusPoints: deltaBonus,
+    totalScore: deltaTotal,
+    maxTotalScore: deltaMaxTotal,
+    percentage: pct,
+  };
+}
+
+export function applyDateLockCutoffToCycle(
+  cycle: TarbiyahCycle,
+  untilYmd: string,
+  role: TarbiyahDateLockScope = "parent"
+): TarbiyahCycle {
+  if (!cycle || !/^\d{4}-\d{2}-\d{2}$/.test(untilYmd)) return cycle;
+  const prevDaily = cycle.cadenceSchedules?.daily || {};
+  const nextLocked: Record<string, TarbiyahDateLockScope> = { ...(prevDaily.lockedDates || {}) };
+  const programDays = enumerateProgramDays(cycle.startDate, cycle.endDate);
+  programDays.forEach((d) => {
+    if (d.ymd <= untilYmd) {
+      nextLocked[d.ymd] = role;
+    }
+  });
+  return {
+    ...cycle,
+    cadenceSchedules: {
+      ...(cycle.cadenceSchedules || {}),
+      daily: {
+        ...prevDaily,
+        lockedDates: nextLocked,
+        dateLockCutoff: { untilYmd, role },
+      },
+    },
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -1455,12 +1651,116 @@ export interface TarbiyahCadenceAvailability {
     | "outside_weekly_days"
     | "expired"
     | "disabled"
-    | "skipped";
+    | "skipped"
+    | "date_locked";
   targetCountdown?: string;
   startDate?: string;
   endDate?: string;
   reasonMl: string;
   windowLabelMl: string;
+}
+
+export interface TarbiyahDateLockEval {
+  isLocked: boolean;
+  scope: TarbiyahDateLockScope | null;
+  reasonMl: string;
+}
+
+export function evaluateDateLockStatus(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  ymd: string | undefined | null,
+  side: "parent" | "teacher"
+): TarbiyahDateLockEval {
+  const cleanYmd = String(ymd || "").trim();
+  if (!cycle || !/^\d{4}-\d{2}-\d{2}$/.test(cleanYmd)) {
+    return { isLocked: false, scope: null, reasonMl: "" };
+  }
+  const scope = cycle.cadenceSchedules?.daily?.lockedDates?.[cleanYmd] || null;
+  if (!scope) {
+    return { isLocked: false, scope: null, reasonMl: "" };
+  }
+  const blocksSide = scope === "both" || scope === side;
+  if (!blocksSide) {
+    return { isLocked: false, scope, reasonMl: "" };
+  }
+  return {
+    isLocked: true,
+    scope,
+    reasonMl:
+      scope === "both"
+        ? "സദർ ഉസ്താദ് ഈ തീയതിയിലെ എൻട്രി ലോക്ക് ചെയ്തിരിക്കുന്നു."
+        : side === "parent"
+          ? "സദർ ഉസ്താദ് ഈ തീയതിയിലെ രക്ഷിതാവിന്റെ എൻട്രി ലോക്ക് ചെയ്തിരിക്കുന്നു."
+          : "സദർ ഉസ്താദ് ഈ തീയതിയിലെ ഉസ്താദിന്റെ എൻട്രി ലോക്ക് ചെയ്തിരിക്കുന്നു.",
+  };
+}
+
+export interface ResolvedQuestionSpecialWindow {
+  labelMl: string;
+  startAt?: string;
+  endAt?: string;
+}
+
+export function resolveQuestionSpecialWindow(
+  question: Partial<TarbiyahQuestion> | null | undefined,
+  side: "parent" | "teacher"
+): ResolvedQuestionSpecialWindow | null {
+  const sw = question?.specialWindow;
+  if (!sw || sw.enabled === false) return null;
+  const sideWin = sw.bySide?.[side];
+  const startAt = (sideWin?.startAt || sw.startAt || "").trim() || undefined;
+  const endAt = (sideWin?.endAt || sw.endAt || "").trim() || undefined;
+  const labelMl = (sw.labelMl || "").trim();
+  if (!startAt && !endAt && !labelMl) return null;
+  return { labelMl, startAt, endAt };
+}
+
+export function formatBoundaryDateTimeShortMl(val?: string | null): string {
+  const s = String(val || "").trim();
+  if (!s) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(s);
+  if (!m) return s;
+  const dLbl = formatYmdShortMl(`${m[1]}-${m[2]}-${m[3]}`);
+  return m[4] ? `${dLbl} ${format12HourTime(m[4])}` : dLbl;
+}
+
+export function formatQuestionSpecialSummaryMl(
+  question: Partial<TarbiyahQuestion> | null | undefined
+): string {
+  // Sadar-only schedule label & date/time summary (never render in Parent or Usthad portals)
+  const sw = question?.specialWindow;
+  if (!sw || sw.enabled === false) return "";
+  const label = (sw.labelMl || "").trim();
+  const hasParentSide = Boolean(sw.bySide?.parent?.startAt || sw.bySide?.parent?.endAt);
+  const hasTeacherSide = Boolean(sw.bySide?.teacher?.startAt || sw.bySide?.teacher?.endAt);
+  const rangeParts: string[] = [];
+
+  if (hasParentSide || hasTeacherSide) {
+    if (
+      (question?.target === "parent" || question?.target === "both") &&
+      (sw.bySide?.parent?.startAt || sw.bySide?.parent?.endAt || sw.startAt || sw.endAt)
+    ) {
+      const ps = formatBoundaryDateTimeShortMl(sw.bySide?.parent?.startAt || sw.startAt);
+      const pe = formatBoundaryDateTimeShortMl(sw.bySide?.parent?.endAt || sw.endAt);
+      if (ps || pe) rangeParts.push(`രക്ഷിതാവ്: ${ps || "..."} – ${pe || "..."}`);
+    }
+    if (
+      (question?.target === "teacher" || question?.target === "both") &&
+      (sw.bySide?.teacher?.startAt || sw.bySide?.teacher?.endAt || sw.startAt || sw.endAt)
+    ) {
+      const ts = formatBoundaryDateTimeShortMl(sw.bySide?.teacher?.startAt || sw.startAt);
+      const te = formatBoundaryDateTimeShortMl(sw.bySide?.teacher?.endAt || sw.endAt);
+      if (ts || te) rangeParts.push(`ഉസ്താദ്: ${ts || "..."} – ${te || "..."}`);
+    }
+  } else if (sw.startAt || sw.endAt) {
+    const sLbl = formatBoundaryDateTimeShortMl(sw.startAt);
+    const eLbl = formatBoundaryDateTimeShortMl(sw.endAt);
+    rangeParts.push(`${sLbl || "..."} – ${eLbl || "..."}`);
+  }
+
+  const rangeStr = rangeParts.join(" · ");
+  if (label && rangeStr) return `${label} (${rangeStr})`;
+  return label || rangeStr;
 }
 
 export function getRoleDailyDefaultWindow(
@@ -1510,19 +1810,25 @@ export function formatQuestionDailySummaryMl(
   cycle: Partial<TarbiyahCycle> | null | undefined,
   question: Partial<TarbiyahQuestion> | null | undefined
 ): string {
-  if (!question || getQuestionCadence(question) !== "daily") return "";
+  if (!question) return "";
   const parts: string[] = [];
-  if (question.target === "parent" || question.target === "both") {
-    const pw = resolveQuestionDailyWindow(cycle, question, "parent");
-    if (pw.startTime && pw.endTime) {
-      parts.push(`രക്ഷിതാവ്: ${format12HourTime(pw.startTime)}–${format12HourTime(pw.endTime)}`);
+  if (getQuestionCadence(question) === "daily") {
+    if (question.target === "parent" || question.target === "both") {
+      const pw = resolveQuestionDailyWindow(cycle, question, "parent");
+      if (pw.startTime && pw.endTime) {
+        parts.push(`രക്ഷിതാവ്: ${format12HourTime(pw.startTime)}–${format12HourTime(pw.endTime)}`);
+      }
+    }
+    if (question.target === "teacher" || question.target === "both") {
+      const tw = resolveQuestionDailyWindow(cycle, question, "teacher");
+      if (tw.startTime && tw.endTime) {
+        parts.push(`ഉസ്താദ്: ${format12HourTime(tw.startTime)}–${format12HourTime(tw.endTime)}`);
+      }
     }
   }
-  if (question.target === "teacher" || question.target === "both") {
-    const tw = resolveQuestionDailyWindow(cycle, question, "teacher");
-    if (tw.startTime && tw.endTime) {
-      parts.push(`ഉസ്താദ്: ${format12HourTime(tw.startTime)}–${format12HourTime(tw.endTime)}`);
-    }
+  const specialStr = formatQuestionSpecialSummaryMl(question);
+  if (specialStr) {
+    parts.push(specialStr);
   }
   return parts.join(" · ");
 }
@@ -1702,12 +2008,19 @@ function checkWeeklyWindowOpen(
   return true;
 }
 
+export interface TarbiyahAvailabilityEvalOptions {
+  backdatedBypassTimeWindow?: boolean;
+  targetPeriodKeyOverride?: string;
+  ignoreDateLock?: boolean;
+}
+
 export function evaluateTarbiyahCadenceAvailability(
   cycle: Partial<TarbiyahCycle> | null | undefined,
   cadenceOrBucket: TarbiyahQuestionCadence | TarbiyahCadenceBucketKey,
   nowMs: number = Date.now(),
   side?: "parent" | "teacher",
-  question?: Partial<TarbiyahQuestion> | null
+  question?: Partial<TarbiyahQuestion> | null,
+  options?: TarbiyahAvailabilityEvalOptions
 ): TarbiyahCadenceAvailability {
   const bucket = question
     ? getQuestionCadenceBucket(question)
@@ -1715,6 +2028,7 @@ export function evaluateTarbiyahCadenceAvailability(
   const { cadence } = bucketToQuestionCadenceFields(bucket);
   const sched = cycle?.cadenceSchedules?.[bucket];
   const shortMl = getCadenceShortMl(bucket);
+  const isBackdated = Boolean(options?.backdatedBypassTimeWindow);
 
   if (sched && sched.enabled === false) {
     return {
@@ -1731,6 +2045,24 @@ export function evaluateTarbiyahCadenceAvailability(
   const todayYmd = getLocalPeriodKey("daily", nowDt);
   const currentWeekKey = getLocalPeriodKey("weekly", nowDt);
   const effSide: "parent" | "teacher" = side || "parent";
+  const evalYmd =
+    options?.targetPeriodKeyOverride && /^\d{4}-\d{2}-\d{2}$/.test(options.targetPeriodKeyOverride.trim())
+      ? options.targetPeriodKeyOverride.trim()
+      : todayYmd;
+
+  if (!options?.ignoreDateLock) {
+    const dateLock = evaluateDateLockStatus(cycle, evalYmd, effSide);
+    if (dateLock.isLocked) {
+      return {
+        cadence,
+        bucket,
+        isOpen: false,
+        status: "date_locked",
+        reasonMl: dateLock.reasonMl,
+        windowLabelMl: "സദർ ലോക്ക്",
+      };
+    }
+  }
 
   if (bucket === "daily" && Array.isArray(sched?.skippedDates) && sched.skippedDates.includes(todayYmd)) {
     return {
@@ -1738,7 +2070,7 @@ export function evaluateTarbiyahCadenceAvailability(
       bucket,
       isOpen: false,
       status: "skipped",
-      reasonMl: "ഇന്ന് അവധി / ഒഴിവാക്കിയ ദിവസമാണ് (Skipped Holiday).",
+      reasonMl: "",
       windowLabelMl: "അവധി (ഒഴിവാക്കിയത്)",
     };
   }
@@ -1782,36 +2114,149 @@ export function evaluateTarbiyahCadenceAvailability(
     cycle?.startDate;
   const effectiveEnd =
     sched?.endDate ||
-    (side === "teacher" ? cycle?.teacherDeadline : cycle?.parentDeadline) ||
-    cycle?.endDate;
+    (isBackdated
+      ? cycle?.endDate || (side === "teacher" ? cycle?.teacherDeadline : cycle?.parentDeadline)
+      : (side === "teacher" ? cycle?.teacherDeadline : cycle?.parentDeadline) || cycle?.endDate);
 
-  const startMs = parseBoundaryMs(effectiveStart, false);
-  if (startMs !== null && nowMs < startMs) {
-    return {
-      cadence,
-      bucket,
-      isOpen: false,
-      status: "upcoming",
-      targetCountdown: effectiveStart,
-      startDate: effectiveStart,
-      endDate: effectiveEnd,
-      reasonMl: `${shortMl} എൻട്രി നിശ്ചിത സമയത്ത് മാത്രമേ തുറക്കൂ.`,
-      windowLabelMl: effectiveStart || "ഉടൻ തുറക്കും",
-    };
+  if (isBackdated) {
+    const startYmd = extractYmdFromBoundary(effectiveStart);
+    const endYmd = extractYmdFromBoundary(effectiveEnd);
+    if (startYmd && todayYmd < startYmd) {
+      return {
+        cadence,
+        bucket,
+        isOpen: false,
+        status: "upcoming",
+        targetCountdown: effectiveStart,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        reasonMl:
+          effSide === "parent"
+            ? "ഈ ചോദ്യം ആരംഭ തീയതിക്ക് മുമ്പാണ്."
+            : `${shortMl} എൻട്രി ടേം ആരംഭ തീയതിക്ക് മുമ്പാണ്.`,
+        windowLabelMl: effectiveStart || "ഉടൻ തുറക്കും",
+      };
+    }
+    if (endYmd && todayYmd > endYmd) {
+      return {
+        cadence,
+        bucket,
+        isOpen: false,
+        status: "expired",
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        reasonMl:
+          effSide === "parent"
+            ? "ഈ ചോദ്യത്തിന്റെ സമയപരിധി അവസാനിച്ചു."
+            : `${shortMl} എൻട്രി ടേം കാലാവധിക്ക് ശേഷമാണ്.`,
+        windowLabelMl: "സമയം അവസാനിച്ചു",
+      };
+    }
+  } else {
+    const startMs = parseBoundaryMs(effectiveStart, false);
+    if (startMs !== null && nowMs < startMs) {
+      return {
+        cadence,
+        bucket,
+        isOpen: false,
+        status: "upcoming",
+        targetCountdown: effectiveStart,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        reasonMl:
+          effSide === "parent"
+            ? "ഈ ചോദ്യം നിശ്ചിത സമയത്ത് മാത്രമേ തുറക്കൂ."
+            : `${shortMl} എൻട്രി നിശ്ചിത സമയത്ത് മാത്രമേ തുറക്കൂ.`,
+        windowLabelMl: effectiveStart || "ഉടൻ തുറക്കും",
+      };
+    }
+
+    const endMs = parseBoundaryMs(effectiveEnd, true);
+    if (endMs !== null && nowMs > endMs) {
+      return {
+        cadence,
+        bucket,
+        isOpen: false,
+        status: "expired",
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        reasonMl:
+          effSide === "parent"
+            ? "ഈ ചോദ്യത്തിന്റെ സമയപരിധി അവസാനിച്ചു."
+            : `${shortMl} എൻട്രി സമയപരിധി അവസാനിച്ചു.`,
+        windowLabelMl: "സമയം അവസാനിച്ചു",
+      };
+    }
   }
 
-  const endMs = parseBoundaryMs(effectiveEnd, true);
-  if (endMs !== null && nowMs > endMs) {
-    return {
-      cadence,
-      bucket,
-      isOpen: false,
-      status: "expired",
-      startDate: effectiveStart,
-      endDate: effectiveEnd,
-      reasonMl: `${shortMl} എൻട്രി സമയപരിധി അവസാനിച്ചു.`,
-      windowLabelMl: "സമയം അവസാനിച്ചു",
-    };
+  // Question-level special Start/End Date & Time check (all cadences, including Term)
+  // NOTE: Never include Sadar-only specialWin.labelMl in user-facing reasonMl / windowLabelMl.
+  const specialWin = resolveQuestionSpecialWindow(question, effSide);
+  const resolvedStartBoundary = specialWin?.startAt || effectiveStart;
+  const resolvedEndBoundary = specialWin?.endAt || effectiveEnd;
+
+  if (specialWin && (specialWin.startAt || specialWin.endAt)) {
+    if (isBackdated) {
+      const swStartYmd = extractYmdFromBoundary(specialWin.startAt);
+      const swEndYmd = extractYmdFromBoundary(specialWin.endAt);
+      if (swStartYmd && evalYmd < swStartYmd) {
+        const sDisp = formatBoundaryDateTimeShortMl(specialWin.startAt);
+        return {
+          cadence,
+          bucket,
+          isOpen: false,
+          status: "upcoming",
+          targetCountdown: specialWin.startAt,
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
+          reasonMl: `ഈ ചോദ്യം ${sDisp} മുതൽ മാത്രമേ തുറക്കൂ.`,
+          windowLabelMl: sDisp || "ഉടൻ തുറക്കും",
+        };
+      }
+      if (swEndYmd && evalYmd > swEndYmd) {
+        const eDisp = formatBoundaryDateTimeShortMl(specialWin.endAt);
+        return {
+          cadence,
+          bucket,
+          isOpen: false,
+          status: "expired",
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
+          reasonMl: `ഈ ചോദ്യത്തിന്റെ പ്രത്യേക സമയപരിധി (${eDisp}) അവസാനിച്ചു.`,
+          windowLabelMl: "സമയം അവസാനിച്ചു",
+        };
+      }
+    } else {
+      const swStartMs = parseBoundaryMs(specialWin.startAt, false);
+      if (swStartMs !== null && nowMs < swStartMs) {
+        const sDisp = formatBoundaryDateTimeShortMl(specialWin.startAt);
+        return {
+          cadence,
+          bucket,
+          isOpen: false,
+          status: "upcoming",
+          targetCountdown: specialWin.startAt,
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
+          reasonMl: `ഈ ചോദ്യം ${sDisp} മുതൽ മാത്രമേ തുറക്കൂ.`,
+          windowLabelMl: sDisp || "ഉടൻ തുറക്കും",
+        };
+      }
+      const swEndMs = parseBoundaryMs(specialWin.endAt, true);
+      if (swEndMs !== null && nowMs > swEndMs) {
+        const eDisp = formatBoundaryDateTimeShortMl(specialWin.endAt);
+        return {
+          cadence,
+          bucket,
+          isOpen: false,
+          status: "expired",
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
+          reasonMl: `ഈ ചോദ്യത്തിന്റെ പ്രത്യേക സമയപരിധി (${eDisp}) അവസാനിച്ചു.`,
+          windowLabelMl: "സമയം അവസാനിച്ചു",
+        };
+      }
+    }
   }
 
   if (bucket === "daily") {
@@ -1823,12 +2268,24 @@ export function evaluateTarbiyahCadenceAvailability(
       const sMin = parseHHmmMinutes(dailyStart);
       const eMin = parseHHmmMinutes(dailyEnd);
       if (sMin !== null && eMin !== null) {
+        const rangeLabel = `${format12HourTime(dailyStart)} – ${format12HourTime(dailyEnd)}`;
+        if (isBackdated) {
+          return {
+            cadence,
+            bucket,
+            isOpen: true,
+            status: "open",
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            reasonMl: "കഴിഞ്ഞ ദിവസത്തെ എൻട്രി തുറന്നിരിക്കുന്നു",
+            windowLabelMl: rangeLabel,
+          };
+        }
         const nowMin = nowDt.getHours() * 60 + nowDt.getMinutes();
         const inWindow =
           sMin <= eMin
             ? nowMin >= sMin && nowMin <= eMin
             : nowMin >= sMin || nowMin <= eMin;
-        const rangeLabel = `${format12HourTime(dailyStart)} – ${format12HourTime(dailyEnd)}`;
         if (!inWindow) {
           return {
             cadence,
@@ -1846,9 +2303,9 @@ export function evaluateTarbiyahCadenceAvailability(
           bucket,
           isOpen: true,
           status: "open",
-          targetCountdown: effectiveEnd,
-          startDate: effectiveStart,
-          endDate: effectiveEnd,
+          targetCountdown: resolvedEndBoundary,
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
           reasonMl: `ദിവസേന ${rangeLabel} വരെ തുറന്നിരിക്കുന്നു`,
           windowLabelMl: rangeLabel,
         };
@@ -1869,6 +2326,51 @@ export function evaluateTarbiyahCadenceAvailability(
     if (hasConfiguredWeekly) {
       const effWin = shiftedDateOverrideWin || resolveWeekEffectiveWindow(cycle, currentWeekKey, effSide);
       const windowLabel = formatWeeklyWindowSummaryMl(effWin);
+      if (isBackdated) {
+        if (effSide === "teacher") {
+          return {
+            cadence,
+            bucket,
+            isOpen: true,
+            status: "open",
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            reasonMl: `ആഴ്ച എൻട്രി തുറന്നിരിക്കുന്നു (${currentWeekKey})`,
+            windowLabelMl: windowLabel,
+          };
+        }
+        const dayOnlyWin: ResolvedWeeklyWindow = {
+          ...effWin,
+          startTime: undefined,
+          endTime: undefined,
+        };
+        const matchesDayWindow = checkWeeklyWindowOpen(nowDt, todayYmd, dayOnlyWin);
+        if (!matchesDayWindow) {
+          return {
+            cadence,
+            bucket,
+            isOpen: false,
+            status: "outside_weekly_days",
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            reasonMl:
+              effSide === "parent"
+                ? `രക്ഷിതാവിന് ${windowLabel} ദിവസങ്ങളിലാണ് ഈ ചോദ്യം ബാധകം.`
+                : `രക്ഷിതാവിന് ആഴ്ചതോറും ${windowLabel} ദിവസങ്ങളിലാണ് Weekly ചോദ്യങ്ങൾ ബാധകം.`,
+            windowLabelMl: windowLabel,
+          };
+        }
+        return {
+          cadence,
+          bucket,
+          isOpen: true,
+          status: "open",
+          startDate: resolvedStartBoundary,
+          endDate: resolvedEndBoundary,
+          reasonMl: `തുറന്ന സമയം: ${windowLabel}`,
+          windowLabelMl: windowLabel,
+        };
+      }
       const isOpenNow = checkWeeklyWindowOpen(nowDt, todayYmd, effWin);
 
       if (!isOpenNow) {
@@ -1879,7 +2381,10 @@ export function evaluateTarbiyahCadenceAvailability(
           status: "outside_weekly_days",
           startDate: effectiveStart,
           endDate: effectiveEnd,
-          reasonMl: `${effSide === "teacher" ? "ഉസ്താദിന്" : "രക്ഷിതാവിന്"} ആഴ്ചതോറും ${windowLabel} സമയത്ത് മാത്രമേ Weekly ചോദ്യങ്ങൾ തുറക്കൂ.`,
+          reasonMl:
+            effSide === "parent"
+              ? `രക്ഷിതാവിന് ${windowLabel} സമയത്ത് മാത്രമേ ഈ ചോദ്യം തുറക്കൂ.`
+              : `${effSide === "teacher" ? "ഉസ്താദിന്" : "രക്ഷിതാവിന്"} ആഴ്ചതോറും ${windowLabel} സമയത്ത് മാത്രമേ Weekly ചോദ്യങ്ങൾ തുറക്കൂ.`,
           windowLabelMl: windowLabel,
         };
       }
@@ -1889,10 +2394,10 @@ export function evaluateTarbiyahCadenceAvailability(
         bucket,
         isOpen: true,
         status: "open",
-        targetCountdown: effectiveEnd,
-        startDate: effectiveStart,
-        endDate: effectiveEnd,
-        reasonMl: `ആഴ്ച വിൻഡോ: ${windowLabel}`,
+        targetCountdown: resolvedEndBoundary,
+        startDate: resolvedStartBoundary,
+        endDate: resolvedEndBoundary,
+        reasonMl: `തുറന്ന സമയം: ${windowLabel}`,
         windowLabelMl: windowLabel,
       };
     }
@@ -1922,12 +2427,15 @@ export function evaluateTarbiyahCadenceAvailability(
         status: "outside_weekly_days",
         startDate: effectiveStart,
         endDate: effectiveEnd,
-        reasonMl: `ഇന്ന് ${shortMl} വിഭാഗത്തിന് സജീവ സ്ലോട്ട് തീയതികളിൽ പെടുന്നില്ല.`,
-        windowLabelMl: "സ്ലോട്ട് തീയതിക്ക് പുറത്ത്",
+        reasonMl:
+          effSide === "parent"
+            ? `${isBackdated ? "ഈ തീയതി" : "ഇന്ന്"} ഈ ചോദ്യത്തിന്റെ സജീവ തീയതികളിൽ പെടുന്നില്ല.`
+            : `${isBackdated ? "ഈ തീയതി" : "ഇന്ന്"} ${shortMl} വിഭാഗത്തിന് സജീവ സ്ലോട്ട് തീയതികളിൽ പെടുന്നില്ല.`,
+        windowLabelMl: "തീയതിക്ക് പുറത്ത്",
       };
     }
     const slot = resolvedSlot.slot;
-    if (slot.startTime && slot.endTime) {
+    if (slot.startTime && slot.endTime && !isBackdated) {
       const slotWin: ResolvedWeeklyWindow = {
         startYmd: slot.startYmd,
         endYmd: slot.endYmd,
@@ -1984,11 +2492,18 @@ export function evaluateTarbiyahCadenceAvailability(
     bucket,
     isOpen: true,
     status: "open",
-    targetCountdown: effectiveEnd,
-    startDate: effectiveStart,
-    endDate: effectiveEnd,
-    reasonMl: "നിലവിൽ തുറന്നിരിക്കുന്നു",
-    windowLabelMl: effectiveEnd ? "സജീവം" : "പരിധിയില്ല",
+    targetCountdown: resolvedEndBoundary,
+    startDate: resolvedStartBoundary,
+    endDate: resolvedEndBoundary,
+    reasonMl:
+      specialWin?.startAt || specialWin?.endAt
+        ? `പ്രത്യേക സമയം (${formatBoundaryDateTimeShortMl(specialWin.startAt) || "തുടക്കം"} – ${formatBoundaryDateTimeShortMl(specialWin.endAt) || "അവസാനം"})`
+        : "നിലവിൽ തുറന്നിരിക്കുന്നു",
+    windowLabelMl: specialWin?.endAt
+      ? `${formatBoundaryDateTimeShortMl(specialWin.endAt)} വരെ`
+      : resolvedEndBoundary
+        ? "സജീവം"
+        : "പരിധിയില്ല",
   };
 }
 
@@ -2022,12 +2537,17 @@ export function isQuestionSubmittedInActivePeriod(
   side: "parent" | "teacher",
   q: TarbiyahQuestion,
   nowMs: number = Date.now(),
-  cycle?: Partial<TarbiyahCycle> | null
+  cycle?: Partial<TarbiyahCycle> | null,
+  targetPeriodKeyOverride?: string
 ): boolean {
   if (!rec || !q) return false;
   const bucket = getQuestionCadenceBucket(q);
   if (isPeriodicBucket(bucket)) {
-    const pk = resolveActivePeriodKeyForQuestion(cycle, q, side, nowMs);
+    const cleanOverride = typeof targetPeriodKeyOverride === "string" ? targetPeriodKeyOverride.trim() : "";
+    const pk =
+      cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride)
+        ? cleanOverride
+        : resolveActivePeriodKeyForQuestion(cycle, q, side, nowMs);
     return Boolean(rec.periodLogs?.[side]?.[pk]?.[q.id]);
   }
   const scores = side === "parent" ? rec.parentScores : rec.teacherScores;
@@ -2046,10 +2566,11 @@ export function evaluateTarbiyahQuestionAvailability(
   cycle: Partial<TarbiyahCycle> | null | undefined,
   question: Partial<TarbiyahQuestion>,
   side: "parent" | "teacher",
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: TarbiyahAvailabilityEvalOptions
 ): TarbiyahCadenceAvailability {
   const bucket = getQuestionCadenceBucket(question);
-  return evaluateTarbiyahCadenceAvailability(cycle, bucket, nowMs, side, question);
+  return evaluateTarbiyahCadenceAvailability(cycle, bucket, nowMs, side, question, options);
 }
 
 export function partitionQuestionsByPendingPriority(
@@ -2057,7 +2578,8 @@ export function partitionQuestionsByPendingPriority(
   rec: Partial<StudentTarbiyahRecord> | null | undefined,
   side: "parent" | "teacher",
   cycle: Partial<TarbiyahCycle> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: TarbiyahAvailabilityEvalOptions
 ): {
   pendingPriority: PartitionedQuestionItem[];
   completedCurrent: PartitionedQuestionItem[];
@@ -2079,12 +2601,21 @@ export function partitionQuestionsByPendingPriority(
   ordered.forEach((q) => {
     const cad = getQuestionCadence(q);
     const bucket = getQuestionCadenceBucket(q);
-    const avail = evaluateTarbiyahQuestionAvailability(cycle, q, side, nowMs);
-    const submittedCurrent = isQuestionSubmittedInActivePeriod(rec, side, q, nowMs, cycle);
+    const avail = evaluateTarbiyahQuestionAvailability(cycle, q, side, nowMs, options);
+    const submittedCurrent = isQuestionSubmittedInActivePeriod(
+      rec,
+      side,
+      q,
+      nowMs,
+      cycle,
+      options?.targetPeriodKeyOverride
+    );
     const item: PartitionedQuestionItem = { q, cad, bucket, avail, submittedCurrent };
 
     if (!avail.isOpen) {
-      lockedOrClosed.push(item);
+      if (avail.status !== "skipped") {
+        lockedOrClosed.push(item);
+      }
     } else {
       fixedOpen.push(item);
       if (!submittedCurrent) {
@@ -2103,7 +2634,8 @@ export function hasPendingQuestionsInActivePeriod(
   rec: Partial<StudentTarbiyahRecord> | null | undefined,
   side: "parent" | "teacher",
   cycle: Partial<TarbiyahCycle> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: TarbiyahAvailabilityEvalOptions
 ): {
   hasPending: boolean;
   pendingCount: number;
@@ -2115,7 +2647,8 @@ export function hasPendingQuestionsInActivePeriod(
     rec,
     side,
     cycle,
-    nowMs
+    nowMs,
+    options
   );
   const pendingByCadence: Record<string, number> = {
     daily: 0,
@@ -2152,7 +2685,8 @@ export function evaluateSideActivePeriodCompletion(
   rec: Partial<StudentTarbiyahRecord> | null | undefined,
   side: "parent" | "teacher",
   cycle: Partial<TarbiyahCycle> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: TarbiyahAvailabilityEvalOptions
 ): SideActivePeriodCompletionEval {
   const sideQs = (questions || []).filter(
     (q) => q && q.enabled !== false && (q.target === "both" || q.target === side)
@@ -2166,7 +2700,7 @@ export function evaluateSideActivePeriodCompletion(
   ALL_TARBIYAH_CADENCE_BUCKETS.forEach((bucket) => {
     const bucketQs = sideQs.filter((q) => getQuestionCadenceBucket(q) === bucket);
     if (bucketQs.length === 0) return;
-    const part = partitionQuestionsByPendingPriority(bucketQs, rec, side, cycle, nowMs);
+    const part = partitionQuestionsByPendingPriority(bucketQs, rec, side, cycle, nowMs, options);
     if (part.fixedOpen.length === 0) return;
     openBuckets.push(bucket);
     openQuestionCount += part.fixedOpen.length;
@@ -2229,8 +2763,8 @@ export interface ParentCategoryLockEval {
   isSubmittedForPeriod: boolean;
   isCategoryLocked: boolean;
   hasPostSubmitUnlock: boolean;
-  hasPastPeriodUnlock?: boolean;
-  isCurrentPeriodPublishLocked?: boolean;
+  hasPastPeriodUnlock: boolean;
+  isCurrentPeriodPublishLocked: boolean;
   unlockedTargetPeriodKey?: string;
   allowPreDeadlineEdit: boolean;
   lastSubmittedAt?: string;
@@ -2244,11 +2778,10 @@ export function evaluateParentCategorySubmitLock(
   cadenceOrBucket: TarbiyahQuestionCadence | TarbiyahCadenceBucketKey,
   nowMs: number = Date.now(),
   isWindowLocked: boolean = false,
-  classLevel?: string | null
+  classLevelOrPeriodOverride?: string
 ): ParentCategoryLockEval {
   const bucket = coerceToBucketKey(cadenceOrBucket);
   const { cadence } = bucketToQuestionCadenceFields(bucket);
-  const effClassLevel = classLevel || rec?.classLevel;
   const catQuestions = sortQuestionsPinnedFirst(
     (questions || []).filter(
       (q) =>
@@ -2259,17 +2792,44 @@ export function evaluateParentCategorySubmitLock(
     )
   );
 
+  const rawArg8 = typeof classLevelOrPeriodOverride === "string" ? classLevelOrPeriodOverride.trim() : "";
+  const isPeriodKeyArg = Boolean(
+    rawArg8 &&
+      (/^\d{4}-\d{2}-\d{2}$/.test(rawArg8) ||
+        /^\d{4}-W\d{2}$/.test(rawArg8) ||
+        /^ND[2-6]-\d{2,}$/.test(rawArg8) ||
+        /^BW-\d{2,}$/.test(rawArg8) ||
+        /^\d{4}-\d{2}$/.test(rawArg8) ||
+        rawArg8 === "term")
+  );
+  const resolvedClassLevel = isPeriodKeyArg ? undefined : rawArg8 || undefined;
+  const todayYmd = getLocalPeriodKey("daily", getIstWallDate(nowMs));
+  const cleanOverride = isPeriodKeyArg ? rawArg8 : "";
+  const isBackdatedDaily = Boolean(
+    cleanOverride &&
+      doesPeriodKeyMatchBucket(bucket, cleanOverride) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(cleanOverride) &&
+      cleanOverride < todayYmd
+  );
+  const evalMs = isBackdatedDaily ? ymdToMiddayIstMs(cleanOverride, nowMs) : nowMs;
+  const evalOptions: TarbiyahAvailabilityEvalOptions | undefined = isBackdatedDaily
+    ? { backdatedBypassTimeWindow: true, targetPeriodKeyOverride: cleanOverride }
+    : cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride)
+    ? { targetPeriodKeyOverride: cleanOverride }
+    : undefined;
+
   const { pendingPriority, completedCurrent, fixedOpen, lockedOrClosed } =
-    partitionQuestionsByPendingPriority(catQuestions, rec, "parent", cycle, nowMs);
+    partitionQuestionsByPendingPriority(catQuestions, rec, "parent", cycle, evalMs, evalOptions);
 
   let lastSubmittedAt: string | undefined;
   let maxSubMs = NaN;
-  const activePk = isPeriodicBucket(bucket)
-    ? resolveActivePeriodKeyForQuestion(cycle, bucket, "parent", nowMs)
-    : "term";
 
   if (isPeriodicBucket(bucket)) {
-    const periodMap = rec?.periodLogs?.parent?.[activePk] || {};
+    const pk =
+      cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride)
+        ? cleanOverride
+        : resolveActivePeriodKeyForQuestion(cycle, bucket, "parent", evalMs);
+    const periodMap = rec?.periodLogs?.parent?.[pk] || {};
     catQuestions.forEach((q) => {
       const entry = periodMap[q.id];
       if (!entry) return;
@@ -2302,61 +2862,74 @@ export function evaluateParentCategorySubmitLock(
         )
       : fixedOpen.length > 0 && pendingPriority.length === 0;
 
-  const isCurrentPeriodPublishLocked = isTarbiyahPeriodPublishLocked(cycle, effClassLevel, activePk);
+  const studentOv = cycle?.unlockedParentStudentIds?.[studentId] as
+    | { unlockedAt?: string; unlockedUntil?: string; extendedUntil?: string; targetPeriodKey?: string }
+    | undefined;
+  const ovUntil = studentOv?.unlockedUntil || studentOv?.extendedUntil;
+  const ovUntilMs = ovUntil ? parseBoundaryMs(ovUntil, true) : null;
+  const isOvActive = Boolean(studentOv?.unlockedAt && (ovUntilMs === null || nowMs <= ovUntilMs));
+  const unlockedAtMs = studentOv?.unlockedAt ? Date.parse(studentOv.unlockedAt) : NaN;
+  const rawTargetPk = typeof studentOv?.targetPeriodKey === "string" ? studentOv.targetPeriodKey.trim() : "";
+  const matchesBucketTargetPk =
+    !rawTargetPk ||
+    (bucket === "term" ? rawTargetPk === "term" : doesPeriodKeyMatchBucket(bucket, rawTargetPk));
 
-  const getTargetSubMs = (rawTargetPk: string): number => {
-    if (!rawTargetPk) return maxSubMs;
-    if (rawTargetPk === "term") {
-      return rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
-    }
-    let latestTargetTs = NaN;
-    const targetPeriodMap = rec?.periodLogs?.parent?.[rawTargetPk] || {};
-    catQuestions.forEach((q) => {
-      const ent = targetPeriodMap[q.id];
-      const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
-      if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
-        latestTargetTs = ts;
-      }
-    });
-    return latestTargetTs;
-  };
-
-  const activeOverrides = getActiveUnlockOverridesForStudent(cycle, studentId, effClassLevel, nowMs);
-  let hasPostSubmitUnlock = false;
-  let hasPastPeriodUnlock = false;
-  let unlockedTargetPeriodKey: string | undefined;
-
-  for (const ov of activeOverrides) {
-    const rawTargetPk = ov.targetPeriodKey || "";
-    const matchesBucketTargetPk =
-      !rawTargetPk ||
-      (bucket === "term" ? rawTargetPk === "term" : doesPeriodKeyMatchBucket(bucket, rawTargetPk));
-    if (!matchesBucketTargetPk) continue;
-
-    const targetPkToCheck = rawTargetPk || activePk;
-    if (isTarbiyahPeriodPublishLocked(cycle, effClassLevel, targetPkToCheck)) continue;
-
-    const targetSubMs = getTargetSubMs(rawTargetPk);
-    const isNewerThanSubmit = Number.isNaN(targetSubMs) || ov.unlockedAtMs > targetSubMs;
-    if (!isNewerThanSubmit) continue;
-
-    if (!rawTargetPk || rawTargetPk === activePk) {
-      if (!isCurrentPeriodPublishLocked) {
-        hasPostSubmitUnlock = true;
-        if (rawTargetPk && !unlockedTargetPeriodKey) {
-          unlockedTargetPeriodKey = rawTargetPk;
-        }
-      }
+  let targetSubMs = maxSubMs;
+  const inspectPk = cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride) ? cleanOverride : rawTargetPk;
+  if (inspectPk && doesPeriodKeyMatchBucket(bucket, inspectPk)) {
+    if (inspectPk === "term") {
+      targetSubMs = rec?.termEvaluatedAt ? Date.parse(rec.termEvaluatedAt) : NaN;
     } else {
-      hasPastPeriodUnlock = true;
-      if (!unlockedTargetPeriodKey) {
-        unlockedTargetPeriodKey = rawTargetPk;
-      }
+      let latestTargetTs = NaN;
+      const targetPeriodMap = rec?.periodLogs?.parent?.[inspectPk] || {};
+      catQuestions.forEach((q) => {
+        const ent = targetPeriodMap[q.id];
+        const ts = ent?.updatedAt ? Date.parse(ent.updatedAt) : NaN;
+        if (!Number.isNaN(ts) && (Number.isNaN(latestTargetTs) || ts > latestTargetTs)) {
+          latestTargetTs = ts;
+        }
+      });
+      targetSubMs = latestTargetTs;
     }
   }
 
+  const matchesOverrideTarget = !cleanOverride || !rawTargetPk || rawTargetPk === cleanOverride;
+  const hasPostSubmitUnlock = Boolean(
+    isOvActive &&
+      matchesBucketTargetPk &&
+      matchesOverrideTarget &&
+      !Number.isNaN(unlockedAtMs) &&
+      (Number.isNaN(targetSubMs) || unlockedAtMs > targetSubMs)
+  );
+
+  // For past daily dates, only allow missed/unsubmitted entry (or explicitly unlocked dates).
+  // Multi-day / non-daily questions stay editable until their active window/deadline closes.
   const allowPreDeadlineEdit =
-    Boolean(cycle?.allowParentEditBeforeDeadline) && !isWindowLocked && !isCurrentPeriodPublishLocked;
+    !isBackdatedDaily &&
+    !isWindowLocked &&
+    (bucket !== "daily" || Boolean(cycle?.allowParentEditBeforeDeadline));
+  const activePeriodKeyForLock = isPeriodicBucket(bucket)
+    ? cleanOverride && doesPeriodKeyMatchBucket(bucket, cleanOverride)
+      ? cleanOverride
+      : resolveActivePeriodKeyForQuestion(cycle, bucket, "parent", evalMs)
+    : "term";
+  const isCurrentPeriodPublishLocked = isTarbiyahPeriodPublishLocked(
+    cycle,
+    resolvedClassLevel,
+    activePeriodKeyForLock
+  );
+  const activeUnlockMatches = getActiveUnlockOverridesForStudent(
+    cycle,
+    studentId,
+    resolvedClassLevel,
+    nowMs
+  );
+  const hasPastPeriodUnlock = activeUnlockMatches.some(
+    (m) =>
+      Boolean(m.targetPeriodKey) &&
+      (bucket === "term" ? m.targetPeriodKey === "term" : doesPeriodKeyMatchBucket(bucket, m.targetPeriodKey!))
+  );
+
   const isCategoryLocked = Boolean(
     isCurrentPeriodPublishLocked ||
       (isSubmittedForPeriod && !hasPostSubmitUnlock && !allowPreDeadlineEdit)
@@ -2375,7 +2948,7 @@ export function evaluateParentCategorySubmitLock(
     hasPostSubmitUnlock,
     hasPastPeriodUnlock,
     isCurrentPeriodPublishLocked,
-    unlockedTargetPeriodKey,
+    unlockedTargetPeriodKey: hasPostSubmitUnlock && rawTargetPk && matchesBucketTargetPk ? rawTargetPk : undefined,
     allowPreDeadlineEdit,
     lastSubmittedAt,
   };
@@ -2547,6 +3120,7 @@ export interface TarbiyahHomeCycleEvaluation {
   isOpenNow: boolean;
   openPendingCount: number;
   openCadences: TarbiyahCadenceBucketKey[];
+  submittedCadences: TarbiyahCadenceBucketKey[];
   hasUnlockedEdit: boolean;
   upcomingSlots: TarbiyahUpcomingSlotInfo[];
 }
@@ -2567,6 +3141,7 @@ export function computeTarbiyahHomePrioritySummary(
     isOpenNow: false,
     openPendingCount: 0,
     openCadences: [],
+    submittedCadences: [],
     hasUnlockedEdit: false,
     upcomingSlots: [],
   };
@@ -2593,6 +3168,7 @@ export function computeTarbiyahHomePrioritySummary(
       isOpenNow: false,
       openPendingCount: 0,
       openCadences: [],
+      submittedCadences: [],
       hasUnlockedEdit: false,
       upcomingSlots: [
         {
@@ -2613,12 +3189,10 @@ export function computeTarbiyahHomePrioritySummary(
     parentQs.some((q) => getQuestionCadenceBucket(q) === b)
   );
   const openCadences: TarbiyahCadenceBucketKey[] = [];
+  const submittedCadences: TarbiyahCadenceBucketKey[] = [];
   let openPendingCount = 0;
   let hasUnlockedEdit = Boolean(cycle.hasPostSubmitUnlock);
   const upcomingSlots: TarbiyahUpcomingSlotInfo[] = [];
-
-  const nowIst = getIstWallDate(nowMs);
-  const nowIstMin = nowIst.getHours() * 60 + nowIst.getMinutes();
 
   presentBuckets.forEach((bucket) => {
     const catQs = parentQs.filter((q) => getQuestionCadenceBucket(q) === bucket);
@@ -2634,230 +3208,33 @@ export function computeTarbiyahHomePrioritySummary(
       isWindowClosed
     );
 
-    if (catEval.hasPostSubmitUnlock || catEval.hasPastPeriodUnlock) hasUnlockedEdit = true;
+    if (catEval.hasPostSubmitUnlock) hasUnlockedEdit = true;
+    const isSubmittedNow = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
+    if (isSubmittedNow) {
+      submittedCadences.push(bucket);
+    }
 
     const isOpenForAction =
       !isWindowClosed &&
-      !catEval.isCurrentPeriodPublishLocked &&
       catEval.fixedOpen.length > 0 &&
       (!catEval.isSubmittedForPeriod || catEval.hasPostSubmitUnlock || catEval.allowPreDeadlineEdit);
 
-    if (isOpenForAction) {
+    if (isOpenForAction && !isSubmittedNow) {
       openCadences.push(bucket);
       openPendingCount += catEval.pendingPriority.length > 0 ? catEval.pendingPriority.length : catEval.fixedOpen.length;
     }
 
-    if (bucket === "daily" && !isOpenForAction && cycle.cadenceSchedules?.daily?.enabled !== false) {
-      const schedDaily = cycle.cadenceSchedules?.daily;
-      const dailyStartMs = parseBoundaryMs(schedDaily?.startDate || cycleStartTarget, false);
-      const dailyEndMs = parseBoundaryMs(schedDaily?.endDate || cycleEndTarget, true);
-      if (dailyStartMs !== null && nowMs < dailyStartMs) {
-        if (cycleEndMs === null || dailyStartMs <= cycleEndMs) {
-          upcomingSlots.push({
-            key: `${cycle.id || "cycle"}:daily:start`,
-            cadence: "daily",
-            targetIso: new Date(dailyStartMs).toISOString(),
-            titleMl: "വരാനിരിക്കുന്ന പ്രതിദിന സ്ലോട്ട്",
-            subtitleMl: `${cycle.title || "തർബിയ്യത്ത്"} · പ്രതിദിനം`,
-            instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് പ്രതിദിന തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
-            isPostSubmitNext: false,
-          });
-        }
-      } else if (dailyEndMs === null || nowMs <= dailyEndMs) {
-        const skippedSet = new Set(schedDaily?.skippedDates || []);
-        const firstAvail = evaluateTarbiyahQuestionAvailability(cycle, catQs[0], "parent", nowMs);
-        const isSubmittedToday = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
-
-        let bestNextOpenMs: number | null = null;
-        let bestDayOffset = 1;
-        let bestWinLabel = "";
-
-        catQs.forEach((q) => {
-          const rw = resolveQuestionDailyWindow(cycle, q, "parent");
-          const sMin = parseHHmmMinutes(rw.startTime) ?? 0;
-          const qAvail = evaluateTarbiyahQuestionAvailability(cycle, q, "parent", nowMs);
-          if (qAvail.isOpen && !isSubmittedToday) return;
-
-          const startOffset =
-            isSubmittedToday || qAvail.status === "skipped" || nowIstMin >= sMin ? 1 : 0;
-
-          for (let offset = startOffset; offset <= 10; offset++) {
-            const candDt = new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + offset);
-            const candYmd = toYmd(candDt);
-            if (skippedSet.has(candYmd)) continue;
-            const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
-            const mm = String(sMin % 60).padStart(2, "0");
-            const candMs = Date.parse(`${candYmd}T${hh}:${mm}:00.000+05:30`);
-            if (candMs > nowMs && (dailyEndMs === null || candMs <= dailyEndMs)) {
-              if (bestNextOpenMs === null || candMs < bestNextOpenMs) {
-                bestNextOpenMs = candMs;
-                bestDayOffset = offset;
-                bestWinLabel =
-                  rw.startTime && rw.endTime
-                    ? `${format12HourTime(rw.startTime)} – ${format12HourTime(rw.endTime)}`
-                    : rw.startTime
-                    ? format12HourTime(rw.startTime)
-                    : "12:00 AM";
-              }
-              break;
-            }
-          }
-        });
-
-        if (bestNextOpenMs !== null) {
-          const dayText =
-            bestDayOffset === 0
-              ? "ഇന്ന്"
-              : bestDayOffset === 1
-              ? "നാളെ"
-              : formatYmdShortMl(toYmd(new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + bestDayOffset)));
-          upcomingSlots.push({
-            key: `${cycle.id || "cycle"}:daily:next`,
-            cadence: "daily",
-            targetIso: new Date(bestNextOpenMs).toISOString(),
-            titleMl: isSubmittedToday
-              ? "ഇന്നത്തെ എൻട്രി സമർപ്പിച്ചു — അടുത്ത സ്ലോട്ട്"
-              : bestDayOffset === 0
-              ? "ഇന്ന് തുറക്കാനിരിക്കുന്ന പ്രതിദിന സ്ലോട്ട്"
-              : "അടുത്ത പ്രതിദിന തർബിയ്യത്ത് സ്ലോട്ട്",
-            subtitleMl: `${dayText}${bestWinLabel ? ` · ${bestWinLabel}` : ""}`,
-            instructionMl: isSubmittedToday
-              ? "ഇന്നത്തെ തർബിയ്യത്ത് വിജയകരമായി സമർപ്പിച്ചു. അടുത്ത സ്ലോട്ട് തുറക്കുന്ന ഈ സമയത്ത് വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക."
-              : firstAvail.status === "skipped"
-              ? "ഇന്ന് അവധി ദിവസമാണ്. അടുത്ത പ്രവൃത്തി ദിവസം ഈ സ്ലോട്ട് തുറക്കുമ്പോൾ വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക."
-              : "ഈ സ്ലോട്ട് തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
-            isPostSubmitNext: isSubmittedToday,
-          });
-        }
-      }
-    }
-
-    if (bucket === "weekly" && !isOpenForAction && cycle.cadenceSchedules?.weekly?.enabled !== false) {
-      const schedWeekly = cycle.cadenceSchedules?.weekly;
-      const weeklyStartMs = parseBoundaryMs(schedWeekly?.startDate || cycleStartTarget, false);
-      const weeklyEndMs = parseBoundaryMs(schedWeekly?.endDate || cycleEndTarget, true);
-      if (weeklyStartMs !== null && nowMs < weeklyStartMs) {
-        if (cycleEndMs === null || weeklyStartMs <= cycleEndMs) {
-          upcomingSlots.push({
-            key: `${cycle.id || "cycle"}:weekly:start`,
-            cadence: "weekly",
-            targetIso: new Date(weeklyStartMs).toISOString(),
-            titleMl: "വരാനിരിക്കുന്ന ആഴ്ചതോറുമുള്ള സ്ലോട്ട്",
-            subtitleMl: `${cycle.title || "തർബിയ്യത്ത്"} · ആഴ്ചതോറും`,
-            instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് ആഴ്ചതോറുമുള്ള എൻട്രി ചെയ്യുക.",
-            isPostSubmitNext: false,
-          });
-        }
-      } else if (weeklyEndMs === null || nowMs <= weeklyEndMs) {
-        const skippedWeeks = new Set(schedWeekly?.skippedWeeks || []);
-        const currentWeekKey = getLocalPeriodKey("weekly", nowIst);
-        const isSubmittedWeek = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
-
-        let nextWeeklyOpenMs: number | null = null;
-        let nextWeeklyLabel = "";
-
-        for (let dayOffset = isSubmittedWeek ? 1 : 0; dayOffset <= 21; dayOffset++) {
-          const candDt = new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + dayOffset);
-          const candYmd = toYmd(candDt);
-          const candWeekKey = resolveActiveWeeklyPeriodKey(cycle as Partial<TarbiyahCycle>, "parent", candDt.getTime());
-          const candIsoWeekKey = getLocalPeriodKey("weekly", candDt);
-          if (isSubmittedWeek && (candWeekKey === currentWeekKey || candIsoWeekKey === currentWeekKey)) {
-            continue;
-          }
-          if (skippedWeeks.has(candIsoWeekKey) || skippedWeeks.has(candWeekKey)) continue;
-
-          const effWin = resolveWeekEffectiveWindow(cycle as Partial<TarbiyahCycle>, candWeekKey, "parent");
-          const sMin = parseHHmmMinutes(effWin.startTime) ?? 0;
-
-          let matchesStartDay = false;
-          if (effWin.startYmd && effWin.endYmd) {
-            const sYmd = effWin.startYmd <= effWin.endYmd ? effWin.startYmd : effWin.endYmd;
-            const eYmd = effWin.startYmd <= effWin.endYmd ? effWin.endYmd : effWin.startYmd;
-            matchesStartDay = candYmd === sYmd || (dayOffset === 0 && candYmd >= sYmd && candYmd <= eYmd);
-          } else {
-            const cDay = candDt.getDay();
-            const inWindowDays =
-              effWin.startDay <= effWin.endDay
-                ? cDay >= effWin.startDay && cDay <= effWin.endDay
-                : cDay >= effWin.startDay || cDay <= effWin.endDay;
-            matchesStartDay = cDay === effWin.startDay || (dayOffset === 0 && inWindowDays);
-          }
-          if (!matchesStartDay) continue;
-
-          const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
-          const mm = String(sMin % 60).padStart(2, "0");
-          const candOpenMs = Date.parse(`${candYmd}T${hh}:${mm}:00.000+05:30`);
-          if (candOpenMs > nowMs && (weeklyEndMs === null || candOpenMs <= weeklyEndMs)) {
-            nextWeeklyOpenMs = candOpenMs;
-            nextWeeklyLabel = formatWeeklyWindowSummaryMl(effWin);
-            break;
-          }
-        }
-
-        if (nextWeeklyOpenMs !== null) {
-          upcomingSlots.push({
-            key: `${cycle.id || "cycle"}:weekly:next`,
-            cadence: "weekly",
-            targetIso: new Date(nextWeeklyOpenMs).toISOString(),
-            titleMl: isSubmittedWeek
-              ? "ഈ ആഴ്ചയിലെ എൻട്രി സമർപ്പിച്ചു — അടുത്ത സ്ലോട്ട്"
-              : "വരാനിരിക്കുന്ന ആഴ്ചതോറുമുള്ള സ്ലോട്ട്",
-            subtitleMl: nextWeeklyLabel || "ആഴ്ചതോറുമുള്ള സ്ലോട്ട്",
-            instructionMl: isSubmittedWeek
-              ? "ഈ ആഴ്ചയിലെ തർബിയ്യത്ത് സമർപ്പിച്ചു. അടുത്ത സ്ലോട്ട് തുറക്കുമ്പോൾ വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക."
-              : "ആഴ്ച സ്ലോട്ട് തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
-            isPostSubmitNext: isSubmittedWeek,
-          });
-        }
-      }
-    }
-
-    if (isCustomIntervalBucket(bucket) && !isOpenForAction && cycle.cadenceSchedules?.[bucket]?.enabled !== false) {
-      const schedB = cycle.cadenceSchedules?.[bucket];
-      const bStartMs = parseBoundaryMs(schedB?.startDate || cycleStartTarget, false);
-      const bEndMs = parseBoundaryMs(schedB?.endDate || cycleEndTarget, true);
-      if (bStartMs !== null && nowMs < bStartMs) {
-        if (cycleEndMs === null || bStartMs <= cycleEndMs) {
-          upcomingSlots.push({
-            key: `${cycle.id || "cycle"}:${bucket}:start`,
-            cadence: bucket,
-            targetIso: new Date(bStartMs).toISOString(),
-            titleMl: `വരാനിരിക്കുന്ന ${getCadenceShortMl(bucket)} സ്ലോട്ട്`,
-            subtitleMl: `${cycle.title || "തർബിയ്യത്ത്"} · ${getCadenceLabelMl(bucket)}`,
-            instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
-            isPostSubmitNext: false,
-          });
-        }
-      } else if (bEndMs === null || nowMs <= bEndMs) {
-        const skippedSet = new Set(schedB?.skippedSlots || []);
-        const currentSlotRes = resolveActiveSlotForBucket(cycle, bucket, nowMs);
-        const isSubmittedCurr = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
-        const allSlots = enumerateBucketIntervalSlots(cycle, bucket);
-
-        for (const s of allSlots) {
-          if (skippedSet.has(s.slotKey)) continue;
-          if (isSubmittedCurr && currentSlotRes.slotKey === s.slotKey) continue;
-          const sMin = parseHHmmMinutes(s.startTime) ?? 0;
-          const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
-          const mm = String(sMin % 60).padStart(2, "0");
-          const candOpenMs = Date.parse(`${s.startYmd}T${hh}:${mm}:00.000+05:30`);
-          if (candOpenMs > nowMs && (bEndMs === null || candOpenMs <= bEndMs)) {
-            upcomingSlots.push({
-              key: `${cycle.id || "cycle"}:${bucket}:${s.slotKey}`,
-              cadence: bucket,
-              targetIso: new Date(candOpenMs).toISOString(),
-              titleMl: isSubmittedCurr
-                ? `${currentSlotRes.slot?.labelMl || "ഇപ്പോഴത്തെ സ്ലോട്ട്"} സമർപ്പിച്ചു — അടുത്തത് ${s.labelMl}`
-                : `വരാനിരിക്കുന്ന സ്ലോട്ട്: ${s.labelMl}`,
-              subtitleMl: `${getCadenceLabelMl(bucket)} · ${s.rangeLabel}`,
-              instructionMl: isSubmittedCurr
-                ? "ഈ സ്ലോട്ട് സമർപ്പിച്ചു. അടുത്ത സ്ലോട്ട് തുറക്കുന്ന സമയത്ത് വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക."
-                : "ഈ സ്ലോട്ട് തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
-              isPostSubmitNext: isSubmittedCurr,
-            });
-            break;
-          }
-        }
+    if (!isOpenForAction || isSubmittedNow) {
+      const nextOpen = resolveParentCadenceNextOpening(
+        cycle,
+        bucket,
+        parentQs,
+        rec,
+        studentId,
+        nowMs
+      );
+      if (nextOpen) {
+        upcomingSlots.push(nextOpen);
       }
     }
   });
@@ -2866,10 +3243,271 @@ export function computeTarbiyahHomePrioritySummary(
     isOpenNow: openCadences.length > 0,
     openPendingCount,
     openCadences,
+    submittedCadences,
     hasUnlockedEdit,
     upcomingSlots,
   };
 }
+
+export function resolveParentCadenceNextOpening(
+  cycle: (Partial<TarbiyahCycle> & {
+    parentDeadline?: string;
+    rawParentDeadline?: string;
+    parentStartDate?: string;
+    isParentWindowOpen?: boolean;
+    hasPostSubmitUnlock?: boolean;
+  }) | null | undefined,
+  bucket: TarbiyahCadenceBucketKey,
+  parentQuestions: TarbiyahQuestion[],
+  rec: Partial<StudentTarbiyahRecord> | null | undefined,
+  studentId: string,
+  nowMs: number = Date.now()
+): TarbiyahUpcomingSlotInfo | null {
+  if (!cycle) return null;
+  const sched = cycle.cadenceSchedules?.[bucket];
+  if (sched && sched.enabled === false) return null;
+
+  const cycleStartTarget = cycle.parentStartDate || cycle.startDate;
+  const cycleEndTarget = cycle.parentDeadline || (cycle as any).rawParentDeadline || cycle.endDate;
+  const cycleStartMs = parseBoundaryMs(cycleStartTarget, false);
+  const cycleEndMs = parseBoundaryMs(cycleEndTarget, true);
+  if (cycleEndMs !== null && nowMs > cycleEndMs) return null;
+
+  const isWindowClosed = cycle.isParentWindowOpen === false;
+  const catQs = (parentQuestions || []).filter(
+    (q) => q && q.enabled !== false && (q.target === "parent" || q.target === "both") && getQuestionCadenceBucket(q) === bucket
+  );
+  if (catQs.length === 0) return null;
+
+  const catEval = evaluateParentCategorySubmitLock(
+    cycle as Partial<TarbiyahCycle>,
+    parentQuestions,
+    rec,
+    studentId,
+    bucket,
+    nowMs,
+    isWindowClosed
+  );
+
+  const nowIst = getIstWallDate(nowMs);
+  const nowIstMin = nowIst.getHours() * 60 + nowIst.getMinutes();
+
+  if (bucket === "daily") {
+    const schedDaily = cycle.cadenceSchedules?.daily;
+    const dailyStartMs = parseBoundaryMs(schedDaily?.startDate || cycleStartTarget, false);
+    const dailyEndMs = parseBoundaryMs(schedDaily?.endDate || cycleEndTarget, true);
+    if (dailyStartMs !== null && nowMs < dailyStartMs) {
+      if (cycleEndMs === null || dailyStartMs <= cycleEndMs) {
+        return {
+          key: `${cycle.id || "cycle"}:daily:start`,
+          cadence: "daily",
+          targetIso: new Date(dailyStartMs).toISOString(),
+          titleMl: "വരാനിരിക്കുന്ന തർബിയ്യത്ത് സമയം",
+          subtitleMl: cycle.title || "തർബിയ്യത്ത്",
+          instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
+          isPostSubmitNext: false,
+        };
+      }
+    } else if (dailyEndMs === null || nowMs <= dailyEndMs) {
+      const skippedSet = new Set(schedDaily?.skippedDates || []);
+      const firstAvail = evaluateTarbiyahQuestionAvailability(cycle, catQs[0], "parent", nowMs);
+      const isSubmittedToday = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
+
+      let bestNextOpenMs: number | null = null;
+      let bestDayOffset = 1;
+      let bestWinLabel = "";
+
+      catQs.forEach((q) => {
+        const rw = resolveQuestionDailyWindow(cycle, q, "parent");
+        const sMin = parseHHmmMinutes(rw.startTime) ?? 0;
+        const qAvail = evaluateTarbiyahQuestionAvailability(cycle, q, "parent", nowMs);
+        if (qAvail.isOpen && !isSubmittedToday) return;
+
+        const startOffset =
+          isSubmittedToday || qAvail.status === "skipped" || nowIstMin >= sMin ? 1 : 0;
+
+        for (let offset = startOffset; offset <= 10; offset++) {
+          const candDt = new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + offset);
+          const candYmd = toYmd(candDt);
+          if (skippedSet.has(candYmd)) continue;
+          const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
+          const mm = String(sMin % 60).padStart(2, "0");
+          const candMs = Date.parse(`${candYmd}T${hh}:${mm}:00.000+05:30`);
+          if (candMs > nowMs && (dailyEndMs === null || candMs <= dailyEndMs)) {
+            if (bestNextOpenMs === null || candMs < bestNextOpenMs) {
+              bestNextOpenMs = candMs;
+              bestDayOffset = offset;
+              bestWinLabel =
+                rw.startTime && rw.endTime
+                  ? `${format12HourTime(rw.startTime)} – ${format12HourTime(rw.endTime)}`
+                  : rw.startTime
+                  ? format12HourTime(rw.startTime)
+                  : "12:00 AM";
+            }
+            break;
+          }
+        }
+      });
+
+      if (bestNextOpenMs !== null) {
+        const dayText =
+          bestDayOffset === 0
+            ? "ഇന്ന്"
+            : bestDayOffset === 1
+            ? "നാളെ"
+            : formatYmdShortMl(toYmd(new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + bestDayOffset)));
+        return {
+          key: `${cycle.id || "cycle"}:daily:next`,
+          cadence: "daily",
+          targetIso: new Date(bestNextOpenMs).toISOString(),
+          titleMl: isSubmittedToday
+            ? "ഇന്നത്തെ എൻട്രി സമർപ്പിച്ചു — അടുത്ത സമയം"
+            : bestDayOffset === 0
+            ? "ഇന്ന് തുറക്കാനിരിക്കുന്ന എൻട്രി"
+            : "അടുത്ത തർബിയ്യത്ത് എൻട്രി",
+          subtitleMl: `${dayText}${bestWinLabel ? ` · ${bestWinLabel}` : ""}`,
+          instructionMl: isSubmittedToday
+            ? "ഇന്നത്തെ തർബിയ്യത്ത് വിജയകരമായി സമർപ്പിച്ചു. അടുത്ത എൻട്രി തുറക്കുന്ന ഈ സമയത്ത് വീണ്ടും ഈ പേജിൽ വന്ന് രേഖപ്പെടുത്തുക."
+            : firstAvail.status === "skipped"
+            ? "ഇന്ന് അവധി ദിവസമാണ്. അടുത്ത പ്രവൃത്തി ദിവസം എൻട്രി തുറക്കുമ്പോൾ വീണ്ടും ഈ പേജിൽ വന്ന് രേഖപ്പെടുത്തുക."
+            : "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
+          isPostSubmitNext: isSubmittedToday,
+        };
+      }
+    }
+  }
+
+  if (bucket === "weekly") {
+    const schedWeekly = cycle.cadenceSchedules?.weekly;
+    const weeklyStartMs = parseBoundaryMs(schedWeekly?.startDate || cycleStartTarget, false);
+    const weeklyEndMs = parseBoundaryMs(schedWeekly?.endDate || cycleEndTarget, true);
+    if (weeklyStartMs !== null && nowMs < weeklyStartMs) {
+      if (cycleEndMs === null || weeklyStartMs <= cycleEndMs) {
+        return {
+          key: `${cycle.id || "cycle"}:weekly:start`,
+          cadence: "weekly",
+          targetIso: new Date(weeklyStartMs).toISOString(),
+          titleMl: "വരാനിരിക്കുന്ന തർബിയ്യത്ത് എൻട്രി",
+          subtitleMl: cycle.title || "തർബിയ്യത്ത്",
+          instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക.",
+          isPostSubmitNext: false,
+        };
+      }
+    } else if (weeklyEndMs === null || nowMs <= weeklyEndMs) {
+      const skippedWeeks = new Set(schedWeekly?.skippedWeeks || []);
+      const currentWeekKey = getLocalPeriodKey("weekly", nowIst);
+      const isSubmittedWeek = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
+
+      let nextWeeklyOpenMs: number | null = null;
+      let nextWeeklyLabel = "";
+
+      for (let dayOffset = isSubmittedWeek ? 1 : 0; dayOffset <= 21; dayOffset++) {
+        const candDt = new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + dayOffset);
+        const candYmd = toYmd(candDt);
+        const candWeekKey = resolveActiveWeeklyPeriodKey(cycle as Partial<TarbiyahCycle>, "parent", candDt.getTime());
+        const candIsoWeekKey = getLocalPeriodKey("weekly", candDt);
+        if (isSubmittedWeek && (candWeekKey === currentWeekKey || candIsoWeekKey === currentWeekKey)) {
+          continue;
+        }
+        if (skippedWeeks.has(candIsoWeekKey) || skippedWeeks.has(candWeekKey)) continue;
+
+        const effWin = resolveWeekEffectiveWindow(cycle as Partial<TarbiyahCycle>, candWeekKey, "parent");
+        const sMin = parseHHmmMinutes(effWin.startTime) ?? 0;
+
+        let matchesStartDay = false;
+        if (effWin.startYmd && effWin.endYmd) {
+          const sYmd = effWin.startYmd <= effWin.endYmd ? effWin.startYmd : effWin.endYmd;
+          const eYmd = effWin.startYmd <= effWin.endYmd ? effWin.endYmd : effWin.startYmd;
+          matchesStartDay = candYmd === sYmd || (dayOffset === 0 && candYmd >= sYmd && candYmd <= eYmd);
+        } else {
+          const cDay = candDt.getDay();
+          const inWindowDays =
+            effWin.startDay <= effWin.endDay
+              ? cDay >= effWin.startDay && cDay <= effWin.endDay
+              : cDay >= effWin.startDay || cDay <= effWin.endDay;
+          matchesStartDay = cDay === effWin.startDay || (dayOffset === 0 && inWindowDays);
+        }
+        if (!matchesStartDay) continue;
+
+        const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
+        const mm = String(sMin % 60).padStart(2, "0");
+        const candOpenMs = Date.parse(`${candYmd}T${hh}:${mm}:00.000+05:30`);
+        if (candOpenMs > nowMs && (weeklyEndMs === null || candOpenMs <= weeklyEndMs)) {
+          nextWeeklyOpenMs = candOpenMs;
+          nextWeeklyLabel = formatWeeklyWindowSummaryMl(effWin);
+          break;
+        }
+      }
+
+      if (nextWeeklyOpenMs !== null) {
+        return {
+          key: `${cycle.id || "cycle"}:weekly:next`,
+          cadence: "weekly",
+          targetIso: new Date(nextWeeklyOpenMs).toISOString(),
+          titleMl: isSubmittedWeek
+            ? "എൻട്രി സമർപ്പിച്ചു — അടുത്ത സമയം"
+            : "വരാനിരിക്കുന്ന തർബിയ്യത്ത് എൻട്രി",
+          subtitleMl: nextWeeklyLabel || "നിശ്ചിത സമയം",
+          instructionMl: isSubmittedWeek
+            ? "എൻട്രി സമർപ്പിച്ചു. അടുത്ത സമയം തുറക്കുമ്പോൾ വീണ്ടും ഈ പേജിൽ വന്ന് രേഖപ്പെടുത്തുക."
+            : "നിശ്ചിത സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
+          isPostSubmitNext: isSubmittedWeek,
+        };
+      }
+    }
+  }
+
+  if (isCustomIntervalBucket(bucket)) {
+    const schedB = cycle.cadenceSchedules?.[bucket];
+    const bStartMs = parseBoundaryMs(schedB?.startDate || cycleStartTarget, false);
+    const bEndMs = parseBoundaryMs(schedB?.endDate || cycleEndTarget, true);
+    if (bStartMs !== null && nowMs < bStartMs) {
+      if (cycleEndMs === null || bStartMs <= cycleEndMs) {
+        return {
+          key: `${cycle.id || "cycle"}:${bucket}:start`,
+          cadence: bucket,
+          targetIso: new Date(bStartMs).toISOString(),
+          titleMl: "വരാനിരിക്കുന്ന തർബിയ്യത്ത് എൻട്രി",
+          subtitleMl: cycle.title || "തർബിയ്യത്ത്",
+          instructionMl: "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
+          isPostSubmitNext: false,
+        };
+      }
+    } else if (bEndMs === null || nowMs <= bEndMs) {
+      const skippedSet = new Set(schedB?.skippedSlots || []);
+      const currentSlotRes = resolveActiveSlotForBucket(cycle, bucket, nowMs);
+      const isSubmittedCurr = Boolean(catEval.isSubmittedForPeriod && !catEval.hasPostSubmitUnlock);
+      const allSlots = enumerateBucketIntervalSlots(cycle, bucket);
+
+      for (const s of allSlots) {
+        if (skippedSet.has(s.slotKey)) continue;
+        if (isSubmittedCurr && currentSlotRes.slotKey === s.slotKey) continue;
+        const sMin = parseHHmmMinutes(s.startTime) ?? 0;
+        const hh = String(Math.floor(sMin / 60)).padStart(2, "0");
+        const mm = String(Math.floor(sMin % 60)).padStart(2, "0");
+        const candOpenMs = Date.parse(`${s.startYmd}T${hh}:${mm}:00.000+05:30`);
+        if (candOpenMs > nowMs && (bEndMs === null || candOpenMs <= bEndMs)) {
+          return {
+            key: `${cycle.id || "cycle"}:${bucket}:${s.slotKey}`,
+            cadence: bucket,
+            targetIso: new Date(candOpenMs).toISOString(),
+            titleMl: isSubmittedCurr
+              ? "എൻട്രി സമർപ്പിച്ചു — അടുത്ത സമയം"
+              : "വരാനിരിക്കുന്ന തർബിയ്യത്ത് എൻട്രി",
+            subtitleMl: s.rangeLabel,
+            instructionMl: isSubmittedCurr
+              ? "ഈ ഘട്ടം സമർപ്പിച്ചു. അടുത്ത സമയം തുറക്കുമ്പോൾ വീണ്ടും ഈ പേജിൽ വന്ന് എൻട്രി ചെയ്യുക."
+              : "ഈ സമയം തുറന്ന ഉടൻ വീണ്ടും ഈ പേജിൽ വന്ന് തർബിയ്യത്ത് എൻട്രി ചെയ്യുക.",
+            isPostSubmitNext: isSubmittedCurr,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 
 export function formatLocalWallIso(ms: number): string {
   const d = new Date(ms);
@@ -2977,7 +3615,7 @@ export function resolveParentCadenceUrgentCountdown(
     }
     return {
       targetIso: !Number.isNaN(candMs) ? formatLocalWallIso(candMs) : overallEndRaw || null,
-      labelMl: "ഈ ആഴ്ചത്തെ സമയം അവസാനിക്കാൻ:",
+      labelMl: "സമയം അവസാനിക്കാൻ:",
       windowInfoMl: formatWeeklyWindowSummaryMl(effWin),
       overallEndText: overallEndRaw,
     };
@@ -2994,7 +3632,7 @@ export function resolveParentCadenceUrgentCountdown(
     }
     return {
       targetIso: !Number.isNaN(candMs) ? formatLocalWallIso(candMs) : overallEndRaw || null,
-      labelMl: `${activeSlotForCat.labelMl} അവസാനിക്കാൻ:`,
+      labelMl: "സമയം അവസാനിക്കാൻ:",
       windowInfoMl: activeSlotForCat.rangeLabel,
       overallEndText: overallEndRaw,
     };
@@ -3008,11 +3646,197 @@ export function resolveParentCadenceUrgentCountdown(
   };
 }
 
+export function isTarbiyahQuestionMultiDayFlexible(
+  qOrBucket: Partial<TarbiyahQuestion> | TarbiyahCadenceBucketKey | null | undefined
+): boolean {
+  if (!qOrBucket) return false;
+  const bucket =
+    typeof qOrBucket === "string"
+      ? (qOrBucket as TarbiyahCadenceBucketKey)
+      : getQuestionCadenceBucket(qOrBucket);
+  return bucket !== "daily";
+}
+
+export function resolveQuestionWindowClosingMs(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  question: Partial<TarbiyahQuestion>,
+  avail?: TarbiyahCadenceAvailability | null,
+  side: "parent" | "teacher" = "parent",
+  nowMs: number = Date.now()
+): number | null {
+  const bucket = getQuestionCadenceBucket(question);
+  const sched = cycle?.cadenceSchedules?.[bucket];
+  const overallEndRaw =
+    sched?.endDate ||
+    (side === "parent" ? (cycle as any)?.parentDeadline : (cycle as any)?.teacherDeadline) ||
+    cycle?.endDate;
+  const overallEndMs = parseBoundaryMs(overallEndRaw, true);
+
+  let candMs: number | null = null;
+  const specialWin = resolveQuestionSpecialWindow(question, side);
+  if (specialWin?.endAt) {
+    candMs = parseBoundaryMs(specialWin.endAt, true);
+  } else if (avail?.activeSlot?.endYmd) {
+    const endTime = avail.activeSlot.endTime || "23:59";
+    const [hhStr, mmStr] = endTime.split(":");
+    const parsed = Date.parse(
+      `${avail.activeSlot.endYmd}T${String(Number(hhStr) || 23).padStart(2, "0")}:${String(
+        Number(mmStr) || 59
+      ).padStart(2, "0")}:59.000+05:30`
+    );
+    if (!Number.isNaN(parsed)) candMs = parsed;
+  } else if (bucket === "weekly") {
+    const weekKey = resolveActiveWeeklyPeriodKey(cycle, side, nowMs);
+    const effWin = resolveWeekEffectiveWindow(cycle, weekKey, side);
+    let targetYmd = effWin.endYmd;
+    if (!targetYmd) {
+      const weeks = enumerateProgramWeeks(
+        sched?.startDate || cycle?.startDate,
+        sched?.endDate || cycle?.endDate
+      );
+      const nowIst = getIstWallDate(nowMs);
+      const curSlot = weeks.find((w) => w.weekKey === weekKey) || {
+        weekKey,
+        index: 1,
+        startYmd: getLocalPeriodKey("daily", nowIst),
+        endYmd: getLocalPeriodKey("daily", nowIst),
+        labelMl: "",
+        rangeLabel: "",
+      };
+      targetYmd = computeDefaultWeekDatesForSlot(curSlot, effWin.startDay, effWin.endDay).endYmd;
+    }
+    const endTime = effWin.endTime || "23:59";
+    const [hhStr, mmStr] = endTime.split(":");
+    const parsed = Date.parse(
+      `${targetYmd}T${String(Number(hhStr) || 23).padStart(2, "0")}:${String(
+        Number(mmStr) || 59
+      ).padStart(2, "0")}:59.000+05:30`
+    );
+    if (!Number.isNaN(parsed)) candMs = parsed;
+  } else if (bucket === "daily") {
+    const nowIst = getIstWallDate(nowMs);
+    const todayYmd = getLocalPeriodKey("daily", nowIst);
+    const tomorrowYmd = toYmd(new Date(nowIst.getFullYear(), nowIst.getMonth(), nowIst.getDate() + 1));
+    const rw = resolveQuestionDailyWindow(cycle, question, side);
+    if (rw.startTime && rw.endTime) {
+      const sMin = parseHHmmMinutes(rw.startTime);
+      const eMin = parseHHmmMinutes(rw.endTime);
+      if (sMin !== null && eMin !== null) {
+        const nowMin = nowIst.getHours() * 60 + nowIst.getMinutes();
+        const targetYmd = sMin > eMin && nowMin >= sMin ? tomorrowYmd : todayYmd;
+        const [hhStr, mmStr] = rw.endTime.split(":");
+        const parsed = Date.parse(
+          `${targetYmd}T${String(Number(hhStr) || 0).padStart(2, "0")}:${String(
+            Number(mmStr) || 0
+          ).padStart(2, "0")}:59.000+05:30`
+        );
+        if (!Number.isNaN(parsed)) candMs = parsed;
+      }
+    }
+    if (candMs === null) {
+      const midnightMs = Date.parse(`${todayYmd}T23:59:59.000+05:30`);
+      if (!Number.isNaN(midnightMs)) candMs = midnightMs;
+    }
+  } else if (avail?.endDate) {
+    candMs = parseBoundaryMs(avail.endDate, true);
+  }
+
+  if (candMs !== null && overallEndMs !== null && overallEndMs < candMs) {
+    return overallEndMs;
+  }
+  return candMs !== null ? candMs : overallEndMs;
+}
+
+export function formatQuestionRemainingReminderMl(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  question: Partial<TarbiyahQuestion>,
+  avail: TarbiyahCadenceAvailability | null | undefined,
+  side: "parent" | "teacher" = "parent",
+  submittedCurrent: boolean = false,
+  nowMs: number = Date.now()
+): { textMl: string; isUrgentLastDay: boolean } | null {
+  if (!avail?.isOpen) return null;
+  if (!isTarbiyahQuestionMultiDayFlexible(question)) return null;
+
+  const closingMs = resolveQuestionWindowClosingMs(cycle, question, avail, side, nowMs);
+  if (closingMs === null) {
+    return {
+      textMl: submittedCurrent
+        ? "രേഖപ്പെടുത്തി ✓ · സമയം കഴിയുംവരെ തിരുത്താം"
+        : "ഓപ്ഷണൽ · സമയം കഴിയുംവരെ സമർപ്പിക്കാം",
+      isUrgentLastDay: false,
+    };
+  }
+  if (closingMs <= nowMs) return null;
+
+  const todayIst = getIstWallDate(nowMs);
+  const closeIst = getIstWallDate(closingMs);
+  const todayMidnight = Date.UTC(todayIst.getFullYear(), todayIst.getMonth(), todayIst.getDate());
+  const closeMidnight = Date.UTC(closeIst.getFullYear(), closeIst.getMonth(), closeIst.getDate());
+  const daysDiff = Math.round((closeMidnight - todayMidnight) / 86400000);
+
+  if (daysDiff >= 2) {
+    return {
+      textMl: submittedCurrent
+        ? `രേഖപ്പെടുത്തി ✓ · ${daysDiff} ദിവസം കൂടി തിരുത്താം`
+        : `ഓപ്ഷണൽ · ${daysDiff} ദിവസം കൂടി ബാക്കി`,
+      isUrgentLastDay: false,
+    };
+  }
+  if (daysDiff === 1) {
+    return {
+      textMl: submittedCurrent
+        ? "രേഖപ്പെടുത്തി ✓ · നാളെ വരെ തിരുത്താം"
+        : "ഓപ്ഷണൽ · നാളെ അവസാന ദിവസം (1 ദിവസം ബാക്കി)",
+      isUrgentLastDay: false,
+    };
+  }
+
+  const hoursLeft = Math.max(1, Math.ceil((closingMs - nowMs) / 3600000));
+  return {
+    textMl: submittedCurrent
+      ? `രേഖപ്പെടുത്തി ✓ · ഇന്ന് ${hoursLeft} മണിക്കൂർ കൂടി തിരുത്താം`
+      : `അവസാന ദിവസം · ${hoursLeft} മണിക്കൂർ കൂടി ബാക്കി`,
+    isUrgentLastDay: true,
+  };
+}
+
+export function resolveParentUnifiedUrgentCountdown(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  openItems: PartitionedQuestionItem[],
+  fallbackDeadlineText?: string,
+  nowMs: number = Date.now()
+): ParentUrgentCountdownInfo {
+  const overallEndRaw = fallbackDeadlineText || (cycle as any)?.parentDeadline || cycle?.endDate;
+  const overallEndMs = parseBoundaryMs(overallEndRaw, true);
+
+  let bestEndMs: number | null = null;
+  (openItems || []).forEach((item) => {
+    if (!item.avail.isOpen) return;
+    const cMs = resolveQuestionWindowClosingMs(cycle, item.q, item.avail, "parent", nowMs);
+    if (cMs !== null && cMs > nowMs && (bestEndMs === null || cMs < bestEndMs)) {
+      bestEndMs = cMs;
+    }
+  });
+
+  if (bestEndMs !== null && overallEndMs !== null && overallEndMs < bestEndMs) {
+    bestEndMs = overallEndMs;
+  }
+
+  return {
+    targetIso: bestEndMs !== null ? formatLocalWallIso(bestEndMs) : overallEndRaw || null,
+    labelMl: "സമയം അവസാനിക്കാൻ:",
+    windowInfoMl: bestEndMs !== null ? formatBoundaryDateTimeShortMl(formatLocalWallIso(bestEndMs)) : "",
+    overallEndText: overallEndRaw,
+  };
+}
+
 export type ParentProgramDayStatus =
   | "today_completed"
   | "today_pending"
   | "completed"
   | "holiday"
+  | "locked"
   | "missed"
   | "upcoming";
 
@@ -3023,7 +3847,12 @@ export interface ParentProgramDayCell extends ProgramDaySlot {
   isPast: boolean;
   isFuture: boolean;
   isHoliday: boolean;
+  isLockedBySadar?: boolean;
+  dateLockScope?: TarbiyahDateLockScope | null;
   hasParentSubmission: boolean;
+  dailyAnsweredCount: number;
+  dailyTotalCount: number;
+  hasMissingDailyQuestions: boolean;
   parentPoints: number;
   parentMaxPoints: number;
   teacherPoints: number | null;
@@ -3036,6 +3865,7 @@ export interface ParentProgramCalendarSummary {
   totalDays: number;
   attendedDays: number;
   holidayDays: number;
+  lockedDays?: number;
   missedDays: number;
   upcomingCount: number;
   totalParentPointsSoFar: number;
@@ -3070,7 +3900,7 @@ export function buildParentProgramDayCalendar(
 
   const sched = cycle?.cadenceSchedules?.daily;
   const rawStart = sched?.startDate || cycle?.parentStartDate || cycle?.startDate || todayYmd;
-  const rawEnd = sched?.endDate || cycle?.rawParentDeadline || cycle?.parentDeadline || cycle?.endDate;
+  const rawEnd = sched?.endDate || cycle?.endDate || cycle?.rawParentDeadline || cycle?.parentDeadline;
   const baseDays = enumerateProgramDays(rawStart, rawEnd);
 
   const skippedDates = new Set(sched?.skippedDates || []);
@@ -3098,6 +3928,7 @@ export function buildParentProgramDayCalendar(
   let runningTeacher = 0;
   let attendedDays = 0;
   let holidayDays = 0;
+  let lockedDays = 0;
   let missedDays = 0;
   let upcomingCount = 0;
 
@@ -3108,9 +3939,16 @@ export function buildParentProgramDayCalendar(
     const isPast = slot.ymd < todayYmd;
     const isFuture = slot.ymd > todayYmd;
     const isHoliday = skippedDates.has(slot.ymd);
+    const dateLock = evaluateDateLockStatus(cycle, slot.ymd, "parent");
+    const isLockedBySadar = dateLock.isLocked;
 
     const parentDayMap = rec?.periodLogs?.parent?.[slot.ymd];
     const hasParentSubmission = Boolean(parentDayMap && Object.keys(parentDayMap).length > 0);
+    const dailyAnsweredCount = parentDayMap && dailyParentQs.length > 0
+      ? dailyParentQs.filter((q) => parentDayMap[q.id] && typeof parentDayMap[q.id].score === "number").length
+      : (hasParentSubmission ? 1 : 0);
+    const hasMissingDailyQuestions = dailyParentQs.length > 0 && dailyAnsweredCount < dailyParentQs.length;
+
     const parentPoints = parentDayMap
       ? Number(
           Object.values(parentDayMap)
@@ -3141,16 +3979,23 @@ export function buildParentProgramDayCalendar(
     if (isHoliday) {
       status = "holiday";
       holidayDays++;
+    } else if (isLockedBySadar) {
+      lockedDays++;
+      if (hasParentSubmission && !hasMissingDailyQuestions) {
+        status = isToday ? "today_completed" : "completed";
+      } else {
+        status = "locked";
+      }
     } else if (isToday) {
-      status = hasParentSubmission ? "today_completed" : "today_pending";
+      status = hasParentSubmission && !hasMissingDailyQuestions ? "today_completed" : "today_pending";
     } else if (isFuture) {
       status = "upcoming";
       upcomingCount++;
-    } else if (hasParentSubmission) {
+    } else if (hasParentSubmission && !hasMissingDailyQuestions) {
       status = "completed";
     } else {
       status = "missed";
-      missedDays++;
+      if (!hasParentSubmission) missedDays++;
     }
 
     return {
@@ -3162,7 +4007,12 @@ export function buildParentProgramDayCalendar(
       isPast,
       isFuture,
       isHoliday,
+      isLockedBySadar,
+      dateLockScope: dateLock.scope,
       hasParentSubmission,
+      dailyAnsweredCount,
+      dailyTotalCount: dailyParentQs.length,
+      hasMissingDailyQuestions,
       parentPoints,
       parentMaxPoints: dailyParentMax,
       teacherPoints,
@@ -3192,6 +4042,7 @@ export function buildParentProgramDayCalendar(
       totalDays: days.length,
       attendedDays,
       holidayDays,
+      lockedDays,
       missedDays,
       upcomingCount,
       totalParentPointsSoFar,
@@ -3199,6 +4050,32 @@ export function buildParentProgramDayCalendar(
       totalCombinedPointsSoFar,
     },
   };
+}
+
+export function getUsthadMissedDaysForStudentRecord(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  teacherQuestions: TarbiyahQuestion[],
+  rec: Partial<StudentTarbiyahRecord> | null | undefined,
+  termBounds: CycleTermDateBounds
+): string[] {
+  if (!cycle || teacherQuestions.length === 0) return [];
+  const sched = cycle.cadenceSchedules?.daily;
+  const skippedDates = new Set(sched?.skippedDates || []);
+  const baseDays = enumerateProgramDays(termBounds.startYmd, termBounds.maxEditableYmd);
+  const missedYmds: string[] = [];
+
+  baseDays.forEach((slot) => {
+    if (slot.ymd >= termBounds.todayYmd || skippedDates.has(slot.ymd)) return;
+    if (evaluateDateLockStatus(cycle, slot.ymd, "teacher").isLocked) return;
+    const teacherDayMap = rec?.periodLogs?.teacher?.[slot.ymd];
+    const answeredCount = teacherDayMap
+      ? teacherQuestions.filter((q) => teacherDayMap[q.id] && typeof teacherDayMap[q.id].score === "number").length
+      : 0;
+    if (answeredCount < teacherQuestions.length) {
+      missedYmds.push(slot.ymd);
+    }
+  });
+  return missedYmds;
 }
 
 export interface ParentDayInactiveQuestionItem {
@@ -3209,6 +4086,8 @@ export interface ParentDayInactiveQuestionItem {
   isHolidayOrSkipped: boolean;
   parentSubmitted: boolean;
   parentScore: number | null;
+  parentSelectedChecklist?: string[];
+  parentNamazDetail?: TarbiyahNamazDetailRecord;
   parentMax: number;
   bonusChecked: boolean;
   teacherScore: number | null;
@@ -3318,12 +4197,17 @@ export function buildParentDayInactivePreviewQuestions(
     }
 
     if (!appliesOnDay) return;
+    if (bucket === "daily" && dailySkipped) return;
+    if (bucket === "weekly" && weeklySkipped) return;
+    if (isCustomIntervalBucket(bucket) && isHolidayOrSkipped) return;
 
     const bMax = computeQuestionBonusMaxPoints(q);
     const parentMax = computeQuestionBaseMaxPoints(q) + bMax;
 
     let parentSubmitted = false;
     let parentScore: number | null = null;
+    let parentSelectedChecklist: string[] | undefined = undefined;
+    let parentNamazDetail: TarbiyahNamazDetailRecord | undefined = undefined;
     let bonusChecked = false;
 
     if (isPeriodicBucket(bucket)) {
@@ -3331,12 +4215,18 @@ export function buildParentDayInactivePreviewQuestions(
       if (pEntry) {
         parentSubmitted = true;
         parentScore = Number(((Number(pEntry.score) || 0) + (Number(pEntry.bonusScore) || 0)).toFixed(2));
+        parentSelectedChecklist = Array.isArray(pEntry.selectedChecklist) ? pEntry.selectedChecklist : undefined;
+        parentNamazDetail = pEntry.namazDetail;
         bonusChecked = (Number(pEntry.bonusScore) || 0) > 0;
       }
     } else if (typeof rec?.parentScores?.[q.id] === "number") {
       parentSubmitted = true;
       const bVal = Number(rec?.parentBonusScores?.[q.id]) || 0;
       parentScore = Number(((Number(rec.parentScores[q.id]) || 0) + bVal).toFixed(2));
+      parentSelectedChecklist = Array.isArray(rec?.parentChecklistSelections?.[q.id])
+        ? rec.parentChecklistSelections[q.id]
+        : undefined;
+      parentNamazDetail = rec?.parentNamazDetails?.[q.id];
       bonusChecked = bVal > 0;
     }
 
@@ -3362,6 +4252,8 @@ export function buildParentDayInactivePreviewQuestions(
       isHolidayOrSkipped,
       parentSubmitted,
       parentScore,
+      parentSelectedChecklist,
+      parentNamazDetail,
       parentMax,
       bonusChecked,
       teacherScore,
@@ -3372,3 +4264,252 @@ export function buildParentDayInactivePreviewQuestions(
   return items;
 }
 
+// --- Preserved local workspace exports ---
+export function getIsoWeekBoundsYmd(weekKey: string): { startYmd: string; endYmd: string } | null {
+  const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || "").trim());
+  if (!m) return null;
+  const isoYear = Number(m[1]);
+  const isoWeek = Number(m[2]);
+  if (!Number.isFinite(isoYear) || !Number.isFinite(isoWeek) || isoWeek < 1 || isoWeek > 53) {
+    return null;
+  }
+  const jan4 = new Date(isoYear, 0, 4);
+  const jan4IsoDay = jan4.getDay() || 7;
+  const week1Monday = new Date(isoYear, 0, 4 - (jan4IsoDay - 1));
+  const targetMonday = new Date(
+    week1Monday.getFullYear(),
+    week1Monday.getMonth(),
+    week1Monday.getDate() + (isoWeek - 1) * 7
+  );
+  const targetSunday = new Date(
+    targetMonday.getFullYear(),
+    targetMonday.getMonth(),
+    targetMonday.getDate() + 6
+  );
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { startYmd: fmt(targetMonday), endYmd: fmt(targetSunday) };
+}
+
+export function resolvePeriodKeyDateBounds(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  periodKey: string
+): { startYmd: string; endYmd: string } | null {
+  const pk = String(periodKey || "").trim();
+  if (!pk) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pk)) {
+    return { startYmd: pk, endYmd: pk };
+  }
+  if (/^\d{4}-W\d{2}$/.test(pk)) {
+    const ovMap = cycle?.cadenceSchedules?.weekly?.weekOverrides?.[pk];
+    const candStart = ovMap?.parent?.startYmd || ovMap?.teacher?.startYmd;
+    const candEnd = ovMap?.parent?.endYmd || ovMap?.teacher?.endYmd;
+    if (candStart && candEnd) {
+      return candStart <= candEnd ? { startYmd: candStart, endYmd: candEnd } : { startYmd: candEnd, endYmd: candStart };
+    }
+    return getIsoWeekBoundsYmd(pk);
+  }
+  const bucket = resolvePeriodKeyBucket(pk);
+  if (bucket && isCustomIntervalBucket(bucket)) {
+    const slots = enumerateBucketIntervalSlots(cycle, bucket);
+    const hit = slots.find((s) => s.slotKey === pk);
+    if (hit) {
+      return { startYmd: hit.startYmd, endYmd: hit.endYmd };
+    }
+    if (bucket === "monthly" && /^\d{4}-\d{2}$/.test(pk)) {
+      const [yStr, mStr] = pk.split("-");
+      const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
+      return { startYmd: `${pk}-01`, endYmd: `${pk}-${String(lastDay).padStart(2, "0")}` };
+    }
+  }
+  if (pk === "term") {
+    const s = String(cycle?.startDate || "").slice(0, 10);
+    const e = String(cycle?.endDate || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && /^\d{4}-\d{2}-\d{2}$/.test(e)) {
+      return s <= e ? { startYmd: s, endYmd: e } : { startYmd: e, endYmd: s };
+    }
+  }
+  return null;
+}
+
+export function doesPeriodKeyOverlapDateRange(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  periodKey: string,
+  fromDateRaw?: string | null,
+  toDateRaw?: string | null
+): boolean {
+  const fromYmd = String(fromDateRaw || "").trim().slice(0, 10);
+  const toYmd = String(toDateRaw || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) {
+    return false;
+  }
+  const s = fromYmd <= toYmd ? fromYmd : toYmd;
+  const e = fromYmd <= toYmd ? toYmd : fromYmd;
+  if (periodKey === "term") {
+    const cycEnd = String(cycle?.endDate || "").trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cycEnd)) {
+      return e >= cycEnd;
+    }
+    return false;
+  }
+  const bounds = resolvePeriodKeyDateBounds(cycle, periodKey);
+  if (!bounds) return false;
+  return bounds.startYmd <= e && bounds.endYmd >= s;
+}
+
+export function getMatchingPublishLockCheckpoint(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKeyOrYmd: string | null | undefined
+): TarbiyahPublishCheckpoint | null {
+  if (!cycle || !periodKeyOrYmd) return null;
+  const history = Array.isArray(cycle.publishHistory) ? cycle.publishHistory : [];
+  if (history.length === 0) return null;
+  const normCls = classLevel ? normalizeTarbiyahClassName(classLevel) : "";
+  const pk = String(periodKeyOrYmd).trim();
+
+  for (let i = history.length - 1; i >= 0; i--) {
+    const cp = history[i];
+    if (!cp || cp.isLocked === false) continue;
+    const fromYmd = String(cp.fromDate || "").trim().slice(0, 10);
+    const toYmd = String(cp.toDate || "").trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(toYmd)) continue;
+    const cpCls = String(cp.classLevel || "ALL").trim();
+    const classMatches =
+      !normCls ||
+      cpCls === "ALL" ||
+      normalizeTarbiyahClassName(cpCls) === normCls;
+    if (!classMatches) continue;
+    if (doesPeriodKeyOverlapDateRange(cycle, pk, fromYmd, toYmd)) {
+      return cp;
+    }
+  }
+  return null;
+}
+
+export function isTarbiyahPeriodPublishLocked(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKeyOrYmd: string | null | undefined
+): boolean {
+  return Boolean(getMatchingPublishLockCheckpoint(cycle, classLevel, periodKeyOrYmd));
+}
+
+export function isTarbiyahPeriodBackdatedEditable(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  classLevel: string | null | undefined,
+  periodKey: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!cycle || cycle.allowBackdatedEntries === false || !periodKey) return false;
+  if (isTarbiyahPeriodPublishLocked(cycle, classLevel, periodKey)) return false;
+
+  const pk = String(periodKey).trim();
+  const bucket = resolvePeriodKeyBucket(pk);
+  if (!bucket || bucket === "term") return false;
+
+  const todayYmd = getLocalPeriodKey("daily", getIstWallDate(nowMs));
+  const rawStart = String(cycle.parentStartDate || cycle.startDate || "").slice(0, 10);
+  const rawEnd = String(cycle.parentDeadline || cycle.endDate || "").slice(0, 10);
+  const maxAllowedYmd = rawEnd && /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) && rawEnd < todayYmd ? rawEnd : todayYmd;
+
+  if (bucket === "daily") {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pk)) return false;
+    if (pk > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && pk < rawStart) return false;
+    const skipped = cycle.cadenceSchedules?.daily?.skippedDates || [];
+    return !skipped.includes(pk);
+  }
+
+  if (bucket === "weekly") {
+    const skipped = cycle.cadenceSchedules?.weekly?.skippedWeeks || [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
+    if (!bounds) return false;
+    if (bounds.startYmd > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+
+  if (isCustomIntervalBucket(bucket)) {
+    const skipped = cycle.cadenceSchedules?.[bucket]?.skippedSlots || [];
+    if (skipped.includes(pk)) return false;
+    const bounds = resolvePeriodKeyDateBounds(cycle, pk);
+    if (!bounds) return false;
+    if (bounds.startYmd > maxAllowedYmd) return false;
+    if (rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) && bounds.endYmd < rawStart) return false;
+    return true;
+  }
+
+  return false;
+}
+
+export interface ActiveUnlockOverrideMatch {
+  source: "student" | "class";
+  unlockedAt: string;
+  unlockedAtMs: number;
+  until?: string;
+  unlockedByName?: string;
+  targetPeriodKey?: string;
+}
+
+export function getActiveUnlockOverridesForStudent(
+  cycle: Partial<TarbiyahCycle> | null | undefined,
+  studentId: string,
+  classLevel?: string | null,
+  nowMs: number = Date.now()
+): ActiveUnlockOverrideMatch[] {
+  if (!cycle) return [];
+  const candidates: ActiveUnlockOverrideMatch[] = [];
+
+  const checkEntry = (
+    source: "student" | "class",
+    ov:
+      | {
+          isOpen?: boolean;
+          unlockedAt?: string;
+          unlockedUntil?: string;
+          extendedUntil?: string;
+          unlockedByName?: string;
+          targetPeriodKey?: string;
+        }
+      | undefined
+  ) => {
+    if (!ov) return;
+    if (source === "class" && ov.isOpen === false) return;
+    if (!ov.unlockedAt) return;
+    const until = ov.unlockedUntil || ov.extendedUntil;
+    if (until) {
+      const untilMs = parseBoundaryMs(until, true);
+      if (untilMs !== null && nowMs > untilMs) return;
+    }
+    const unlockedAtMs = Date.parse(ov.unlockedAt);
+    if (Number.isNaN(unlockedAtMs)) return;
+    const cleanTargetPk = typeof ov.targetPeriodKey === "string" ? ov.targetPeriodKey.trim() : "";
+    if (cleanTargetPk && isTarbiyahPeriodPublishLocked(cycle, classLevel, cleanTargetPk)) {
+      return;
+    }
+    candidates.push({
+      source,
+      unlockedAt: ov.unlockedAt,
+      unlockedAtMs,
+      ...(until ? { until } : {}),
+      ...(ov.unlockedByName ? { unlockedByName: ov.unlockedByName } : {}),
+      ...(cleanTargetPk ? { targetPeriodKey: cleanTargetPk } : {}),
+    });
+  };
+
+  if (studentId && cycle.unlockedParentStudentIds?.[studentId]) {
+    checkEntry("student", cycle.unlockedParentStudentIds[studentId]);
+  }
+  if (classLevel && cycle.classParentOverrides) {
+    const rawCls = String(classLevel).trim();
+    const normCls = normalizeTarbiyahClassName(rawCls);
+    const clsOv = cycle.classParentOverrides[normCls] || cycle.classParentOverrides[rawCls];
+    if (clsOv) {
+      checkEntry("class", clsOv);
+    }
+  }
+
+  return candidates.sort((a, b) => b.unlockedAtMs - a.unlockedAtMs);
+}
