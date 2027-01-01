@@ -1520,6 +1520,30 @@ ${usthadPortalUrl}
     saveLocalMadrasaResults(updatedData);
   };
 
+  // Spreadsheet-style vertical keyboard navigation (Enter / ArrowDown / ArrowUp) inside Grid mark entry
+  const handleGridMarkKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIdx: number,
+    colKey: string
+  ) => {
+    if (e.key !== "Enter" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const delta = e.key === "ArrowUp" ? -1 : 1;
+    const totalRows = filteredStudents.length;
+    let nextRow = rowIdx + delta;
+    while (nextRow >= 0 && nextRow < totalRows) {
+      const selector = `input[data-grid-row="${nextRow}"][data-grid-col="${colKey}"]:not(:disabled)`;
+      const target = document.querySelector<HTMLInputElement>(selector);
+      if (target) {
+        target.focus();
+        target.select?.();
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+        return;
+      }
+      nextRow += delta;
+    }
+  };
+
   // Handle Multi-Component Mark Change (TE + CE + Practical + Sub-paper -> sums to subjectMarks)
   const handleComponentMarkChange = (
     studentId: string,
@@ -2965,7 +2989,7 @@ ${portalUrl}
 
       {/* TAB 1: MARK ENTRY VIEW */}
       {activeTab === "mark_entry" && (
-        <div className="space-y-6">
+        <div className="space-y-3.5">
           {/* OPT-IN TEAM SPIRIT SCOREBOARD (Only shown if enabled in Central Hub) */}
           {(() => {
             const spiritCfg = getStoredTeamSpiritConfig();
@@ -3006,12 +3030,18 @@ ${portalUrl}
           
           {/* USTHAD MODE BANNER OR SADAR MARK COMPLETION SUMMARY */}
           {loggedInUsthad ? (
-            <div className="bg-amber-500/10 border-2 border-amber-400 p-4 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 font-bold text-xs">
-              <div className="flex items-center gap-2">
-                <span className="p-2 bg-amber-400 text-white rounded-xl text-sm">👨‍🏫</span>
-                <div>
-                  <span className="font-black text-sm block">ഉസ്താദ് പ്രിവ്യൂ / മോഡ് സജീവമാണ് ({loggedInUsthad.name})</span>
-                  <span className="text-slate-600 text-xs font-medium">
+            <div className={`border p-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-bold text-xs ${
+              isDark
+                ? "bg-amber-950/40 border-amber-700/70 text-amber-100"
+                : "bg-amber-50 border-amber-300 text-amber-950"
+            }`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="p-2 bg-amber-500 text-white rounded-xl shrink-0">
+                  <Users className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <span className="font-black text-sm block truncate">ഉസ്താദ് പ്രിവ്യൂ / മോഡ് സജീവമാണ് ({loggedInUsthad.name})</span>
+                  <span className={`text-xs font-medium block mt-0.5 ${isDark ? "text-amber-200/80" : "text-slate-700"}`}>
                     നിങ്ങൾക്ക് നിയുക്തമായ {formatUsthadAssignmentsSummary(loggedInUsthad)} വിദ്യാർത്ഥികളുടെ മാർക്കുകൾ മാത്രമാണ് ഇവിടെ കാണുന്നത്.
                   </span>
                 </div>
@@ -3019,7 +3049,7 @@ ${portalUrl}
               <button
                 type="button"
                 onClick={handleUsthadLogout}
-                className="min-h-[44px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition shadow-2xs shrink-0 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition shadow-2xs shrink-0 cursor-pointer whitespace-nowrap"
               >
                 സദർ മോഡിലേക്ക് മടങ്ങുക
               </button>
@@ -3081,15 +3111,15 @@ ${portalUrl}
                 </div>
               </div>
 
-              <div className={`${showMobileSummary ? "block" : "hidden"} md:block border p-4 sm:p-5 rounded-3xl space-y-4 transition-colors ${
-                isDark ? "bg-slate-900/80 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-sm"
+              <div className={`${showMobileSummary ? "block" : "hidden"} md:block border p-3.5 rounded-2xl space-y-3 transition-colors ${
+                isDark ? "bg-slate-900/80 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900 shadow-xs"
               }`}>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b pb-3 border-slate-200 dark:border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-2 border-slate-200 dark:border-slate-800">
                 <div>
-                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
+                  <h3 className="font-black text-sm text-slate-900 dark:text-white">
                     മാർക്ക് എൻട്രി പ്രോഗ്രസ് സംഗ്രഹം
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                     ആകെ {markCompletionSummary.globalTotal} കുട്ടികളിൽ {markCompletionSummary.globalCompleted} പേർ പൂർത്തിയായി · {markCompletionSummary.globalPending} പേർ ബാക്കി
                   </p>
                 </div>
@@ -3104,8 +3134,8 @@ ${portalUrl}
                 </div>
               </div>
 
-              {/* CLASS-WISE COMPLETION CARDS (Mobile-optimized with SVG progress rings & clickable division chips) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-10 gap-2.5 sm:gap-3">
+              {/* CLASS-WISE COMPLETION CARDS (Balanced responsive grid so labels & divisions never clip on laptops) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2">
                 {availableClasses.map(cls => {
                   const info = markCompletionSummary.summaryByClass[cls] || {
                     total: 0,
@@ -3553,72 +3583,62 @@ ${portalUrl}
               </div>
             )}
 
-            {/* EXACT BOYS / GIRLS / TOTAL STUDENTS COUNT READOUT */}
-            <div className={`flex flex-wrap items-center gap-2 font-bold text-xs tabular-nums ${
+            {/* COMPACT INLINE CLASS/DIVISION COUNTS (No duplicate Boys/Girls row) */}
+            <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 font-bold text-xs tabular-nums ${
               isDark ? "text-slate-200" : "text-slate-800"
             }`}>
               <span className={`font-black ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>
-                {activeScopeLabel}:
+                {activeScopeLabel}
               </span>
-              <span className={`font-mono ${isDark ? "text-sky-300" : "text-sky-700"}`}>
-                {classStats.boys} Boys (ആൺ)
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className={`font-mono ${isDark ? "text-rose-300" : "text-rose-700"}`}>
-                {classStats.girls} Girls (പെൺ)
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className={`font-mono font-black ${isDark ? "text-white" : "text-slate-950"}`}>
-                {classStats.total} Total students
+              <span className="text-slate-400" aria-hidden="true">·</span>
+              <span className="font-mono font-bold">
+                {classStats.total} ആകെ ({classStats.boys} ആൺ / {classStats.girls} പെൺ)
               </span>
             </div>
           </div>
 
-          {/* ACTIVE CLASS & DIVISION SUMMARY KPI CARDS */}
-          <div className={`${showMobileSummary ? "grid" : "hidden"} md:grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3 text-xs tabular-nums`}>
-            <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-slate-900/90 border-slate-800/90 text-white" : "bg-white border-slate-200/90 text-slate-900"
+          {/* COMPACT ACTIVE CLASS & DIVISION KPI STRIP */}
+          <div className={`${showMobileSummary ? "grid" : "hidden"} md:grid grid-cols-3 lg:grid-cols-6 gap-2 text-xs tabular-nums`}>
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
+              isDark ? "bg-slate-900/90 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-900"
             }`}>
-              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>ആകെ കുട്ടികൾ</span>
-              <span className={`text-2xl font-black font-mono ${isDark ? "text-white" : "text-slate-900"}`}>{classStats.total}</span>
-              <span className={`block text-[11px] font-medium mt-0.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                {classStats.boys} ആൺ · {classStats.girls} പെൺ
-              </span>
+              <span className={`text-[11px] font-bold truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>എഴുതിയവർ</span>
+              <span className="text-base font-black font-mono">{classStats.appeared}<span className="text-[11px] font-semibold text-slate-400">/{classStats.total}</span></span>
             </div>
 
-            <div className={`border p-3.5 rounded-2xl transition-all ${
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
+              isDark ? "bg-emerald-950/35 border-emerald-800/60 text-emerald-300" : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+            }`}>
+              <span className="text-emerald-700 dark:text-emerald-400 text-[11px] font-bold truncate">വിജയിച്ചവർ</span>
+              <span className="text-base font-black text-emerald-600 dark:text-emerald-300 font-mono">{classStats.passed}</span>
+            </div>
+
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
+              isDark ? "bg-rose-950/35 border-rose-800/60 text-rose-300" : "bg-rose-50/70 border-rose-200 text-rose-900"
+            }`}>
+              <span className="text-rose-700 dark:text-rose-400 text-[11px] font-bold truncate">തോറ്റവർ</span>
+              <span className="text-base font-black text-rose-600 dark:text-rose-300 font-mono">{classStats.failed}</span>
+            </div>
+
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
               isDark ? "bg-slate-900/90 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
             }`}>
-              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>പരീക്ഷ എഴുതിയവർ</span>
-              <span className={`text-2xl font-black font-mono ${isDark ? "text-white" : "text-slate-900"}`}>{classStats.appeared}</span>
+              <span className={`text-[11px] font-bold truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>വിജയ %</span>
+              <span className={`text-base font-black font-mono ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>{classStats.passPct}%</span>
             </div>
 
-            <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300" : "bg-emerald-50/70 border-emerald-200 text-emerald-900"
-            }`}>
-              <span className="text-emerald-700 dark:text-emerald-400 block text-[11px] font-bold">വിജയിച്ചവർ</span>
-              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-300 font-mono">{classStats.passed}</span>
-            </div>
-
-            <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-rose-950/40 border-rose-800/60 text-rose-300" : "bg-rose-50/70 border-rose-200 text-rose-900"
-            }`}>
-              <span className="text-rose-700 dark:text-rose-400 block text-[11px] font-bold">തോറ്റവർ</span>
-              <span className="text-2xl font-black text-rose-600 dark:text-rose-300 font-mono">{classStats.failed}</span>
-            </div>
-
-            <div className={`border p-3.5 rounded-2xl transition-all ${
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
               isDark ? "bg-slate-900/90 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
             }`}>
-              <span className={`block text-[11px] font-bold ${isDark ? "text-slate-400" : "text-slate-500"}`}>വിജയ ശതമാനം</span>
-              <span className={`text-2xl font-black font-mono ${isDark ? "text-emerald-400" : "text-emerald-700"}`}>{classStats.passPct}%</span>
+              <span className={`text-[11px] font-bold truncate ${isDark ? "text-slate-400" : "text-slate-500"}`}>ബാക്കിയുള്ളവ</span>
+              <span className={`text-base font-black font-mono ${classStats.total - classStats.appeared > 0 ? (isDark ? "text-sky-300" : "text-sky-700") : (isDark ? "text-slate-400" : "text-slate-500")}`}>{Math.max(0, classStats.total - classStats.appeared)}</span>
             </div>
 
-            <div className={`border p-3.5 rounded-2xl transition-all ${
-              isDark ? "bg-amber-950/40 border-amber-800/60 text-amber-300" : "bg-amber-50/70 border-amber-200 text-amber-900"
+            <div className={`border px-3 py-2 rounded-xl flex items-baseline justify-between gap-2 ${
+              isDark ? "bg-amber-950/35 border-amber-800/60 text-amber-300" : "bg-amber-50/70 border-amber-200 text-amber-900"
             }`}>
-              <span className="text-amber-700 dark:text-amber-400 block text-[11px] font-bold">തടഞ്ഞുവെച്ചവ</span>
-              <span className="text-2xl font-black text-amber-700 dark:text-amber-300 font-mono">{classStats.withheld}</span>
+              <span className="text-amber-700 dark:text-amber-400 text-[11px] font-bold truncate">തടഞ്ഞുവെച്ചവ</span>
+              <span className="text-base font-black text-amber-700 dark:text-amber-300 font-mono">{classStats.withheld}</span>
             </div>
           </div>
 
@@ -3705,7 +3725,7 @@ ${portalUrl}
           </div>
 
           {/* TABLE ACTION CONTROLS */}
-          <div className={`p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs transition-colors border ${
+          <div className={`p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs transition-colors border ${
             isDark ? "bg-slate-900/90 border-slate-800 text-white" : "bg-white border-slate-200 text-slate-800 shadow-xs"
           }`}>
             
@@ -3768,8 +3788,8 @@ ${portalUrl}
                   }`}
                   title="ഈ ക്ലാസിലെ എല്ലാ കുട്ടികളെയും ഒറ്റയടിക്ക് പാസ്സാക്കുക"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>✨ എല്ലാവരെയും പാസ്സാക്കുക</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>എല്ലാവരെയും പാസ്സാക്കുക</span>
                 </button>
               )}
 
@@ -3895,7 +3915,7 @@ ${portalUrl}
                   title="കുട്ടികളുടെ ടച്ച് കാർഡ് രൂപത്തിൽ കാണുക"
                 >
                   <Layers className="w-3.5 h-3.5 shrink-0" />
-                  <span>📱 കാർഡുകൾ</span>
+                  <span>കാർഡുകൾ</span>
                 </button>
 
                 <button
@@ -3909,7 +3929,7 @@ ${portalUrl}
                   title="പൂർണ്ണ ഫുൾ ടേബിൾ ഗ്രിഡ് രൂപത്തിൽ കാണുക"
                 >
                   <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-                  <span>📊 ഗ്രിഡ്</span>
+                  <span>ഗ്രിഡ്</span>
                 </button>
 
                 <button
@@ -3923,7 +3943,7 @@ ${portalUrl}
                   title="ഒരു കുട്ടിയുടെ എല്ലാ വിഷയങ്ങളും ഒറ്റ സ്ക്രീനിൽ"
                 >
                   <User className="w-3.5 h-3.5 shrink-0" />
-                  <span>👤 കുട്ടി തിരിച്ച്</span>
+                  <span>കുട്ടി തിരിച്ച്</span>
                 </button>
               </div>
 
@@ -3938,28 +3958,41 @@ ${portalUrl}
                   <button
                     type="button"
                     onClick={() => setBulkWithholdModalOpen(true)}
-                    className="px-2.5 py-1 bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-700/50 rounded-lg text-3xs font-bold transition flex items-center gap-1 cursor-pointer"
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer border ${
+                      isDark
+                        ? "bg-red-950/80 hover:bg-red-900 text-red-300 border-red-700/50"
+                        : "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300"
+                    }`}
                     title="തിരഞ്ഞെടുത്തവരുടെ റിസൾട്ട് തടഞ്ഞുവെക്കുക"
                   >
-                    <Lock className="w-3 h-3 text-red-400" />
-                    <span>തടഞ്ഞുവെക്കുക (Withhold)</span>
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>തടഞ്ഞുവെക്കുക</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleExecuteBulkRelease}
-                    className="px-2.5 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/50 rounded-lg text-3xs font-bold transition flex items-center gap-1 cursor-pointer"
+                    className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer border ${
+                      isDark
+                        ? "bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border-emerald-700/50"
+                        : "bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300"
+                    }`}
                     title="തിരഞ്ഞെടുത്തവരുടെ റിസൾട്ട് റിലീസ് ചെയ്യുക"
                   >
-                    <Unlock className="w-3 h-3 text-emerald-400" />
+                    <Unlock className="w-3 h-3 shrink-0" />
                     <span>റിലീസ്</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleExecuteBulkExclude}
-                    className="p-1 text-slate-400 hover:text-red-400 hover:bg-red-950/40 rounded-lg transition cursor-pointer"
+                    className={`min-h-[32px] min-w-[32px] p-1 flex items-center justify-center rounded-lg transition cursor-pointer ${
+                      isDark
+                        ? "text-slate-400 hover:text-red-400 hover:bg-red-950/40"
+                        : "text-slate-500 hover:text-rose-700 hover:bg-rose-100"
+                    }`}
                     title="ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കുക"
+                    aria-label="ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കുക"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -4271,6 +4304,7 @@ ${portalUrl}
                                       value={displayVal}
                                       disabled={isAbsent}
                                       onChange={(e) => handleMarkChange(student.studentId, sub, e.target.value)}
+                                      onWheel={(e) => e.currentTarget.blur()}
                                       placeholder={isAbsent ? "ABS" : (hasSplit ? "ആകെ" : "മാർക്ക്")}
                                       className={`w-16 sm:w-20 p-2 rounded-xl text-center font-mono font-bold text-sm outline-none border transition tabular-nums ${
                                         isAbsent
@@ -4335,29 +4369,32 @@ ${portalUrl}
             )}
           </div>
 
-          {/* SPREADSHEET GRID TABLE VIEW */}
-          <div className={markEntryViewMode === "grid" ? `rounded-3xl overflow-hidden border transition-colors ${
+          {/* SPREADSHEET GRID TABLE VIEW (Sticky header + Sticky student identity columns + Enter/Arrow nav) */}
+          <div className={markEntryViewMode === "grid" ? `rounded-2xl overflow-hidden border transition-colors ${
             isDark ? "bg-slate-900/90 border-slate-800 shadow-2xl" : "bg-white border-slate-200 shadow-sm"
           }` : "hidden"}>
-            <div className="overflow-x-auto">
+            <div className="overflow-auto max-h-[70vh] relative">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className={`border-b text-[11px] font-bold ${
-                    isDark ? "bg-slate-950 text-slate-400 border-slate-800" : "bg-slate-100 text-slate-700 border-slate-200"
+                <thead className="sticky top-0 z-20">
+                  <tr className={`border-b text-[11px] font-bold shadow-2xs ${
+                    isDark ? "bg-slate-950 text-slate-300 border-slate-800" : "bg-slate-100 text-slate-700 border-slate-200"
                   }`}>
-                    <th className="p-3 w-10 text-center">
+                    <th className={`p-2.5 w-10 min-w-[40px] text-center sticky left-0 z-30 ${isDark ? "bg-slate-950" : "bg-slate-100"}`}>
                       <input
                         type="checkbox"
+                        aria-label="എല്ലാ കുട്ടികളെയും തിരഞ്ഞെടുക്കുക"
                         checked={filteredStudents.length > 0 && filteredStudents.every(s => selectedStudentIds.includes(s.studentId))}
                         onChange={(e) => handleSelectAll(e.target.checked)}
                         className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
                       />
                     </th>
-                    <th className="p-3 w-14 text-center">റോൾ</th>
-                    <th className="p-3 min-w-[160px]">വിദ്യാർത്ഥിയുടെ പേര്</th>
+                    <th className={`p-2.5 w-14 min-w-[56px] text-center sticky left-[40px] z-30 ${isDark ? "bg-slate-950" : "bg-slate-100"}`}>റോൾ</th>
+                    <th className={`p-2.5 min-w-[165px] max-w-[200px] sticky left-[96px] z-30 border-r ${
+                      isDark ? "bg-slate-950 border-slate-800" : "bg-slate-100 border-slate-300"
+                    }`}>വിദ്യാർത്ഥിയുടെ പേര്</th>
                     
                     {/* ATTENDANCE COLUMN */}
-                    <th className={`p-3 text-center min-w-[105px] border-l ${isDark ? "border-slate-800/60" : "border-slate-200"}`} title="ഹാജർ നില">
+                    <th className={`p-2.5 text-center min-w-[105px] border-l ${isDark ? "border-slate-800/60" : "border-slate-200"}`} title="ഹാജർ നില">
                       <span className={`block font-bold ${isDark ? "text-white" : "text-slate-900"}`}>ഹാജർ</span>
                       <span className={`text-[11px] font-mono block tabular-nums ${isDark ? "text-emerald-400" : "text-emerald-700 font-bold"}`}>/{currentClassWorkingDays} ദിനം</span>
                     </th>
@@ -4404,7 +4441,7 @@ ${portalUrl}
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className={`divide-y ${isDark ? "divide-slate-800/60" : "divide-slate-200"}`}>
                   {filteredStudents.length === 0 ? (
                     <tr>
                       <td colSpan={10 + currentSubjects.length} className="p-12 text-center text-slate-500">
@@ -4440,12 +4477,23 @@ ${portalUrl}
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((student) => {
+                    filteredStudents.map((student, rowIdx) => {
                       const isSelected = selectedStudentIds.includes(student.studentId);
                       const isWithheld = student.status === "withheld";
                       const studentEval = calculateStudentOverallResult(student.subjectMarks || {}, examSettings, student.maxMarks, student.absentSubjects, student.classLevel || selectedClass, examTerm);
                       const stDiv = normalizeDiv(student.division);
                       const stGender = getStudentGender(student);
+                      const stickyCellBg = isDark
+                        ? isWithheld
+                          ? "bg-red-950"
+                          : isSelected
+                          ? "bg-emerald-950"
+                          : "bg-slate-900"
+                        : isWithheld
+                        ? "bg-rose-50"
+                        : isSelected
+                        ? "bg-emerald-50"
+                        : "bg-white";
                       
                       let isPassed = studentEval.overallResult === "passed";
                       if (student.overallResult) {
@@ -4462,9 +4510,10 @@ ${portalUrl}
                           }`}
                         >
                           {/* CHECKBOX */}
-                          <td className="p-3 text-center">
+                          <td className={`p-2.5 text-center sticky left-0 z-10 w-10 min-w-[40px] ${stickyCellBg}`}>
                             <input
                               type="checkbox"
+                              aria-label={`${student.name} തിരഞ്ഞെടുക്കുക`}
                               checked={isSelected}
                               onChange={() => handleToggleSelectStudent(student.studentId)}
                               className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
@@ -4472,13 +4521,13 @@ ${portalUrl}
                           </td>
 
                           {/* ADMISSION NO / ROLL */}
-                          <td className={`p-3 font-mono font-bold text-[11px] text-center ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                            {student.admissionNumber}
+                          <td className={`p-2.5 font-mono font-bold text-[11px] text-center sticky left-[40px] z-10 w-14 min-w-[56px] tabular-nums ${stickyCellBg} ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                            {student.admissionNumber || rowIdx + 1}
                           </td>
 
                           {/* STUDENT NAME & INLINE CUSTOM PIN EDITOR */}
-                          <td className="p-3">
-                            <div className={`font-extrabold text-xs ${isDark ? "text-white" : "text-slate-900"}`}>
+                          <td className={`p-2.5 sticky left-[96px] z-10 min-w-[165px] max-w-[200px] border-r ${stickyCellBg} ${isDark ? "border-slate-800" : "border-slate-300"}`}>
+                            <div className={`font-extrabold text-xs truncate ${isDark ? "text-white" : "text-slate-900"}`} title={student.name}>
                               {student.name}
                             </div>
                             <div className={`text-[11px] font-medium mt-0.5 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
@@ -4528,8 +4577,12 @@ ${portalUrl}
                               <div className="flex items-center gap-1 justify-center">
                                 <input
                                   type="text"
+                                  inputMode="numeric"
+                                  data-grid-row={rowIdx}
+                                  data-grid-col="__attendance__"
                                   value={student.daysPresent !== undefined ? student.daysPresent : (student.attendance || "")}
                                   onChange={(e) => handleAttendanceChange(student.studentId, e.target.value)}
+                                  onKeyDown={(e) => handleGridMarkKeyDown(e, rowIdx, "__attendance__")}
                                   placeholder={String(currentClassWorkingDays)}
                                   className={`w-14 p-1 rounded-lg text-center font-mono font-bold text-xs outline-none border ${
                                     isDark
@@ -4559,9 +4612,15 @@ ${portalUrl}
 
                             // 1. PASS / FAIL DIRECT ENTRY
                             if (examSettings.displayMode === "pass_fail_only") {
-                              const currentPassStatus = student.subjectPassStatus?.[sub] || (
-                                typeof markVal === "number" ? (markVal >= passMark ? "pass" : "fail") : "pass"
-                              );
+                              const currentPassStatus =
+                                student.subjectPassStatus?.[sub] ||
+                                (isAbsent
+                                  ? "absent"
+                                  : typeof markVal === "number"
+                                  ? markVal >= passMark
+                                    ? "pass"
+                                    : "fail"
+                                  : "");
 
                               return (
                                 <td key={sub} className={`p-2 border-l text-center ${isDark ? "border-slate-800/60" : "border-slate-200"}`}>
@@ -4664,39 +4723,49 @@ ${portalUrl}
                                         return (
                                           <React.Fragment key={comp.id}>
                                             {cIdx > 0 && <span className="text-[11px] font-bold text-slate-400">+</span>}
-                                            <input
-                                              type="number"
-                                              min="0"
-                                              max={comp.max}
-                                              value={typeof compVal === "number" ? compVal : ""}
-                                              onChange={(e) => handleComponentMarkChange(student.studentId, sub, comp, e.target.value, components)}
-                                              placeholder={`${comp.labelMl.slice(0, 3)}(${comp.max})`}
-                                              title={`${comp.labelMl} (Max ${comp.max})`}
-                                              className={`w-10 px-0.5 py-0.5 rounded text-center font-mono font-bold text-[11px] outline-none border tabular-nums ${colorCls}`}
-                                            />
-                                          </React.Fragment>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                  <div className="inline-flex items-center gap-1">
-                                    <div className="relative inline-block">
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        max={maxMark}
-                                        value={displayVal}
-                                        disabled={isAbsent}
-                                        onChange={(e) => handleMarkChange(student.studentId, sub, e.target.value)}
-                                        placeholder={isAbsent ? "ABS" : (hasSplit ? "ആകെ" : "0")}
-                                        className={`w-14 p-1.5 rounded-lg text-center font-mono font-bold text-xs outline-none transition tabular-nums ${
-                                          isAbsent
-                                            ? (isDark ? "bg-amber-950/40 border border-amber-600/70 text-amber-300 placeholder:text-amber-400 font-black cursor-not-allowed" : "bg-amber-100 border border-amber-300 text-amber-900 placeholder:text-amber-800 font-black cursor-not-allowed")
-                                            : isFail 
-                                            ? (isDark ? "bg-rose-950/60 border border-rose-500/80 text-rose-200 focus:ring-2 focus:ring-rose-500" : "bg-rose-50 border border-rose-300 text-rose-800 focus:ring-2 focus:ring-rose-400")
-                                            : (isDark ? "bg-slate-950 border border-slate-700 text-white focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400")
-                                        }`}
-                                      />
+                                              <input
+                                                type="number"
+                                                inputMode="numeric"
+                                                min="0"
+                                                max={comp.max}
+                                                data-grid-row={rowIdx}
+                                                data-grid-col={`${sub}__comp_${comp.id}`}
+                                                value={typeof compVal === "number" ? compVal : ""}
+                                                onChange={(e) => handleComponentMarkChange(student.studentId, sub, comp, e.target.value, components)}
+                                                onKeyDown={(e) => handleGridMarkKeyDown(e, rowIdx, `${sub}__comp_${comp.id}`)}
+                                                onWheel={(e) => e.currentTarget.blur()}
+                                                placeholder={`${comp.labelMl.slice(0, 3)}(${comp.max})`}
+                                                title={`${comp.labelMl} (Max ${comp.max})`}
+                                                className={`w-10 px-0.5 py-0.5 rounded text-center font-mono font-bold text-[11px] outline-none border tabular-nums ${colorCls}`}
+                                              />
+                                            </React.Fragment>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                    <div className="inline-flex items-center gap-1">
+                                      <div className="relative inline-block">
+                                        <input
+                                          type="number"
+                                          inputMode="numeric"
+                                          min="0"
+                                          max={maxMark}
+                                          data-grid-row={rowIdx}
+                                          data-grid-col={sub}
+                                          value={displayVal}
+                                          disabled={isAbsent}
+                                          onChange={(e) => handleMarkChange(student.studentId, sub, e.target.value)}
+                                          onKeyDown={(e) => handleGridMarkKeyDown(e, rowIdx, sub)}
+                                          onWheel={(e) => e.currentTarget.blur()}
+                                          placeholder={isAbsent ? "ABS" : (hasSplit ? "ആകെ" : "0")}
+                                          className={`w-14 p-1.5 rounded-lg text-center font-mono font-bold text-xs outline-none transition tabular-nums ${
+                                            isAbsent
+                                              ? (isDark ? "bg-amber-950/40 border border-amber-600/70 text-amber-300 placeholder:text-amber-400 font-black cursor-not-allowed" : "bg-amber-100 border border-amber-300 text-amber-900 placeholder:text-amber-800 font-black cursor-not-allowed")
+                                              : isFail 
+                                              ? (isDark ? "bg-rose-950/60 border border-rose-500/80 text-rose-200 focus:ring-2 focus:ring-rose-500" : "bg-rose-50 border border-rose-300 text-rose-800 focus:ring-2 focus:ring-rose-400")
+                                              : (isDark ? "bg-slate-950 border border-slate-700 text-white focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500" : "bg-white border-slate-300 text-slate-900 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400")
+                                          }`}
+                                        />
                                       {isFail && (
                                         <span className="block text-center text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5 leading-none" title={`പാസ്സ് മാർക്ക്: ${passMark}`}>
                                           F
@@ -5165,6 +5234,7 @@ ${portalUrl}
                                 value={displayVal}
                                 disabled={isAbsent}
                                 onChange={(e) => handleMarkChange(student.studentId, sub, e.target.value)}
+                                onWheel={(e) => e.currentTarget.blur()}
                                 placeholder={isAbsent ? "ABS" : (hasSplit ? "ആകെ" : "മാർക്ക്")}
                                 className={`w-16 sm:w-20 min-h-[44px] p-1.5 rounded-xl text-center font-mono font-bold text-sm outline-none border tabular-nums transition ${
                                   isAbsent
